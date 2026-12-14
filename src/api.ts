@@ -105,7 +105,8 @@ export interface WorkingStatus {
 export type DiffSource = "unstaged" | "staged" | "commit";
 
 export interface DiffLine {
-  kind: "+" | "-" | " " | "\\";
+  /** Conflict views also use "<" (ours), ">" (theirs), "|" (base) and "=" (marker lines). */
+  kind: "+" | "-" | " " | "\\" | "<" | ">" | "|" | "=";
   oldNo: number | null;
   newNo: number | null;
   text: string;
@@ -118,6 +119,7 @@ export interface DiffHunk {
 
 export interface FileDiff {
   path: string;
+  conflict: boolean;
   oldPath: string | null;
   binary: boolean;
   tooLarge: boolean;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, CommitDetail, fullDate } from "../api";
+import { Avatar, Spinner } from "./ui";
 
 const STATUS_LETTER: Record<string, string> = {
   added: "A",
@@ -10,7 +11,16 @@ const STATUS_LETTER: Record<string, string> = {
   typechange: "T",
 };
 
-export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; onPick: (id: string) => void }) {
+interface Props {
+  repo: string;
+  id: string;
+  onPick: (id: string) => void;
+  activeFile: string | null;
+  onOpenFile: (file: string) => void;
+  onMenu: (e: React.MouseEvent) => void;
+}
+
+export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu }: Props) {
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,7 +37,7 @@ export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; on
   }, [repo, id]);
 
   if (error) return <aside className="panel"><div className="error">{error}</div></aside>;
-  if (!detail || detail.id !== id) return <aside className="panel"><div className="muted pad">Cargando…</div></aside>;
+  if (!detail || detail.id !== id) return <aside className="panel"><div className="muted pad"><Spinner /></div></aside>;
 
   const [title, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
@@ -37,15 +47,21 @@ export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; on
   return (
     <aside className="panel">
       <div className="panel-head">
-        <div className="panel-title">{title}</div>
+        <div className="panel-head-top">
+          <div className="panel-title">{title}</div>
+          <button className="icon-btn" onClick={onMenu} title="Acciones del commit" aria-label="Acciones del commit">⋯</button>
+        </div>
         {body && <pre className="panel-body">{body}</pre>}
       </div>
 
       <dl className="meta">
         <dt>Autor</dt>
-        <dd>
+        <dd className="author-dd">
+          <Avatar name={detail.author} email={detail.email} size={28} />
+          <div>
           {detail.author} <span className="muted">&lt;{detail.email}&gt;</span>
           <div className="muted small">{fullDate(detail.authorTime)}</div>
+          </div>
         </dd>
         {detail.committer !== detail.author && (
           <>
@@ -58,7 +74,8 @@ export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; on
         )}
         <dt>SHA</dt>
         <dd>
-          <code className="selectable">{detail.id}</code>
+          <code className="selectable sha-full">{detail.id}</code>
+          <button className="link-btn" onClick={() => navigator.clipboard.writeText(detail.id)}>Copiar</button>
         </dd>
         {detail.parents.length > 0 && (
           <>
@@ -84,7 +101,12 @@ export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; on
         {detail.files.map((f) => {
           const slash = f.path.lastIndexOf("/");
           return (
-            <li key={f.path} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
+            <li
+              key={f.path}
+              className={`clickable${activeFile === f.path ? " active" : ""}`}
+              onClick={() => onOpenFile(f.path)}
+              title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+            >
               <span className={`status st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
               <span className="file-name">{f.path.slice(slash + 1)}</span>
               <span className="file-dir">{slash > 0 ? f.path.slice(0, slash) : ""}</span>

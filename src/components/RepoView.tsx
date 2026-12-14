@@ -1,31 +1,62 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, CommitLog, RepoInfo } from "../api";
-import { CommitGraph } from "./CommitGraph";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, WorkingStatus } from "../api";
+import { CommitGraph, WIP } from "./CommitGraph";
 import { CommitPanel } from "./CommitPanel";
+import { DiffTarget, DiffView } from "./DiffView";
 import { Sidebar } from "./Sidebar";
+import { MenuEntry, Resizer, Spinner, useStored, useUI } from "./ui";
+import { WorkingPanel } from "./WorkingPanel";
+
+const STATE_TEXT: Record<string, string> = {
+  merge: "Merge en curso",
+  rebase: "Rebase en curso",
+  "cherry-pick": "Cherry-pick en curso",
+  revert: "Revert en curso",
+  bisect: "Bisect en curso",
+  apply: "Aplicando parches",
+};
+
+const PULL_LABEL: Record<PullMode, string> = {
+  ff: "Solo avance rápido (fast-forward)",
+  merge: "Con merge",
+  rebase: "Con rebase",
+};
 
 export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: RepoInfo) => void }) {
+  const ui = useUI();
   const [info, setInfo] = useState<RepoInfo | null>(null);
   const [log, setLog] = useState<CommitLog | null>(null);
+  const [status, setStatus] = useState<WorkingStatus | null>(null);
+  const [stashes, setStashes] = useState<StashEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [diff, setDiff] = useState<DiffTarget | null>(null);
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
+  const [sideWidth, setSideWidth] = useStored("gitopen.sideWidth", 240);
+  const [panelWidth, setPanelWidth] = useStored("gitopen.panelWidth", 360);
+  const searchRef = useRef<HTMLInputElement>(null);
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
+  const statusKey = useRef("");
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
-      const [i, l] = await Promise.all([api.repoInfo(path), api.commitLog(path)]);
+      const [i, l, s, st] = await Promise.all([api.repoInfo(path), api.commitLog(path), api.workingStatus(path), api.stashList(path)]);
       setInfo(i);
       setLog(l);
+      setStatus(s);
+      statusKey.current = JSON.stringify(s);
+      setStashes(st);
       setError(null);
+      setVersion((v) => v + 1);
       onLoadedRef.current(i);
     } catch (e) {
       setError(String(e));
-    } finally {
-      setLoading(false);
     }
   }, [path]);
 
@@ -33,19 +64,363 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
     load();
   }, [load]);
 
-  // Pick up changes made outside the app (terminal, editor) when the window regains focus.
+  // Pick up changes made elsewhere (editor, terminal): on focus, and every few
+  // seconds while the window is in front.
   useEffect(() => {
     const onFocus = () => load();
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [load]);
+    const timer = setInterval(async () => {
+      if (!document.hasFocus() || busy) return;
+      try {
+        const s = await api.workingStatus(path);
+        const key = JSON.stringify(s);
+        if (key !== statusKey.current) load();
+      } catch {
+        /* the full load reports errors */
+      }
+    }, 3000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      clearInterval(timer);
+    };
+  }, [load, path, busy]);
+
+  /** Run a Git action: busy state, a toast on failure (or success), then reload. */
+  const run = useCallback(
+    async (fn: () => Promise<unknown>, success?: string, label = "Trabajando…") => {
+      setBusy(label);
+      try {
+        await fn();
+        if (success) ui.toast(success, "success");
+        return true;
+      } catch (e) {
+        ui.toast(String(e), "error");
+        return false;
+      } finally {
+        setBusy(null);
+        await load();
+      }
+    },
+    [ui, load],
+  );
+
+  const wipFiles = status ? status.staged.length + status.unstaged.length + status.conflicted.length : 0;
+
+  // A working-copy diff whose file no longer has changes there closes itself.
+  useEffect(() => {
+    if (!diff || diff.source === "commit" || !status) return;
+    const list = diff.source === "staged" ? status.staged : [...status.unstaged, ...status.conflicted];
+    if (!list.some((e) => e.path === diff.file)) setDiff(null);
+  }, [status, diff]);
+
+  // When an operation stops on conflicts, show where to resolve them.
+  const conflictCount = status?.conflicted.length ?? 0;
+  const lastConflicts = useRef(0);
+  useEffect(() => {
+    if (conflictCount > 0 && lastConflicts.current === 0) setSelected(WIP);
+    lastConflicts.current = conflictCount;
+  }, [conflictCount]);
+  const head = info?.localBranches.find((b) => b.isHead) ?? null;
+  const headName = info?.head ?? "HEAD";
+
+  // --- Search --------------------------------------------------------------
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || !log) return null;
+    return log.commits.filter(
+      (c) =>
+        c.summary.toLowerCase().includes(q) ||
+        c.author.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q) ||
+        c.id.startsWith(q) ||
+        c.refs.some((r) => r.name.toLowerCase().includes(q)),
+    );
+  }, [query, log]);
+  const matchSet = useMemo(() => (matches ? new Set(matches.map((c) => c.id)) : null), [matches]);
 
   const pick = (id: string) => {
+    if (id.startsWith("tag:")) {
+      const tag = id.slice(4);
+      const c = log?.commits.find((c) => c.refs.some((r) => r.kind === "tag" && r.name === tag));
+      if (!c) return;
+      id = c.id;
+    }
     setSelected(id);
     setReveal({ id });
+    if (diff?.source === "commit" && diff.commit !== id) setDiff(null);
   };
 
-  if (error) {
+  const select = (id: string) => {
+    setSelected(id);
+    if (diff && (id === WIP ? diff.source === "commit" : diff.commit !== id)) setDiff(null);
+  };
+
+  const jumpMatch = (dir: 1 | -1) => {
+    if (!matches?.length) return;
+    const next = (matchIndex + dir + matches.length) % matches.length;
+    setMatchIndex(next);
+    pick(matches[next].id);
+  };
+
+  useEffect(() => setMatchIndex(-1), [query]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // --- Actions -------------------------------------------------------------
+  const newBranch = async (start: string | null, startLabel: string) => {
+    const v = await ui.prompt({
+      title: "Nueva rama",
+      message: <>Desde <code>{startLabel}</code></>,
+      fields: [
+        { name: "name", label: "Nombre", placeholder: "feature/mi-cambio" },
+        { name: "switch", label: "Cambiar a la rama nueva", checkbox: true, value: "true" },
+      ],
+      confirm: "Crear rama",
+    });
+    if (!v?.name.trim()) return;
+    run(() => api.createBranch(path, v.name.trim(), start, v.switch === "true"), `Rama ${v.name.trim()} creada`);
+  };
+
+  const newTag = async (sha: string) => {
+    const v = await ui.prompt({
+      title: "Nueva etiqueta",
+      message: <>En <code>{sha.slice(0, 7)}</code></>,
+      fields: [
+        { name: "name", label: "Nombre", placeholder: "v1.0.0" },
+        { name: "message", label: "Mensaje (opcional: crea una etiqueta anotada)", multiline: true },
+      ],
+      confirm: "Crear etiqueta",
+    });
+    if (!v?.name.trim()) return;
+    run(() => api.createTag(path, v.name.trim(), sha, v.message || null), `Etiqueta ${v.name.trim()} creada`);
+  };
+
+  const checkout = (branch: string, remote: boolean) =>
+    run(() => api.checkout(path, branch, remote), `Ahora estás en ${remote ? branch.split("/").slice(1).join("/") : branch}`, "Cambiando de rama…");
+
+  const stash = async () => {
+    if (!wipFiles) return ui.toast("No hay cambios que guardar");
+    const v = await ui.prompt({
+      title: "Guardar cambios en un stash",
+      fields: [
+        { name: "message", label: "Mensaje (opcional)" },
+        { name: "untracked", label: "Incluir archivos nuevos sin seguimiento", checkbox: true, value: "true" },
+      ],
+      confirm: "Guardar stash",
+    });
+    if (v) run(() => api.stashSave(path, v.message || null, v.untracked === "true"), "Cambios guardados en un stash");
+  };
+
+  const deleteBranch = async (b: BranchInfo) => {
+    const ok = await ui.confirm({ title: `¿Eliminar la rama ${b.name}?`, message: "Solo se borra la rama local.", confirm: "Eliminar", danger: true });
+    if (!ok) return;
+    try {
+      await api.deleteBranch(path, b.name, false);
+      ui.toast(`Rama ${b.name} eliminada`, "success");
+    } catch (e) {
+      const msg = String(e);
+      if (/not fully merged|no está fusionad/i.test(msg)) {
+        const force = await ui.confirm({
+          title: "La rama tiene commits sin fusionar",
+          message: `Si eliminas ${b.name}, sus commits que no están en otra rama se perderán.`,
+          confirm: "Eliminar igualmente",
+          danger: true,
+        });
+        if (force) await run(() => api.deleteBranch(path, b.name, true), `Rama ${b.name} eliminada`);
+        return;
+      }
+      ui.toast(msg, "error");
+    }
+    load();
+  };
+
+  const branchMenu = (e: React.MouseEvent, b: BranchInfo, remote: boolean): void => {
+    const isHead = !remote && b.isHead;
+    const items: MenuEntry[] = [
+      { label: remote ? "Traer como rama local (checkout)" : "Checkout", disabled: isHead, onClick: () => checkout(b.name, remote) },
+      "-",
+      { label: `Merge de ${b.name} en ${headName}`, disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), "Merge hecho", "Haciendo merge…") },
+      { label: `Rebase de ${headName} sobre ${b.name}`, disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), "Rebase hecho", "Haciendo rebase…") },
+      "-",
+      { label: "Crear rama desde aquí…", onClick: () => newBranch(b.name, b.name) },
+    ];
+    if (!remote) {
+      items.push({
+        label: "Renombrar…",
+        onClick: async () => {
+          const v = await ui.prompt({ title: "Renombrar rama", fields: [{ name: "name", label: "Nuevo nombre", value: b.name }], confirm: "Renombrar" });
+          if (v?.name.trim() && v.name.trim() !== b.name) run(() => api.renameBranch(path, b.name, v.name.trim()), "Rama renombrada");
+        },
+      });
+      if (isHead) items.push({ label: "Push", onClick: () => push(false) });
+    }
+    items.push("-", { label: "Copiar nombre", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
+    if (remote) {
+      items.push({
+        label: "Eliminar del remoto…",
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({ title: `¿Eliminar ${b.name} del remoto?`, message: "La rama se borrará en el servidor para todo el mundo.", confirm: "Eliminar", danger: true });
+          if (ok) run(() => api.deleteRemoteBranch(path, b.name), `${b.name} eliminada del remoto`, "Eliminando…");
+        },
+      });
+    } else {
+      items.push({ label: "Eliminar…", danger: true, disabled: isHead, onClick: () => deleteBranch(b) });
+    }
+    ui.menu(e, items);
+  };
+
+  const tagMenu = (e: React.MouseEvent, tag: string) => {
+    const remote = info?.remotes.includes("origin") ? "origin" : info?.remotes[0];
+    ui.menu(e, [
+      { label: remote ? `Subir a ${remote}` : "Subir (no hay remotos)", disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), `Etiqueta ${tag} subida`, "Subiendo…") },
+      { label: "Crear rama desde aquí…", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
+      { label: "Copiar nombre", onClick: () => navigator.clipboard.writeText(tag) },
+      "-",
+      {
+        label: "Eliminar etiqueta…",
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({ title: `¿Eliminar la etiqueta ${tag}?`, message: "Solo se borra en local.", confirm: "Eliminar", danger: true });
+          if (ok) run(() => api.deleteTag(path, tag), `Etiqueta ${tag} eliminada`);
+        },
+      },
+    ]);
+  };
+
+  const stashMenu = (e: React.MouseEvent, s: StashEntry) =>
+    ui.menu(e, [
+      { label: "Aplicar", onClick: () => run(() => api.stashAction(path, "apply", s.index), "Stash aplicado") },
+      { label: "Aplicar y borrar (pop)", onClick: () => run(() => api.stashAction(path, "pop", s.index), "Stash aplicado y borrado") },
+      "-",
+      {
+        label: "Borrar…",
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({ title: "¿Borrar este stash?", message: s.message, confirm: "Borrar", danger: true });
+          if (ok) run(() => api.stashAction(path, "drop", s.index), "Stash borrado");
+        },
+      },
+    ]);
+
+  const addRemote = async () => {
+    const v = await ui.prompt({
+      title: "Añadir remoto",
+      fields: [
+        { name: "name", label: "Nombre", value: info?.remotes.length ? "" : "origin" },
+        { name: "url", label: "URL", placeholder: "https://github.com/usuario/repo.git" },
+      ],
+      confirm: "Añadir",
+    });
+    if (v?.name.trim() && v.url.trim()) run(() => api.addRemote(path, v.name.trim(), v.url.trim()), "Remoto añadido");
+  };
+
+  const remoteMenu = (e: React.MouseEvent, remote: string) =>
+    ui.menu(e, [
+      { label: "Fetch", onClick: () => run(() => api.fetch(path), "Fetch hecho", "Haciendo fetch…") },
+      { label: "Añadir otro remoto…", onClick: addRemote },
+      "-",
+      {
+        label: `Quitar ${remote}…`,
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({ title: `¿Quitar el remoto ${remote}?`, message: "Se quita de este repositorio; el servidor no cambia.", confirm: "Quitar", danger: true });
+          if (ok) run(() => api.removeRemote(path, remote), "Remoto quitado");
+        },
+      },
+    ]);
+
+  const commitMenu = (e: React.MouseEvent, c: { id: string; summary: string }) => {
+    const short = c.id.slice(0, 7);
+    ui.menu(e, [
+      { label: "Checkout de este commit", hint: "HEAD separado", onClick: () => run(() => api.checkoutCommit(path, c.id), `HEAD en ${short}`, "Cambiando…") },
+      { label: "Crear rama aquí…", onClick: () => newBranch(c.id, short) },
+      { label: "Crear etiqueta aquí…", onClick: () => newTag(c.id) },
+      "-",
+      { label: `Cherry-pick en ${headName}`, onClick: () => run(() => api.cherryPick(path, c.id), "Cherry-pick hecho", "Haciendo cherry-pick…") },
+      { label: "Revertir este commit", onClick: () => run(() => api.revert(path, c.id), "Commit revertido", "Revirtiendo…") },
+      "-",
+      { label: `Reset de ${headName} aquí: soft`, hint: "conserva todo preparado", onClick: () => run(() => api.reset(path, c.id, "soft"), `Reset a ${short}`) },
+      { label: `Reset de ${headName} aquí: mixed`, hint: "conserva los cambios", onClick: () => run(() => api.reset(path, c.id, "mixed"), `Reset a ${short}`) },
+      {
+        label: `Reset de ${headName} aquí: hard…`,
+        hint: "borra los cambios",
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({
+            title: "¿Reset hard?",
+            message: `${headName} apuntará a ${short} y se perderán los cambios sin confirmar. Los commits posteriores quedarán fuera de la rama.`,
+            confirm: "Hacer reset hard",
+            danger: true,
+          });
+          if (ok) run(() => api.reset(path, c.id, "hard"), `Reset a ${short}`);
+        },
+      },
+      "-",
+      { label: "Copiar SHA", onClick: () => navigator.clipboard.writeText(c.id) },
+      { label: "Copiar mensaje", onClick: () => navigator.clipboard.writeText(c.summary) },
+    ]);
+  };
+
+  const refMenu = (e: React.MouseEvent, r: RefLabel) => {
+    if (r.kind === "tag") return tagMenu(e, r.name);
+    const list = r.kind === "remote" ? info?.remoteBranches : info?.localBranches;
+    const b = list?.find((x) => x.name === r.name);
+    if (b) branchMenu(e, b, r.kind === "remote");
+  };
+
+  const wipMenu = (e: React.MouseEvent) =>
+    ui.menu(e, [
+      { label: "Preparar todo", onClick: () => run(() => api.stageAll(path)) },
+      { label: "Guardar en un stash…", onClick: stash },
+      "-",
+      {
+        label: "Descartar todos los cambios…",
+        danger: true,
+        onClick: async () => {
+          const ok = await ui.confirm({
+            title: "¿Descartar todos los cambios?",
+            message: "Se pierden los cambios sin preparar y se borran los archivos nuevos. Lo preparado se mantiene. No se puede deshacer.",
+            confirm: "Descartar todo",
+            danger: true,
+          });
+          if (ok && status) run(() => api.discard(path, status.unstaged.map((x) => x.path)), "Cambios descartados");
+        },
+      },
+    ]);
+
+  const activate = (c: CommitRow) => {
+    const local = c.refs.find((r) => r.kind === "local");
+    const remote = c.refs.find((r) => r.kind === "remote");
+    if (local) checkout(local.name, false);
+    else if (remote && !c.refs.some((r) => r.kind === "head")) checkout(remote.name, true);
+  };
+
+  const push = async (force: boolean) => {
+    if (force) {
+      const ok = await ui.confirm({
+        title: "¿Push forzado?",
+        message: "Se reescribirá la rama remota con la tuya. Usa --force-with-lease: falla si alguien subió cambios que no tienes.",
+        confirm: "Push forzado",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    run(() => api.push(path, force), "Push hecho", "Haciendo push…");
+  };
+
+  // --- Render --------------------------------------------------------------
+  if (error && !info) {
     return (
       <div className="center">
         <div className="error">{error}</div>
@@ -53,40 +428,213 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       </div>
     );
   }
-  if (!info || !log) return <div className="center muted">Leyendo el repositorio…</div>;
+  if (!info || !log || !status) return <div className="center muted"><Spinner /> Leyendo el repositorio…</div>;
+
+  const hasRemote = info.remotes.length > 0;
 
   return (
-    <div className="repo-view">
-      <Sidebar info={info} onPick={pick} />
-      <main className="history">
-        <div className="history-bar">
-          <span className="muted">
-            {log.commits.length.toLocaleString("es")} commits{log.truncated && " (mostrando los más recientes)"}
-          </span>
-          <button className="btn small" onClick={load} disabled={loading} title="Volver a leer el repositorio">
-            {loading ? "Actualizando…" : "↻ Actualizar"}
+    <div className="repo-wrap">
+      <div className="toolbar">
+        <div className="tool-group">
+          <button className="tool" onClick={() => run(() => api.fetch(path), "Fetch hecho", "Haciendo fetch…")} disabled={!!busy || !hasRemote} title="Traer cambios de todos los remotos">
+            <span className="tool-icon">⟳</span>Fetch
+          </button>
+          <div className="split">
+            <button className="tool" onClick={() => run(() => api.pull(path, pullMode), "Pull hecho", "Haciendo pull…")} disabled={!!busy || !head?.upstream} title={head?.upstream ? `Pull (${PULL_LABEL[pullMode].toLowerCase()})` : "La rama no sigue a ninguna rama remota"}>
+              <span className="tool-icon">↓</span>Pull{head && head.behind > 0 && <span className="tool-badge">{head.behind}</span>}
+            </button>
+            <button
+              className="tool caret"
+              disabled={!!busy}
+              aria-label="Opciones de pull"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                ui.menu({ clientX: r.left, clientY: r.bottom + 4 }, (Object.keys(PULL_LABEL) as PullMode[]).map((m) => ({ label: `${m === pullMode ? "✓ " : "   "}${PULL_LABEL[m]}`, onClick: () => setPullMode(m) })));
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+          </div>
+          <div className="split">
+            <button className="tool" onClick={() => push(false)} disabled={!!busy || !hasRemote || !info.head} title={head?.upstream ? `Push a ${head.upstream}` : "Push (crea la rama en el remoto)"}>
+              <span className="tool-icon">↑</span>Push{head && head.ahead > 0 && <span className="tool-badge">{head.ahead}</span>}
+            </button>
+            <button
+              className="tool caret"
+              disabled={!!busy || !hasRemote || !info.head}
+              aria-label="Opciones de push"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                ui.menu({ clientX: r.left, clientY: r.bottom + 4 }, [
+                  { label: "Push", onClick: () => push(false) },
+                  { label: "Push forzado (with lease)…", danger: true, onClick: () => push(true) },
+                ]);
+              }}
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+          </div>
+        </div>
+        <div className="tool-group">
+          <button className="tool" onClick={() => newBranch(null, headName)} disabled={!!busy || status.unborn} title="Nueva rama desde HEAD">
+            <span className="tool-icon">⎇</span>Rama
+          </button>
+          <button className="tool" onClick={stash} disabled={!!busy || wipFiles === 0} title="Guardar los cambios en un stash">
+            <span className="tool-icon">▤</span>Stash
+          </button>
+          <button className="tool" onClick={() => run(() => api.stashAction(path, "pop", 0), "Stash aplicado")} disabled={!!busy || stashes.length === 0} title="Aplicar y borrar el último stash">
+            <span className="tool-icon">▥</span>Pop
           </button>
         </div>
-        {log.commits.length === 0 ? (
-          <div className="center muted">Este repositorio todavía no tiene commits.</div>
-        ) : (
-          <CommitGraph
-            commits={log.commits}
-            headTarget={info.headTarget}
-            selected={selected}
-            onSelect={setSelected}
-            revealId={reveal?.id ?? null}
-            key={path}
-          />
+        {busy && (
+          <span className="tool-busy">
+            <Spinner /> {busy}
+          </span>
         )}
-      </main>
-      {selected ? (
-        <CommitPanel repo={info.path} id={selected} onPick={pick} />
-      ) : (
-        <aside className="panel">
-          <div className="muted pad">Elige un commit para ver sus cambios.</div>
-        </aside>
+        <span className="spacer" />
+        <div className="search">
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") jumpMatch(e.shiftKey ? -1 : 1);
+              if (e.key === "Escape") setQuery("");
+            }}
+            placeholder="Buscar commits  ⌘F"
+            spellCheck={false}
+          />
+          {matches && (
+            <span className="search-count">
+              {matches.length ? `${Math.max(matchIndex, 0) + (matchIndex >= 0 ? 1 : 0)}/${matches.length}` : "0"}
+            </span>
+          )}
+        </div>
+        <button className="tool icon-only" onClick={() => run(async () => {}, undefined, "Actualizando…")} disabled={!!busy} title="Volver a leer el repositorio" aria-label="Actualizar">
+          ↻
+        </button>
+      </div>
+
+      {status.state !== "clean" && (
+        <div className="state-banner">
+          <strong>{STATE_TEXT[status.state] ?? status.state}</strong>
+          <span>
+            {status.conflicted.length > 0
+              ? `${status.conflicted.length} ${status.conflicted.length === 1 ? "archivo" : "archivos"} en conflicto. Resuélvelos en Cambios sin confirmar.`
+              : "Sin conflictos: puedes continuar."}
+          </span>
+          <span className="spacer" />
+          {(status.state === "rebase" || status.state === "cherry-pick") && (
+            <button className="btn small" onClick={() => run(() => api.sequence(path, "skip"), "Commit saltado")}>Saltar commit</button>
+          )}
+          <button className="btn small" onClick={() => run(() => api.sequence(path, "abort"), "Operación cancelada")}>Abortar</button>
+          <button className="btn small primary" disabled={status.conflicted.length > 0} onClick={() => run(() => api.sequence(path, "continue"), "Operación completada")}>
+            Continuar
+          </button>
+        </div>
       )}
+
+      <div className="repo-view" style={{ gridTemplateColumns: `${sideWidth}px auto minmax(0, 1fr) auto ${panelWidth}px` }}>
+        <Sidebar
+          info={info}
+          stashes={stashes}
+          onPick={pick}
+          onCheckout={checkout}
+          onBranchMenu={branchMenu}
+          onTagMenu={tagMenu}
+          onStashMenu={stashMenu}
+          onRemoteMenu={remoteMenu}
+          onNewBranch={() => newBranch(null, headName)}
+          onAddRemote={addRemote}
+          onStash={stash}
+        />
+        <Resizer value={sideWidth} onChange={setSideWidth} min={180} max={420} />
+        <main className="history">
+          {diff ? (
+            <DiffView
+              repo={info.path}
+              target={diff}
+              version={version}
+              onClose={() => setDiff(null)}
+              onHunk={(i, action) => {
+                if (action === "discard") {
+                  ui.confirm({ title: "¿Descartar este bloque?", message: "Los cambios de este bloque se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }).then(
+                    (ok) => {
+                      if (ok) run(() => api.applyHunk(path, diff.file, i, action));
+                    },
+                  );
+                } else run(() => api.applyHunk(path, diff.file, i, action));
+              }}
+              onFileAction={(action) => {
+                if (action === "ours" || action === "theirs") run(() => api.resolve(path, diff.file, action), "Conflicto resuelto").then(() => setDiff(null));
+                if (action === "stage") run(() => api.stage(path, [diff.file])).then(() => setDiff({ ...diff, source: "staged" }));
+                if (action === "unstage") run(() => api.unstage(path, [diff.file])).then(() => setDiff({ ...diff, source: "unstaged" }));
+                if (action === "discard")
+                  ui.confirm({ title: "¿Descartar los cambios del archivo?", message: "No se puede deshacer.", confirm: "Descartar", danger: true }).then(
+                    (ok) => {
+                      if (ok) run(() => api.discard(path, [diff.file])).then(() => setDiff(null));
+                    },
+                  );
+              }}
+            />
+          ) : log.commits.length === 0 && wipFiles === 0 ? (
+            <div className="center muted">Este repositorio todavía no tiene commits. Crea archivos y haz el primero.</div>
+          ) : (
+            <>
+              <div className="history-head">
+                <span className="col-graph">Rama / Mensaje</span>
+                <span className="col-author">Autor</span>
+                <span className="col-time">Fecha</span>
+                <span className="col-sha">SHA</span>
+              </div>
+              <CommitGraph
+                commits={log.commits}
+                headTarget={info.headTarget}
+                wip={wipFiles > 0 ? { files: wipFiles, conflicts: status.conflicted.length } : null}
+                selected={selected}
+                onSelect={select}
+                reveal={reveal}
+                matches={matchSet}
+                onCommitMenu={commitMenu}
+                onRefMenu={(e, r) => refMenu(e, r)}
+                onWipMenu={wipMenu}
+                onActivate={activate}
+                key={path}
+              />
+              {log.truncated && <div className="history-foot muted small">Se muestran los {log.commits.length.toLocaleString("es")} commits más recientes.</div>}
+            </>
+          )}
+        </main>
+        <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
+        {selected === WIP && wipFiles > 0 ? (
+          <WorkingPanel repo={info.path} status={status} openDiff={diff} onOpenFile={setDiff} run={run} />
+        ) : selected && selected !== WIP ? (
+          <CommitPanel
+            repo={info.path}
+            id={selected}
+            onPick={pick}
+            activeFile={diff?.source === "commit" ? diff.file : null}
+            onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
+            onMenu={(e) => {
+              const c = log.commits.find((x) => x.id === selected);
+              commitMenu(e, c ?? { id: selected, summary: "" });
+            }}
+          />
+        ) : (
+          <aside className="panel">
+            <div className="empty-panel">
+              {wipFiles > 0 ? (
+                <>
+                  <p>Tienes {wipFiles} {wipFiles === 1 ? "archivo cambiado" : "archivos cambiados"}.</p>
+                  <button className="btn primary" onClick={() => select(WIP)}>Ver cambios y hacer commit</button>
+                </>
+              ) : (
+                <p className="muted">Elige un commit para ver sus cambios.</p>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
