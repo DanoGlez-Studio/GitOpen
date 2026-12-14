@@ -245,7 +245,7 @@ pub fn merge(dir: &str, target: &str, no_ff: bool) -> Result<String> {
 }
 
 pub fn rebase(dir: &str, onto: &str) -> Result<String> {
-    git(dir, &["rebase", onto])
+    git(dir, &["rebase", "--autostash", onto])
 }
 
 pub fn cherry_pick(dir: &str, sha: &str) -> Result<String> {
@@ -346,7 +346,7 @@ pub fn interactive_rebase(dir: &str, base: &str, steps: &[RebaseStep]) -> Result
 
     let out = git_command(dir)
         .env("GIT_SEQUENCE_EDITOR", format!("cp {}", sh(&todo_file)))
-        .args(["rebase", "-i", base])
+        .args(["rebase", "-i", "--autostash", base])
         .output()
         .map_err(|e| format!("No se pudo ejecutar git ({e})"));
     let _ = std::fs::remove_dir_all(&work);
@@ -611,6 +611,8 @@ mod tests {
             stage_all(&d).unwrap();
             commit(&d, &format!("c{n}"), false).unwrap();
         }
+        // Local changes don't block the rebase and survive it.
+        write(&d, "1.txt", "dirty\n");
         let base = git(&d, &["rev-parse", "HEAD~3"]).unwrap();
         let commits = crate::history::rebase_commits(&d, &base).unwrap();
         let names: Vec<_> = commits.iter().map(|c| c.summary.as_str()).collect();
@@ -626,6 +628,8 @@ mod tests {
         let log = git(&d, &["log", "--format=%s", &format!("{base}..HEAD")]).unwrap();
         assert_eq!(log.lines().collect::<Vec<_>>(), ["c2", "fourth, 'quoted'"]);
         assert!(std::path::Path::new(&d).join("3.txt").exists());
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&d).join("1.txt")).unwrap(), "dirty\n");
+        discard(&d, &["1.txt".into()]).unwrap();
 
         let base2 = git(&d, &["rev-parse", "HEAD~1"]).unwrap();
         let last = crate::history::rebase_commits(&d, &base2).unwrap();

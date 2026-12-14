@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, WorkingStatus } from "../api";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, WorkingStatus } from "../api";
 import { CommitGraph, WIP } from "./CommitGraph";
 import { CommitPanel } from "./CommitPanel";
 import { DiffTarget, DiffView } from "./DiffView";
+import { FileTab, FileView } from "./FileView";
+import { RebaseDialog } from "./RebaseDialog";
 import { Sidebar } from "./Sidebar";
 import { MenuEntry, Resizer, Spinner, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
@@ -32,6 +35,8 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
   const [selected, setSelected] = useState<string | null>(null);
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
   const [diff, setDiff] = useState<DiffTarget | null>(null);
+  const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
+  const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -84,6 +89,28 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       clearInterval(timer);
     };
   }, [load, path, busy]);
+
+  // Fetch in the background every few minutes (Settings › Fetch automático).
+  // Failures stay quiet: a missing credential should not raise a toast every time.
+  const lastFetch = useRef(Date.now());
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const hasRemotes = (info?.remotes.length ?? 0) > 0;
+  useEffect(() => {
+    if (!hasRemotes) return;
+    const timer = setInterval(async () => {
+      const minutes = Number(localStorage.getItem("gitopen.autoFetchMinutes") ?? "10");
+      if (!minutes || busyRef.current || Date.now() - lastFetch.current < minutes * 60_000) return;
+      lastFetch.current = Date.now();
+      try {
+        await api.fetch(path);
+        load();
+      } catch {
+        /* try again next time */
+      }
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [hasRemotes, path, load]);
 
   /** Run a Git action: busy state, a toast on failure (or success), then reload. */
   const run = useCallback(
@@ -340,18 +367,39 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       },
     ]);
 
-  const commitMenu = (e: React.MouseEvent, c: { id: string; summary: string }) => {
+  const webUrl = (sha: string) => {
+    if (!info) return null;
+    const i = Math.max(0, info.remotes.indexOf("origin"));
+    return info.remoteUrls[i] ? commitWebUrl(info.remoteUrls[i], sha) : null;
+  };
+
+  const commitMenu = (e: React.MouseEvent | { clientX: number; clientY: number }, c: { id: string; summary: string; parents?: string[] }) => {
     const short = c.id.slice(0, 7);
-    ui.menu(e, [
-      { label: "Checkout de este commit", hint: "HEAD separado", onClick: () => run(() => api.checkoutCommit(path, c.id), `HEAD en ${short}`, "Cambiando…") },
+    const isHead = c.id === info?.headTarget;
+    const parents = c.parents ?? log?.commits.find((x) => x.id === c.id)?.parents ?? [];
+    const url = webUrl(c.id);
+    const host = url ? new URL(url).hostname.replace(/^www\./, "") : "";
+    ui.menu(e as React.MouseEvent, [
+      { label: "Checkout de este commit", hint: "HEAD separado", disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), `HEAD en ${short}`, "Cambiando…") },
       { label: "Crear rama aquí…", onClick: () => newBranch(c.id, short) },
       { label: "Crear etiqueta aquí…", onClick: () => newTag(c.id) },
       "-",
-      { label: `Cherry-pick en ${headName}`, onClick: () => run(() => api.cherryPick(path, c.id), "Cherry-pick hecho", "Haciendo cherry-pick…") },
+      ...(isHead
+        ? [
+            {
+              label: "Deshacer este commit",
+              hint: "conserva los cambios",
+              disabled: parents.length !== 1,
+              onClick: () => run(() => api.reset(path, "HEAD~1", "soft"), "Commit deshecho: sus cambios siguen preparados"),
+            },
+          ]
+        : []),
+      { label: `Cherry-pick en ${headName}`, disabled: isHead, onClick: () => run(() => api.cherryPick(path, c.id), "Cherry-pick hecho", "Haciendo cherry-pick…") },
       { label: "Revertir este commit", onClick: () => run(() => api.revert(path, c.id), "Commit revertido", "Revirtiendo…") },
+      { label: "Rebase interactivo desde aquí…", hint: "reordena, edita, fusiona", disabled: isHead || !info?.head, onClick: () => setRebaseBase({ sha: c.id, label: short }) },
       "-",
-      { label: `Reset de ${headName} aquí: soft`, hint: "conserva todo preparado", onClick: () => run(() => api.reset(path, c.id, "soft"), `Reset a ${short}`) },
-      { label: `Reset de ${headName} aquí: mixed`, hint: "conserva los cambios", onClick: () => run(() => api.reset(path, c.id, "mixed"), `Reset a ${short}`) },
+      { label: `Reset de ${headName} aquí: soft`, hint: "conserva todo preparado", disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "soft"), `Reset a ${short}`) },
+      { label: `Reset de ${headName} aquí: mixed`, hint: "conserva los cambios", disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "mixed"), `Reset a ${short}`) },
       {
         label: `Reset de ${headName} aquí: hard…`,
         hint: "borra los cambios",
@@ -367,9 +415,29 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
         },
       },
       "-",
+      ...(url ? [{ label: `Abrir en ${host}`, onClick: () => openUrl(url) }] : []),
       { label: "Copiar SHA", onClick: () => navigator.clipboard.writeText(c.id) },
       { label: "Copiar mensaje", onClick: () => navigator.clipboard.writeText(c.summary) },
     ]);
+  };
+
+  const fileMenu = (e: React.MouseEvent, file: string, extra: MenuEntry[] = []) =>
+    ui.menu(e, [
+      ...extra,
+      { label: "Historial del archivo", onClick: () => openFileView(file, "history") },
+      { label: "Blame", hint: "quién cambió cada línea", onClick: () => openFileView(file, "blame") },
+      { label: "Mostrar en la carpeta", onClick: () => revealFile(file) },
+      { label: "Copiar ruta", onClick: () => navigator.clipboard.writeText(file) },
+    ]);
+
+  const openFileView = (file: string, tab: FileTab) => {
+    setDiff(null);
+    setFileView({ file, tab });
+  };
+
+  const revealFile = (file: string) => {
+    if (!info) return;
+    revealItemInDir(`${info.path}/${file}`).catch((e) => ui.toast(String(e), "error"));
   };
 
   const refMenu = (e: React.MouseEvent, r: RefLabel) => {
@@ -565,6 +633,8 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
                   );
                 } else run(() => api.applyHunk(path, diff.file, i, action));
               }}
+              onFileView={(tab) => openFileView(diff.file, tab)}
+              onReveal={() => revealFile(diff.file)}
               onFileAction={(action) => {
                 if (action === "ours" || action === "theirs") run(() => api.resolve(path, diff.file, action), "Conflicto resuelto").then(() => setDiff(null));
                 if (action === "stage") run(() => api.stage(path, [diff.file])).then(() => setDiff({ ...diff, source: "staged" }));
@@ -575,6 +645,23 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
                       if (ok) run(() => api.discard(path, [diff.file])).then(() => setDiff(null));
                     },
                   );
+              }}
+            />
+          ) : fileView ? (
+            <FileView
+              repo={info.path}
+              file={fileView.file}
+              tab={fileView.tab}
+              version={version}
+              onTab={(tab) => setFileView({ ...fileView, tab })}
+              onClose={() => setFileView(null)}
+              onOpenCommit={(c) => {
+                setSelected(c.id);
+                setDiff({ source: "commit", file: fileView.file, commit: c.id });
+              }}
+              onPickCommit={(id) => {
+                setFileView(null);
+                pick(id);
               }}
             />
           ) : log.commits.length === 0 && wipFiles === 0 ? (
@@ -607,7 +694,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
         {selected === WIP && wipFiles > 0 ? (
-          <WorkingPanel repo={info.path} status={status} openDiff={diff} onOpenFile={setDiff} run={run} />
+          <WorkingPanel repo={info.path} status={status} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} />
         ) : selected && selected !== WIP ? (
           <CommitPanel
             repo={info.path}
@@ -615,9 +702,11 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
             onPick={pick}
             activeFile={diff?.source === "commit" ? diff.file : null}
             onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
+            onFileMenu={(e, file) => fileMenu(e, file, [{ label: "Ver cambios", onClick: () => setDiff({ source: "commit", file, commit: selected }) }, "-"])}
             onMenu={(e) => {
               const c = log.commits.find((x) => x.id === selected);
-              commitMenu(e, c ?? { id: selected, summary: "" });
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              commitMenu({ clientX: r.right - 300, clientY: r.bottom + 4 }, c ?? { id: selected, summary: "" });
             }}
           />
         ) : (
@@ -635,6 +724,19 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
           </aside>
         )}
       </div>
+      {rebaseBase && (
+        <RebaseDialog
+          repo={info.path}
+          base={rebaseBase.sha}
+          baseLabel={rebaseBase.label}
+          onClose={() => setRebaseBase(null)}
+          onDone={(ok, message) => {
+            setRebaseBase(null);
+            ui.toast(message, ok ? "success" : "error");
+            load();
+          }}
+        />
+      )}
     </div>
   );
 }

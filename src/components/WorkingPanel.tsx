@@ -31,6 +31,7 @@ interface Props {
   onOpenFile: (target: DiffTarget) => void;
   /** Runs a Git action with a toast on failure, then refreshes. */
   run: (fn: () => Promise<unknown>, success?: string) => Promise<boolean>;
+  onFileView: (file: string, tab: "history" | "blame") => void;
 }
 
 function FileRow({
@@ -57,7 +58,7 @@ function FileRow({
   );
 }
 
-export function WorkingPanel({ repo, status, openDiff, onOpenFile, run }: Props) {
+export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileView }: Props) {
   const ui = useUI();
   const [summary, setSummary] = useState("");
   const [body, setBody] = useState("");
@@ -121,6 +122,8 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run }: Props)
         : { label: "Preparar", onClick: () => run(() => api.stage(repo, [entry.path])) },
       { label: "Ver cambios", onClick: () => onOpenFile({ source: staged ? "staged" : "unstaged", file: entry.path }) },
       "-",
+      { label: "Historial del archivo", disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "history") },
+      { label: "Blame", disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
       { label: "Copiar ruta", onClick: () => navigator.clipboard.writeText(entry.path) },
       ...(staged ? [] : ["-" as const, { label: "Descartar cambios…", danger: true, onClick: () => discard([entry.path]) }]),
     ]);

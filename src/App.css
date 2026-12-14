@@ -347,3 +347,48 @@ body.resizing * { pointer-events: none; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-left: 6px; }
 .sw.ours { background: #4f9dff66; }
 .sw.theirs { background: #a78bfa77; }
+
+/* Segmented controls and settings */
+.seg-group { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+.seg { padding: 4px 10px; border-radius: 5px; color: var(--muted); white-space: nowrap; }
+.seg:hover { color: var(--text); }
+.seg.active { background: var(--accent); color: #fff; }
+.settings-section { margin-bottom: 18px; }
+.settings-section h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+.settings-section .hint { margin: 6px 0 0; }
+.notice { padding: 8px 10px; border-radius: 6px; background: #f5a5241f; color: var(--yellow); }
+.field-row { display: flex; gap: 10px; }
+.field-row > .field { flex: 1; min-width: 0; }
+.field-row.center-y { align-items: center; }
+select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+.head-links { display: inline-flex; gap: 12px; margin-right: 6px; }
+
+/* File history and blame */
+.file-history { display: flex; flex-direction: column; max-width: 900px; }
+.fh-count { padding: 0 4px 8px; }
+.fh-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; text-align: left; }
+.fh-row:hover { background: var(--hover); }
+.fh-main { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fh-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-like { cursor: pointer; }
+.link-like:hover { color: var(--accent); text-decoration: underline; }
+.diff-table.blame { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.blame tr.bl-first td { border-top: 1px solid var(--border); }
+.blame tr.bl-alt { background: var(--bg-2); }
+.bl-who { width: 280px; max-width: 280px; padding: 0 8px !important; border-right: 1px solid var(--border); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+.bl-commit { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; text-align: left; color: var(--muted); }
+.bl-commit:hover { color: var(--text); }
+.bl-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.bl-time { font-size: 11px; white-space: nowrap; }
+
+/* Interactive rebase */
+.rebase-list { display: flex; flex-direction: column; gap: 4px; max-height: 50vh; overflow-y: auto; }
+.rebase-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); }
+.rebase-move { display: flex; gap: 2px; }
+.rebase-text { flex: 1; min-width: 0; }
+.rebase-text input { width: 100%; padding: 4px 8px; }
+.rebase-summary { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rebase-row select { width: 170px; }
+.rebase-row.act-drop .rebase-summary { text-decoration: line-through; color: var(--muted); }
+.rebase-row.act-squash, .rebase-row.act-fixup { margin-left: 24px; border-style: dashed; }
+.rebase-row.act-reword { border-color: var(--accent); }

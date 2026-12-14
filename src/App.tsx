@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, RepoInfo } from "./api";
 import { CloneDialog } from "./components/CloneDialog";
 import { RepoView } from "./components/RepoView";
+import { SettingsDialog, Theme } from "./components/SettingsDialog";
 import { useStored, useUI } from "./components/ui";
 import "./App.css";
 
@@ -26,7 +27,6 @@ function load<T>(key: string, fallback: T): T {
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-type Theme = "system" | "dark" | "light";
 const THEME_LABEL: Record<Theme, string> = { system: "Tema del sistema", dark: "Tema oscuro", light: "Tema claro" };
 const THEME_ICON: Record<Theme, string> = { system: "◐", dark: "☾", light: "☀" };
 
@@ -50,6 +50,7 @@ export default function App() {
   const [active, setActive] = useState<string | null>(() => load(ACTIVE_KEY, null));
   const [recent, setRecent] = useState<Tab[]>(() => load(RECENT_KEY, []));
   const [cloning, setCloning] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useTheme();
   const ui = useUI();
 
@@ -83,12 +84,16 @@ export default function App() {
     }
   };
 
-  // ⌘/Ctrl+O opens a repository.
+  // ⌘/Ctrl+O opens a repository; ⌘/Ctrl+, opens the settings.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
         pickFolder();
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -145,6 +150,9 @@ export default function App() {
           <button className="tab-new" onClick={() => setActive(null)} title="Nueva pestaña" aria-label="Nueva pestaña">+</button>
         </div>
         <span className="spacer" />
+        <button className="theme-btn" onClick={() => setSettingsOpen(true)} title="Ajustes (⌘,)" aria-label="Ajustes">
+          ⚙
+        </button>
         <button
           className="theme-btn"
           title={THEME_LABEL[theme]}
@@ -208,6 +216,7 @@ export default function App() {
           )}
         </div>
       )}
+      {settingsOpen && <SettingsDialog repoPath={current?.path ?? null} theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
       {cloning && (
         <CloneDialog
           onClose={() => setCloning(false)}

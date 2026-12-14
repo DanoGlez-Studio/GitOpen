@@ -339,8 +339,23 @@ export function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
     (next: T) => {
       setV(next);
       localStorage.setItem(key, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent("gitopen-stored", { detail: key }));
     },
     [key],
   );
+  // Other components using the same key follow the change.
+  useEffect(() => {
+    const onChange = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== key) return;
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw !== null) setV(JSON.parse(raw) as T);
+      } catch {
+        /* keep the current value */
+      }
+    };
+    window.addEventListener("gitopen-stored", onChange);
+    return () => window.removeEventListener("gitopen-stored", onChange);
+  }, [key]);
   return [v, set];
 }

@@ -18,9 +18,10 @@ interface Props {
   activeFile: string | null;
   onOpenFile: (file: string) => void;
   onMenu: (e: React.MouseEvent) => void;
+  onFileMenu: (e: React.MouseEvent, file: string) => void;
 }
 
-export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu }: Props) {
+export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, onFileMenu }: Props) {
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -105,6 +106,7 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu }
               key={f.path}
               className={`clickable${activeFile === f.path ? " active" : ""}`}
               onClick={() => onOpenFile(f.path)}
+              onContextMenu={(e) => onFileMenu(e, f.path)}
               title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
             >
               <span className={`status st-${f.status}`}>{STATUS_LETTER[f.status]}</span>

@@ -16,6 +16,9 @@ interface Props {
   onClose: () => void;
   onHunk: (hunk: number, action: HunkAction) => void;
   onFileAction?: (action: "stage" | "unstage" | "discard" | "ours" | "theirs") => void;
+  /** Open the file's history or blame. */
+  onFileView?: (tab: "history" | "blame") => void;
+  onReveal?: () => void;
 }
 
 const LINE_CLASS: Record<string, string> = {
@@ -36,7 +39,7 @@ const SOURCE_LABEL: Record<DiffSource, string> = {
   commit: "Commit",
 };
 
-export function DiffView({ repo, target, version, onClose, onHunk, onFileAction }: Props) {
+export function DiffView({ repo, target, version, onClose, onHunk, onFileAction, onFileView, onReveal }: Props) {
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,6 +91,13 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction 
           </span>
         )}
         <span className="spacer" />
+        {onFileView && (
+          <span className="head-links">
+            <button className="link-btn" onClick={() => onFileView("history")}>Historial</button>
+            <button className="link-btn" onClick={() => onFileView("blame")}>Blame</button>
+            {onReveal && <button className="link-btn" onClick={onReveal}>Mostrar en carpeta</button>}
+          </span>
+        )}
         {diff?.conflict && onFileAction && (
           <>
             <span className="muted small conflict-legend">
