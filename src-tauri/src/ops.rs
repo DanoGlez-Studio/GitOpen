@@ -479,6 +479,8 @@ mod tests {
         git(&d, &["config", "user.name", "Ada"]).unwrap();
         git(&d, &["config", "user.email", "ada@example.com"]).unwrap();
         git(&d, &["config", "commit.gpgsign", "false"]).unwrap();
+        // Windows runners convert line endings on checkout; the tests compare bytes.
+        git(&d, &["config", "core.autocrlf", "false"]).unwrap();
         d
     }
 
