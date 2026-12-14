@@ -17,6 +17,10 @@ fn git_command(dir: &str) -> Command {
         // Continue / commit without opening an editor.
         .env("GIT_EDITOR", "true")
         .env("GIT_SEQUENCE_EDITOR", "true")
+        // git's messages in English, so `explain` can recognise them; the app adds its own note in Spanish.
+        .env("LANGUAGE", "C")
+        .env("LC_MESSAGES", "C")
+        .env_remove("LC_ALL")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -35,8 +39,45 @@ fn finish(out: std::process::Output) -> Result<String> {
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let msg = [stderr, stdout].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-    Err(if msg.is_empty() { "git terminó con un error".into() } else { msg })
+    let msg = [stderr, stdout]
+        .into_iter()
+        .flat_map(|s| s.lines().map(str::to_string).collect::<Vec<_>>())
+        // git's "hint:" lines explain terminal commands; the app offers its own way out.
+        .filter(|l| !l.starts_with("hint:") && !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(explain(&msg))
+}
+
+/// A plain-language note before git's own message for the failures people hit most.
+fn explain(msg: &str) -> String {
+    if msg.is_empty() {
+        return "git terminó con un error".into();
+    }
+    let lower = msg.to_lowercase();
+    let note = if lower.contains("not possible to fast-forward") || lower.contains("diverging branches") {
+        Some("Tu rama y la remota han divergido. Elige «Con merge» o «Con rebase» en las opciones de Pull (▾).")
+    } else if lower.contains("could not read username")
+        || lower.contains("authentication failed")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("permission denied (publickey)")
+    {
+        Some("Git no pudo identificarte en el remoto. Configura un gestor de credenciales (credential helper) o una clave SSH; GitOpen usa la misma configuración que tu terminal.")
+    } else if lower.contains("would be overwritten") || lower.contains("your local changes") {
+        Some("Tienes cambios sin confirmar que chocan con esta operación. Haz commit o guárdalos en un stash antes.")
+    } else if lower.contains("[rejected]") && (lower.contains("fetch first") || lower.contains("non-fast-forward")) {
+        Some("El remoto tiene commits que tú no tienes. Haz Pull primero y vuelve a hacer Push.")
+    } else if lower.contains("conflict") {
+        Some("Hay conflictos. Resuélvelos en «Cambios sin confirmar» y pulsa Continuar, o aborta la operación.")
+    } else if lower.contains("not a git repository") {
+        Some("Esta carpeta no es un repositorio Git.")
+    } else {
+        None
+    };
+    match note {
+        Some(n) => format!("{n}\n\n{msg}"),
+        None => msg.to_string(),
+    }
 }
 
 /// Run `git <args>` in `dir`. On failure the error is git's own message.
@@ -284,7 +325,8 @@ pub fn pull(dir: &str, mode: &str) -> Result<String> {
         "merge" => "--no-rebase",
         _ => "--ff-only",
     };
-    git(dir, &["pull", flag])
+    // --autostash: local changes are set aside and put back, so a dirty tree doesn't block the pull.
+    git(dir, &["pull", flag, "--autostash"])
 }
 
 /// Push the current branch, setting its upstream on the first push.
@@ -453,11 +495,17 @@ mod tests {
         stage_all(&d).unwrap();
         commit(&d, "main change", false).unwrap();
 
-        assert!(merge(&d, "feature", false).is_err());
+        let err = merge(&d, "feature", false).unwrap_err();
+        assert!(err.starts_with("Hay conflictos"), "{err}");
         let st = working_status(&d).unwrap();
         assert_eq!(st.state, "merge");
         assert_eq!(st.conflicted[0].path, "f.txt");
         assert!(st.prepared_message.unwrap().contains("feature"));
+
+        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        assert!(view.conflict);
+        let kinds: String = view.hunks[0].lines.iter().map(|l| l.kind.as_str()).collect();
+        assert_eq!(kinds, "=<=>=");
 
         resolve(&d, "f.txt", "theirs").unwrap();
         sequence(&d, "continue").unwrap();

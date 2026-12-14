@@ -173,6 +173,9 @@ pub struct DiffHunk {
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub path: String,
+    /// The file has merge conflicts: `hunks` holds the working file with its
+    /// sections marked "<" (ours), ">" (theirs) and "=" (marker lines).
+    pub conflict: bool,
     pub old_path: Option<String>,
     pub binary: bool,
     /// Too big to show; the hunks are left out.
@@ -224,11 +227,57 @@ fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
     })
 }
 
+/// The working copy of a conflicted file, with the conflict sections marked.
+fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
+    let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
+    let bytes = std::fs::read(workdir.join(file)).map_err(|e| e.to_string())?;
+    if bytes.contains(&0) {
+        return Ok(FileDiff { path: file.into(), conflict: true, old_path: None, binary: true, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let (mut lines, mut side, mut conflicts) = (Vec::new(), ' ', 0);
+    for (i, line) in text.lines().enumerate() {
+        let kind = if line.starts_with("<<<<<<<") {
+            conflicts += 1;
+            side = '<';
+            '='
+        } else if line.starts_with("|||||||") {
+            side = '|';
+            '='
+        } else if line.starts_with("=======") && side != ' ' {
+            side = '>';
+            '='
+        } else if line.starts_with(">>>>>>>") && side != ' ' {
+            side = ' ';
+            '='
+        } else {
+            side
+        };
+        let n = Some(i as u32 + 1);
+        lines.push(DiffLine { kind: kind.to_string(), old_no: None, new_no: n, text: line.to_string() });
+    }
+    let too_large = lines.len() > MAX_DIFF_LINES;
+    let header = format!("{conflicts} {}", if conflicts == 1 { "conflicto" } else { "conflictos" });
+    Ok(FileDiff {
+        path: file.into(),
+        conflict: true,
+        old_path: None,
+        binary: false,
+        too_large,
+        hunks: if too_large { vec![] } else { vec![DiffHunk { header, lines }] },
+        additions: 0,
+        deletions: 0,
+    })
+}
+
 pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str>) -> Result<FileDiff> {
     let repo = open(path)?;
+    if source != DiffSource::Commit && repo.status_file(Path::new(file)).map(|s| s.contains(Status::CONFLICTED)).unwrap_or(false) {
+        return conflict_view(&repo, file);
+    }
     let diff = build_diff(&repo, source, file, commit)?;
     let Some(i) = delta_index(&diff, file) else {
-        return Ok(FileDiff { path: file.into(), old_path: None, binary: false, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+        return Ok(FileDiff { path: file.into(), conflict: false, old_path: None, binary: false, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
     };
     let delta = diff.get_delta(i).unwrap();
     let old_path = (delta.status() == Delta::Renamed)
@@ -236,7 +285,7 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
         .flatten();
 
     let Some(mut patch) = git2::Patch::from_diff(&diff, i).map_err(err)? else {
-        return Ok(FileDiff { path: file.into(), old_path, binary: true, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+        return Ok(FileDiff { path: file.into(), conflict: false, old_path, binary: true, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
     };
     let binary = patch.delta().flags().is_binary();
     let (_, additions, deletions) = patch.line_stats().map_err(err)?;
@@ -269,7 +318,7 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
         }
     }
     let _ = &mut patch;
-    Ok(FileDiff { path: file.into(), old_path, binary, too_large, hunks, additions, deletions })
+    Ok(FileDiff { path: file.into(), conflict: false, old_path, binary, too_large, hunks, additions, deletions })
 }
 
 /// The patch for one hunk of a file, ready for `git apply`.
