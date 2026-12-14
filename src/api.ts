@@ -83,11 +83,115 @@ export interface CommitDetail {
   files: FileChange[];
 }
 
+export type EntryStatus = "added" | "deleted" | "modified" | "renamed" | "typechange" | "untracked" | "conflicted";
+
+export interface StatusEntry {
+  path: string;
+  oldPath: string | null;
+  status: EntryStatus;
+}
+
+export type RepoState = "clean" | "merge" | "rebase" | "cherry-pick" | "revert" | "bisect" | "apply";
+
+export interface WorkingStatus {
+  staged: StatusEntry[];
+  unstaged: StatusEntry[];
+  conflicted: StatusEntry[];
+  state: RepoState;
+  preparedMessage: string | null;
+  unborn: boolean;
+}
+
+export type DiffSource = "unstaged" | "staged" | "commit";
+
+export interface DiffLine {
+  kind: "+" | "-" | " " | "\\";
+  oldNo: number | null;
+  newNo: number | null;
+  text: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  lines: DiffLine[];
+}
+
+export interface FileDiff {
+  path: string;
+  oldPath: string | null;
+  binary: boolean;
+  tooLarge: boolean;
+  hunks: DiffHunk[];
+  additions: number;
+  deletions: number;
+}
+
+export interface StashEntry {
+  index: number;
+  message: string;
+  id: string;
+}
+
+export type HunkAction = "stage" | "unstage" | "discard";
+export type PullMode = "ff" | "merge" | "rebase";
+export type ResetMode = "soft" | "mixed" | "hard";
+
+const call = <T = void>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+
 export const api = {
-  repoInfo: (path: string) => invoke<RepoInfo>("repo_info", { path }),
-  commitLog: (path: string, limit?: number) => invoke<CommitLog>("commit_log", { path, limit }),
-  commitDetail: (path: string, id: string) => invoke<CommitDetail>("commit_detail", { path, id }),
-  initialPath: () => invoke<string | null>("initial_path"),
+  repoInfo: (path: string) => call<RepoInfo>("repo_info", { path }),
+  commitLog: (path: string, limit?: number) => call<CommitLog>("commit_log", { path, limit }),
+  commitDetail: (path: string, id: string) => call<CommitDetail>("commit_detail", { path, id }),
+  initialPath: () => call<string | null>("initial_path"),
+
+  workingStatus: (path: string) => call<WorkingStatus>("working_status", { path }),
+  fileDiff: (path: string, source: DiffSource, file: string, commit?: string) =>
+    call<FileDiff>("file_diff", { path, source, file, commit }),
+  stashList: (path: string) => call<StashEntry[]>("stash_list", { path }),
+  headMessage: (path: string) => call<string>("head_message", { path }),
+
+  stage: (path: string, files: string[]) => call("stage", { path, files }),
+  stageAll: (path: string) => call("stage_all", { path }),
+  unstage: (path: string, files: string[]) => call("unstage", { path, files }),
+  unstageAll: (path: string) => call("unstage_all", { path }),
+  discard: (path: string, files: string[]) => call("discard", { path, files }),
+  applyHunk: (path: string, file: string, hunk: number, action: HunkAction) =>
+    call("apply_hunk", { path, file, hunk, action }),
+  commit: (path: string, message: string, amend: boolean) => call<string>("commit", { path, message, amend }),
+
+  checkout: (path: string, branch: string, remote: boolean) => call("checkout", { path, branch, remote }),
+  checkoutCommit: (path: string, sha: string) => call("checkout_commit", { path, sha }),
+  createBranch: (path: string, name: string, start: string | null, switchTo: boolean) =>
+    call("create_branch", { path, name, start, switch: switchTo }),
+  deleteBranch: (path: string, name: string, force: boolean) => call("delete_branch", { path, name, force }),
+  deleteRemoteBranch: (path: string, name: string) => call("delete_remote_branch", { path, name }),
+  renameBranch: (path: string, old: string, name: string) => call("rename_branch", { path, old, new: name }),
+  merge: (path: string, target: string, noFf: boolean) => call<string>("merge", { path, target, noFf }),
+  rebase: (path: string, onto: string) => call<string>("rebase", { path, onto }),
+  cherryPick: (path: string, sha: string) => call<string>("cherry_pick", { path, sha }),
+  revert: (path: string, sha: string) => call<string>("revert", { path, sha }),
+  reset: (path: string, sha: string, mode: ResetMode) => call("reset", { path, sha, mode }),
+  sequence: (path: string, action: "continue" | "abort" | "skip") => call<string>("sequence", { path, action }),
+  resolve: (path: string, file: string, side: "ours" | "theirs") => call("resolve", { path, file, side }),
+
+  createTag: (path: string, name: string, sha: string, message: string | null) =>
+    call("create_tag", { path, name, sha, message }),
+  deleteTag: (path: string, name: string) => call("delete_tag", { path, name }),
+  pushTag: (path: string, remote: string, name: string) => call<string>("push_tag", { path, remote, name }),
+
+  fetch: (path: string) => call<string>("fetch", { path }),
+  pull: (path: string, mode: PullMode) => call<string>("pull", { path, mode }),
+  push: (path: string, force: boolean) => call<string>("push", { path, force }),
+  addRemote: (path: string, name: string, url: string) => call("add_remote", { path, name, url }),
+  removeRemote: (path: string, name: string) => call("remove_remote", { path, name }),
+
+  stashSave: (path: string, message: string | null, includeUntracked: boolean) =>
+    call("stash_save", { path, message, includeUntracked }),
+  stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
+    call<string>("stash_action", { path, action, index }),
+
+  cloneRepo: (url: string, dest: string) => call<string>("clone_repo", { url, dest }),
+  initRepo: (path: string) => call("init_repo", { path }),
 };
 
 const rtf = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
