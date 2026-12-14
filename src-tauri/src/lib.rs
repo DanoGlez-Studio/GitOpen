@@ -1,21 +1,208 @@
 mod git;
 mod graph;
+mod ops;
+mod worktree;
 
-// Commands run off the main thread (`async`), so a large repo never freezes the window.
+use git::Result;
+use ops::HunkAction;
+use worktree::DiffSource;
+
+// Commands run off the main thread (`async`), so a large repo or a slow
+// network never freezes the window.
 
 #[tauri::command(async)]
-fn repo_info(path: String) -> git::Result<git::RepoInfo> {
+fn repo_info(path: String) -> Result<git::RepoInfo> {
     git::repo_info(&path)
 }
 
 #[tauri::command(async)]
-fn commit_log(path: String, limit: Option<usize>) -> git::Result<git::CommitLog> {
+fn commit_log(path: String, limit: Option<usize>) -> Result<git::CommitLog> {
     git::commit_log(&path, limit.unwrap_or(5000))
 }
 
 #[tauri::command(async)]
-fn commit_detail(path: String, id: String) -> git::Result<git::CommitDetail> {
+fn commit_detail(path: String, id: String) -> Result<git::CommitDetail> {
     git::commit_detail(&path, &id)
+}
+
+#[tauri::command(async)]
+fn working_status(path: String) -> Result<worktree::WorkingStatus> {
+    worktree::working_status(&path)
+}
+
+#[tauri::command(async)]
+fn file_diff(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileDiff> {
+    worktree::file_diff(&path, source, &file, commit.as_deref())
+}
+
+#[tauri::command(async)]
+fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
+    worktree::stash_list(&path)
+}
+
+#[tauri::command(async)]
+fn head_message(path: String) -> Result<String> {
+    worktree::head_message(&path)
+}
+
+#[tauri::command(async)]
+fn stage(path: String, files: Vec<String>) -> Result<()> {
+    ops::stage(&path, &files)
+}
+
+#[tauri::command(async)]
+fn stage_all(path: String) -> Result<()> {
+    ops::stage_all(&path)
+}
+
+#[tauri::command(async)]
+fn unstage(path: String, files: Vec<String>) -> Result<()> {
+    ops::unstage(&path, &files)
+}
+
+#[tauri::command(async)]
+fn unstage_all(path: String) -> Result<()> {
+    ops::unstage_all(&path)
+}
+
+#[tauri::command(async)]
+fn discard(path: String, files: Vec<String>) -> Result<()> {
+    ops::discard(&path, &files)
+}
+
+#[tauri::command(async)]
+fn apply_hunk(path: String, file: String, hunk: usize, action: HunkAction) -> Result<()> {
+    ops::apply_hunk(&path, &file, hunk, action)
+}
+
+#[tauri::command(async)]
+fn commit(path: String, message: String, amend: bool) -> Result<String> {
+    ops::commit(&path, &message, amend)
+}
+
+#[tauri::command(async)]
+fn checkout(path: String, branch: String, remote: bool) -> Result<()> {
+    ops::checkout(&path, &branch, remote)
+}
+
+#[tauri::command(async)]
+fn checkout_commit(path: String, sha: String) -> Result<()> {
+    ops::checkout_commit(&path, &sha)
+}
+
+#[tauri::command(async)]
+fn create_branch(path: String, name: String, start: Option<String>, switch: bool) -> Result<()> {
+    ops::create_branch(&path, &name, start.as_deref(), switch)
+}
+
+#[tauri::command(async)]
+fn delete_branch(path: String, name: String, force: bool) -> Result<()> {
+    ops::delete_branch(&path, &name, force)
+}
+
+#[tauri::command(async)]
+fn delete_remote_branch(path: String, name: String) -> Result<()> {
+    ops::delete_remote_branch(&path, &name)
+}
+
+#[tauri::command(async)]
+fn rename_branch(path: String, old: String, new: String) -> Result<()> {
+    ops::rename_branch(&path, &old, &new)
+}
+
+#[tauri::command(async)]
+fn merge(path: String, target: String, no_ff: bool) -> Result<String> {
+    ops::merge(&path, &target, no_ff)
+}
+
+#[tauri::command(async)]
+fn rebase(path: String, onto: String) -> Result<String> {
+    ops::rebase(&path, &onto)
+}
+
+#[tauri::command(async)]
+fn cherry_pick(path: String, sha: String) -> Result<String> {
+    ops::cherry_pick(&path, &sha)
+}
+
+#[tauri::command(async)]
+fn revert(path: String, sha: String) -> Result<String> {
+    ops::revert(&path, &sha)
+}
+
+#[tauri::command(async)]
+fn reset(path: String, sha: String, mode: String) -> Result<()> {
+    ops::reset(&path, &sha, &mode)
+}
+
+#[tauri::command(async)]
+fn sequence(path: String, action: String) -> Result<String> {
+    ops::sequence(&path, &action)
+}
+
+#[tauri::command(async)]
+fn resolve(path: String, file: String, side: String) -> Result<()> {
+    ops::resolve(&path, &file, &side)
+}
+
+#[tauri::command(async)]
+fn create_tag(path: String, name: String, sha: String, message: Option<String>) -> Result<()> {
+    ops::create_tag(&path, &name, &sha, message.as_deref())
+}
+
+#[tauri::command(async)]
+fn delete_tag(path: String, name: String) -> Result<()> {
+    ops::delete_tag(&path, &name)
+}
+
+#[tauri::command(async)]
+fn push_tag(path: String, remote: String, name: String) -> Result<String> {
+    ops::push_tag(&path, &remote, &name)
+}
+
+#[tauri::command(async)]
+fn fetch(path: String) -> Result<String> {
+    ops::fetch(&path)
+}
+
+#[tauri::command(async)]
+fn pull(path: String, mode: String) -> Result<String> {
+    ops::pull(&path, &mode)
+}
+
+#[tauri::command(async)]
+fn push(path: String, force: bool) -> Result<String> {
+    ops::push(&path, force)
+}
+
+#[tauri::command(async)]
+fn add_remote(path: String, name: String, url: String) -> Result<()> {
+    ops::add_remote(&path, &name, &url)
+}
+
+#[tauri::command(async)]
+fn remove_remote(path: String, name: String) -> Result<()> {
+    ops::remove_remote(&path, &name)
+}
+
+#[tauri::command(async)]
+fn stash_save(path: String, message: Option<String>, include_untracked: bool) -> Result<()> {
+    ops::stash_save(&path, message.as_deref(), include_untracked)
+}
+
+#[tauri::command(async)]
+fn stash_action(path: String, action: String, index: usize) -> Result<String> {
+    ops::stash_action(&path, &action, index)
+}
+
+#[tauri::command(async)]
+fn clone_repo(url: String, dest: String) -> Result<String> {
+    ops::clone(&url, &dest)
+}
+
+#[tauri::command(async)]
+fn init_repo(path: String) -> Result<()> {
+    ops::init(&path)
 }
 
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
@@ -31,7 +218,48 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![repo_info, commit_log, commit_detail, initial_path])
+        .invoke_handler(tauri::generate_handler![
+            repo_info,
+            commit_log,
+            commit_detail,
+            working_status,
+            file_diff,
+            stash_list,
+            head_message,
+            stage,
+            stage_all,
+            unstage,
+            unstage_all,
+            discard,
+            apply_hunk,
+            commit,
+            checkout,
+            checkout_commit,
+            create_branch,
+            delete_branch,
+            delete_remote_branch,
+            rename_branch,
+            merge,
+            rebase,
+            cherry_pick,
+            revert,
+            reset,
+            sequence,
+            resolve,
+            create_tag,
+            delete_tag,
+            push_tag,
+            fetch,
+            pull,
+            push,
+            add_remote,
+            remove_remote,
+            stash_save,
+            stash_action,
+            clone_repo,
+            init_repo,
+            initial_path,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
