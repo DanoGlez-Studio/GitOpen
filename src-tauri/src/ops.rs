@@ -1,0 +1,646 @@
+//! Everything that changes a repository or talks to a remote runs the user's own
+//! `git`, so their config, credential helpers, SSH keys and hooks all apply.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde::Deserialize;
+
+use crate::git::Result;
+use crate::worktree::{self, DiffSource};
+
+fn git_command(dir: &str) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir);
+    // Never wait for a password on a terminal nobody can see: fail with a message instead.
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        // Continue / commit without opening an editor.
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        // git's messages in English, so `explain` can recognise them; the app adds its own note in Spanish.
+        .env("LANGUAGE", "C")
+        .env("LC_MESSAGES", "C")
+        .env_remove("LC_ALL")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn finish(out: std::process::Output) -> Result<String> {
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        return Ok(stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let msg = [stderr, stdout]
+        .into_iter()
+        .flat_map(|s| s.lines().map(str::to_string).collect::<Vec<_>>())
+        // git's "hint:" lines explain terminal commands; the app offers its own way out.
+        .filter(|l| !l.starts_with("hint:") && !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(explain(&msg))
+}
+
+/// A plain-language note before git's own message for the failures people hit most.
+fn explain(msg: &str) -> String {
+    if msg.is_empty() {
+        return "git terminó con un error".into();
+    }
+    let lower = msg.to_lowercase();
+    let note = if lower.contains("not possible to fast-forward") || lower.contains("diverging branches") {
+        Some("Tu rama y la remota han divergido. Elige «Con merge» o «Con rebase» en las opciones de Pull (▾).")
+    } else if lower.contains("could not read username")
+        || lower.contains("authentication failed")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("permission denied (publickey)")
+    {
+        Some("Git no pudo identificarte en el remoto. Configura un gestor de credenciales (credential helper) o una clave SSH; GitOpen usa la misma configuración que tu terminal.")
+    } else if lower.contains("would be overwritten") || lower.contains("your local changes") {
+        Some("Tienes cambios sin confirmar que chocan con esta operación. Haz commit o guárdalos en un stash antes.")
+    } else if lower.contains("[rejected]") && (lower.contains("fetch first") || lower.contains("non-fast-forward")) {
+        Some("El remoto tiene commits que tú no tienes. Haz Pull primero y vuelve a hacer Push.")
+    } else if lower.contains("conflict") {
+        Some("Hay conflictos. Resuélvelos en «Cambios sin confirmar» y pulsa Continuar, o aborta la operación.")
+    } else if lower.contains("not a git repository") {
+        Some("Esta carpeta no es un repositorio Git.")
+    } else {
+        None
+    };
+    match note {
+        Some(n) => format!("{n}\n\n{msg}"),
+        None => msg.to_string(),
+    }
+}
+
+/// Run `git <args>` in `dir`. On failure the error is git's own message.
+pub fn git(dir: &str, args: &[&str]) -> Result<String> {
+    let out = git_command(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar git ({e}). ¿Está instalado y en el PATH?"))?;
+    finish(out)
+}
+
+fn git_stdin(dir: &str, args: &[&str], input: &str) -> Result<String> {
+    let mut child = git_command(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("No se pudo ejecutar git ({e})"))?;
+    child.stdin.take().unwrap().write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+    finish(child.wait_with_output().map_err(|e| e.to_string())?)
+}
+
+fn with_paths<'a>(mut args: Vec<&'a str>, paths: &'a [String]) -> Vec<&'a str> {
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    args
+}
+
+fn check_ref_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.starts_with('-') {
+        return Err("Nombre no válido".into());
+    }
+    Ok(())
+}
+
+// --- Working directory -------------------------------------------------------
+
+pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
+    git(dir, &with_paths(vec!["add", "-A"], paths)).map(drop)
+}
+
+pub fn stage_all(dir: &str) -> Result<()> {
+    git(dir, &["add", "-A"]).map(drop)
+}
+
+pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
+    if worktree::working_status(dir)?.unborn {
+        return git(dir, &with_paths(vec!["rm", "--cached", "-r", "-q"], paths)).map(drop);
+    }
+    git(dir, &with_paths(vec!["restore", "--staged"], paths)).map(drop)
+}
+
+pub fn unstage_all(dir: &str) -> Result<()> {
+    if worktree::working_status(dir)?.unborn {
+        return git(dir, &["rm", "--cached", "-r", "-q", "."]).map(drop);
+    }
+    git(dir, &["reset", "-q"]).map(drop)
+}
+
+/// Throw away unstaged changes. Untracked files are deleted.
+pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
+    let status = worktree::working_status(dir)?;
+    let untracked: Vec<String> = status
+        .unstaged
+        .iter()
+        .filter(|e| e.status == "untracked" && paths.contains(&e.path))
+        .map(|e| e.path.clone())
+        .collect();
+    let tracked: Vec<String> = paths.iter().filter(|p| !untracked.contains(p)).cloned().collect();
+    if !tracked.is_empty() {
+        git(dir, &with_paths(vec!["restore", "--worktree"], &tracked))?;
+    }
+    if !untracked.is_empty() {
+        git(dir, &with_paths(vec!["clean", "-f", "-q"], &untracked))?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum HunkAction {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+pub fn apply_hunk(dir: &str, file: &str, hunk: usize, action: HunkAction) -> Result<()> {
+    let source = match action {
+        HunkAction::Stage | HunkAction::Discard => DiffSource::Unstaged,
+        HunkAction::Unstage => DiffSource::Staged,
+    };
+    let patch = worktree::hunk_patch(dir, source, file, hunk)?;
+    let args: &[&str] = match action {
+        HunkAction::Stage => &["apply", "--cached", "--whitespace=nowarn", "-"],
+        HunkAction::Unstage => &["apply", "--cached", "-R", "--whitespace=nowarn", "-"],
+        HunkAction::Discard => &["apply", "-R", "--whitespace=nowarn", "-"],
+    };
+    git_stdin(dir, args, &patch).map(drop)
+}
+
+pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
+    if message.trim().is_empty() {
+        return Err("Escribe un mensaje para el commit".into());
+    }
+    let mut args = vec!["commit", "-F", "-"];
+    if amend {
+        args.push("--amend");
+    }
+    git_stdin(dir, &args, message)?;
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+// --- Branches ----------------------------------------------------------------
+
+/// Check out a local branch, or create a local branch that tracks a remote one.
+pub fn checkout(dir: &str, branch: &str, remote: bool) -> Result<()> {
+    check_ref_name(branch)?;
+    if !remote {
+        return git(dir, &["switch", branch]).map(drop);
+    }
+    // origin/feature → feature; reuse the local branch if it already exists.
+    let local = branch.split_once('/').map(|(_, b)| b).unwrap_or(branch);
+    let exists = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{local}")]).is_ok();
+    if exists {
+        git(dir, &["switch", local]).map(drop)
+    } else {
+        git(dir, &["switch", "--track", branch]).map(drop)
+    }
+}
+
+pub fn checkout_commit(dir: &str, sha: &str) -> Result<()> {
+    git(dir, &["switch", "--detach", sha]).map(drop)
+}
+
+pub fn create_branch(dir: &str, name: &str, start: Option<&str>, switch: bool) -> Result<()> {
+    check_ref_name(name)?;
+    let start = start.unwrap_or("HEAD");
+    if switch {
+        git(dir, &["switch", "-c", name, start]).map(drop)
+    } else {
+        git(dir, &["branch", name, start]).map(drop)
+    }
+}
+
+pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
+    git(dir, &["branch", if force { "-D" } else { "-d" }, name]).map(drop)
+}
+
+pub fn delete_remote_branch(dir: &str, remote_branch: &str) -> Result<()> {
+    let (remote, branch) = remote_branch.split_once('/').ok_or("Rama remota no válida")?;
+    git(dir, &["push", remote, "--delete", branch]).map(drop)
+}
+
+pub fn rename_branch(dir: &str, old: &str, new: &str) -> Result<()> {
+    check_ref_name(new)?;
+    git(dir, &["branch", "-m", old, new]).map(drop)
+}
+
+pub fn merge(dir: &str, target: &str, no_ff: bool) -> Result<String> {
+    let mut args = vec!["merge", "--no-edit"];
+    if no_ff {
+        args.push("--no-ff");
+    }
+    args.push(target);
+    git(dir, &args)
+}
+
+pub fn rebase(dir: &str, onto: &str) -> Result<String> {
+    git(dir, &["rebase", "--autostash", onto])
+}
+
+pub fn cherry_pick(dir: &str, sha: &str) -> Result<String> {
+    git(dir, &["cherry-pick", sha])
+}
+
+pub fn revert(dir: &str, sha: &str) -> Result<String> {
+    git(dir, &["revert", "--no-edit", sha])
+}
+
+pub fn reset(dir: &str, sha: &str, mode: &str) -> Result<()> {
+    let flag = match mode {
+        "soft" => "--soft",
+        "hard" => "--hard",
+        _ => "--mixed",
+    };
+    git(dir, &["reset", "-q", flag, sha]).map(drop)
+}
+
+/// Continue or abort the merge, rebase, cherry-pick or revert in progress.
+pub fn sequence(dir: &str, action: &str) -> Result<String> {
+    let state = worktree::working_status(dir)?.state;
+    let cmd = match state {
+        "merge" => "merge",
+        "rebase" => "rebase",
+        "cherry-pick" => "cherry-pick",
+        "revert" => "revert",
+        _ => return Err("No hay ninguna operación en curso".into()),
+    };
+    let flag = match action {
+        "continue" if cmd == "merge" => {
+            // `git merge --continue` needs everything resolved; it commits with MERGE_MSG.
+            return git(dir, &["commit", "--no-edit"]);
+        }
+        "continue" => "--continue",
+        "skip" if cmd == "rebase" || cmd == "cherry-pick" => "--skip",
+        "abort" => "--abort",
+        _ => return Err("Acción no válida".into()),
+    };
+    git(dir, &[cmd, flag])
+}
+
+/// Resolve a conflicted file with one side, then mark it resolved.
+pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
+    let flag = if side == "theirs" { "--theirs" } else { "--ours" };
+    git(dir, &["checkout", flag, "--", file])?;
+    git(dir, &["add", "--", file]).map(drop)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseStep {
+    pub sha: String,
+    /// "pick" | "reword" | "squash" | "fixup" | "drop"
+    pub action: String,
+    /// New message for "reword".
+    pub message: Option<String>,
+}
+
+/// Run `git rebase -i base` with a prepared todo list: no editor ever opens.
+pub fn interactive_rebase(dir: &str, base: &str, steps: &[RebaseStep]) -> Result<String> {
+    if steps.iter().all(|s| s.action == "drop") {
+        return Err("No puedes quitar todos los commits; usa un reset si es lo que quieres".into());
+    }
+    if steps.first().map(|s| s.action == "squash" || s.action == "fixup").unwrap_or(false) {
+        return Err("El primer commit no se puede fusionar con uno anterior".into());
+    }
+    let work = std::env::temp_dir().join(format!("gitopen-rebase-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    // Paths for git's shell: forward slashes and single quotes, also on Windows.
+    let sh = |p: &std::path::Path| format!("'{}'", p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
+
+    let mut todo = String::new();
+    for (i, step) in steps.iter().enumerate() {
+        if step.sha.is_empty() || !step.sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Commit no válido".into());
+        }
+        let verb = match step.action.as_str() {
+            "pick" | "reword" => "pick",
+            "squash" => "squash",
+            "fixup" => "fixup",
+            "drop" => "drop",
+            _ => return Err("Acción no válida".into()),
+        };
+        todo.push_str(&format!("{verb} {}\n", step.sha));
+        if step.action == "reword" {
+            let msg = step.message.as_deref().unwrap_or("").trim();
+            if msg.is_empty() {
+                return Err("Falta el mensaje nuevo de un commit".into());
+            }
+            let file = work.join(format!("msg-{i}.txt"));
+            std::fs::write(&file, msg).map_err(|e| e.to_string())?;
+            todo.push_str(&format!("exec git commit --amend --allow-empty -q -F {}\n", sh(&file)));
+        }
+    }
+    let todo_file = work.join("todo.txt");
+    std::fs::write(&todo_file, todo).map_err(|e| e.to_string())?;
+
+    let out = git_command(dir)
+        .env("GIT_SEQUENCE_EDITOR", format!("cp {}", sh(&todo_file)))
+        .args(["rebase", "-i", "--autostash", base])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar git ({e})"));
+    let _ = std::fs::remove_dir_all(&work);
+    finish(out?)
+}
+
+pub fn set_identity(dir: &str, name: &str, email: &str, global: bool) -> Result<()> {
+    if name.trim().is_empty() || email.trim().is_empty() {
+        return Err("Escribe un nombre y un correo".into());
+    }
+    let scope = if global { "--global" } else { "--local" };
+    git(dir, &["config", scope, "user.name", name.trim()])?;
+    git(dir, &["config", scope, "user.email", email.trim()]).map(drop)
+}
+
+// --- Tags --------------------------------------------------------------------
+
+pub fn create_tag(dir: &str, name: &str, sha: &str, message: Option<&str>) -> Result<()> {
+    check_ref_name(name)?;
+    match message.filter(|m| !m.trim().is_empty()) {
+        Some(m) => git(dir, &["tag", "-a", name, "-m", m, sha]).map(drop),
+        None => git(dir, &["tag", name, sha]).map(drop),
+    }
+}
+
+pub fn delete_tag(dir: &str, name: &str) -> Result<()> {
+    git(dir, &["tag", "-d", name]).map(drop)
+}
+
+pub fn push_tag(dir: &str, remote: &str, name: &str) -> Result<String> {
+    git(dir, &["push", remote, &format!("refs/tags/{name}")])
+}
+
+// --- Remotes -----------------------------------------------------------------
+
+pub fn fetch(dir: &str) -> Result<String> {
+    git(dir, &["fetch", "--all", "--prune", "--tags"])
+}
+
+pub fn pull(dir: &str, mode: &str) -> Result<String> {
+    let flag = match mode {
+        "rebase" => "--rebase",
+        "merge" => "--no-rebase",
+        _ => "--ff-only",
+    };
+    // --autostash: local changes are set aside and put back, so a dirty tree doesn't block the pull.
+    git(dir, &["pull", flag, "--autostash"])
+}
+
+/// Push the current branch, setting its upstream on the first push.
+pub fn push(dir: &str, force: bool) -> Result<String> {
+    let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "HEAD está separado: cambia a una rama para hacer push".to_string())?;
+    let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
+    let mut args = vec!["push"];
+    if force {
+        args.push("--force-with-lease");
+    }
+    let remote;
+    if !has_upstream {
+        let remotes = git(dir, &["remote"])?;
+        remote = if remotes.lines().any(|r| r == "origin") {
+            "origin".to_string()
+        } else {
+            remotes.lines().next().ok_or("Este repositorio no tiene remotos")?.to_string()
+        };
+        args.extend(["-u", remote.as_str(), branch.as_str()]);
+    }
+    git(dir, &args)
+}
+
+pub fn add_remote(dir: &str, name: &str, url: &str) -> Result<()> {
+    check_ref_name(name)?;
+    git(dir, &["remote", "add", name, url]).map(drop)
+}
+
+pub fn remove_remote(dir: &str, name: &str) -> Result<()> {
+    git(dir, &["remote", "remove", name]).map(drop)
+}
+
+// --- Stash -------------------------------------------------------------------
+
+pub fn stash_save(dir: &str, message: Option<&str>, include_untracked: bool) -> Result<()> {
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
+        args.extend(["-m", m]);
+    }
+    let out = git(dir, &args)?;
+    if out.contains("No local changes") {
+        return Err("No hay cambios que guardar".into());
+    }
+    Ok(())
+}
+
+pub fn stash_action(dir: &str, action: &str, index: usize) -> Result<String> {
+    let action = match action {
+        "apply" | "pop" | "drop" => action,
+        _ => return Err("Acción no válida".into()),
+    };
+    git(dir, &["stash", action, &format!("stash@{{{index}}}")])
+}
+
+// --- New repositories --------------------------------------------------------
+
+pub fn clone(url: &str, dest: &str) -> Result<String> {
+    let parent = std::path::Path::new(dest).parent().ok_or("Destino no válido")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    git(&parent.to_string_lossy(), &["clone", "--", url, dest])?;
+    Ok(dest.to_string())
+}
+
+pub fn init(dir: &str) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    git(dir, &["init", "-q"]).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::{file_diff, working_status};
+
+    fn repo(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("gitopen-ops-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap().to_string();
+        git(&d, &["init", "-q", "-b", "main"]).unwrap();
+        git(&d, &["config", "user.name", "Ada"]).unwrap();
+        git(&d, &["config", "user.email", "ada@example.com"]).unwrap();
+        git(&d, &["config", "commit.gpgsign", "false"]).unwrap();
+        // Windows runners convert line endings on checkout; the tests compare bytes.
+        git(&d, &["config", "core.autocrlf", "false"]).unwrap();
+        d
+    }
+
+    fn write(dir: &str, file: &str, text: &str) {
+        std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
+    }
+
+    #[test]
+    fn stage_commit_and_unstage() {
+        let d = repo("stage");
+        write(&d, "a.txt", "one\n");
+        let st = working_status(&d).unwrap();
+        assert!(st.unborn);
+        assert_eq!(st.unstaged[0].status, "untracked");
+
+        stage(&d, &["a.txt".into()]).unwrap();
+        unstage(&d, &["a.txt".into()]).unwrap(); // works before the first commit
+        stage_all(&d).unwrap();
+        assert_eq!(working_status(&d).unwrap().staged[0].status, "added");
+
+        assert!(commit(&d, "  ", false).is_err());
+        commit(&d, "First", false).unwrap();
+        assert!(working_status(&d).unwrap().staged.is_empty());
+
+        write(&d, "a.txt", "two\n");
+        stage_all(&d).unwrap();
+        unstage_all(&d).unwrap();
+        let st = working_status(&d).unwrap();
+        assert!(st.staged.is_empty());
+        assert_eq!(st.unstaged[0].status, "modified");
+
+        discard(&d, &["a.txt".into()]).unwrap();
+        assert!(working_status(&d).unwrap().unstaged.is_empty());
+
+        commit(&d, "First, amended", true).unwrap();
+        assert_eq!(crate::worktree::head_message(&d).unwrap(), "First, amended");
+    }
+
+    #[test]
+    fn stages_a_single_hunk() {
+        let d = repo("hunk");
+        let base: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        write(&d, "f.txt", &base);
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+
+        // Two changes far apart make two hunks.
+        write(&d, "f.txt", &base.replace("line 2\n", "line 2 changed\n").replace("line 28\n", "line 28 changed\n"));
+        let diff = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        assert_eq!(diff.hunks.len(), 2);
+
+        apply_hunk(&d, "f.txt", 1, HunkAction::Stage).unwrap();
+        let staged = file_diff(&d, DiffSource::Staged, "f.txt", None).unwrap();
+        assert_eq!(staged.hunks.len(), 1);
+        assert!(staged.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
+        assert_eq!(file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap().hunks.len(), 1);
+
+        apply_hunk(&d, "f.txt", 0, HunkAction::Unstage).unwrap();
+        assert!(working_status(&d).unwrap().staged.is_empty());
+
+        apply_hunk(&d, "f.txt", 0, HunkAction::Discard).unwrap();
+        let left = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        assert_eq!(left.hunks.len(), 1);
+        assert!(left.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
+    }
+
+    #[test]
+    fn branches_merge_conflict_and_stash() {
+        let d = repo("branch");
+        write(&d, "f.txt", "base\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+
+        create_branch(&d, "feature", None, true).unwrap();
+        write(&d, "f.txt", "feature\n");
+        stage_all(&d).unwrap();
+        commit(&d, "feature change", false).unwrap();
+
+        checkout(&d, "main", false).unwrap();
+        write(&d, "f.txt", "main\n");
+        stage_all(&d).unwrap();
+        commit(&d, "main change", false).unwrap();
+
+        let err = merge(&d, "feature", false).unwrap_err();
+        assert!(err.starts_with("Hay conflictos"), "{err}");
+        let st = working_status(&d).unwrap();
+        assert_eq!(st.state, "merge");
+        assert_eq!(st.conflicted[0].path, "f.txt");
+        assert!(st.prepared_message.unwrap().contains("feature"));
+
+        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        assert!(view.conflict);
+        let kinds: String = view.hunks[0].lines.iter().map(|l| l.kind.as_str()).collect();
+        assert_eq!(kinds, "=<=>=");
+
+        resolve(&d, "f.txt", "theirs").unwrap();
+        sequence(&d, "continue").unwrap();
+        let st = working_status(&d).unwrap();
+        assert_eq!(st.state, "clean");
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&d).join("f.txt")).unwrap(), "feature\n");
+
+        rename_branch(&d, "feature", "done").unwrap();
+        delete_branch(&d, "done", false).unwrap();
+
+        write(&d, "f.txt", "wip\n");
+        write(&d, "new.txt", "new\n");
+        stash_save(&d, Some("my wip"), true).unwrap();
+        assert!(working_status(&d).unwrap().unstaged.is_empty());
+        let stashes = crate::worktree::stash_list(&d).unwrap();
+        assert!(stashes[0].message.contains("my wip"));
+        stash_action(&d, "pop", 0).unwrap();
+        assert_eq!(working_status(&d).unwrap().unstaged.len(), 2);
+        // Without untracked files, only the tracked change is stashed.
+        stash_save(&d, None, false).unwrap();
+        assert_eq!(working_status(&d).unwrap().unstaged[0].status, "untracked");
+        assert!(stash_save(&d, None, false).is_err());
+
+        create_tag(&d, "v1", "HEAD", Some("first")).unwrap();
+        crate::history::blame(&d, "f.txt").unwrap();
+        assert!(!crate::history::file_history(&d, "f.txt", 50).unwrap().is_empty());
+        delete_tag(&d, "v1").unwrap();
+        assert!(create_branch(&d, "-x", None, false).is_err());
+    }
+
+    #[test]
+    fn interactive_rebase_rewords_squashes_and_drops() {
+        let d = repo("rebase");
+        for n in 1..=4 {
+            write(&d, &format!("{n}.txt"), "x\n");
+            stage_all(&d).unwrap();
+            commit(&d, &format!("c{n}"), false).unwrap();
+        }
+        // Local changes don't block the rebase and survive it.
+        write(&d, "1.txt", "dirty\n");
+        let base = git(&d, &["rev-parse", "HEAD~3"]).unwrap();
+        let commits = crate::history::rebase_commits(&d, &base).unwrap();
+        let names: Vec<_> = commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(names, ["c2", "c3", "c4"]);
+
+        let step = |i: usize, action: &str, message: Option<&str>| RebaseStep {
+            sha: commits[i].id.clone(),
+            action: action.into(),
+            message: message.map(str::to_string),
+        };
+        // c4 first and reworded, then c2 with c3 folded in; nothing is dropped... then drop test below.
+        interactive_rebase(&d, &base, &[step(2, "reword", Some("fourth, 'quoted'")), step(0, "pick", None), step(1, "fixup", None)]).unwrap();
+        let log = git(&d, &["log", "--format=%s", &format!("{base}..HEAD")]).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["c2", "fourth, 'quoted'"]);
+        assert!(std::path::Path::new(&d).join("3.txt").exists());
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&d).join("1.txt")).unwrap(), "dirty\n");
+        discard(&d, &["1.txt".into()]).unwrap();
+
+        let base2 = git(&d, &["rev-parse", "HEAD~1"]).unwrap();
+        let last = crate::history::rebase_commits(&d, &base2).unwrap();
+        assert!(interactive_rebase(&d, &base2, &[RebaseStep { sha: last[0].id.clone(), action: "drop".into(), message: None }]).is_err());
+
+        let id = crate::history::identity(&d).unwrap();
+        assert_eq!(id.name.as_deref(), Some("Ada"));
+        assert!(id.local);
+        set_identity(&d, "Grace", "grace@example.com", false).unwrap();
+        assert_eq!(crate::history::identity(&d).unwrap().email.as_deref(), Some("grace@example.com"));
+    }
+}
