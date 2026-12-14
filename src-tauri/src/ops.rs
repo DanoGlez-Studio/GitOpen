@@ -295,6 +295,73 @@ pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
     git(dir, &["add", "--", file]).map(drop)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebaseStep {
+    pub sha: String,
+    /// "pick" | "reword" | "squash" | "fixup" | "drop"
+    pub action: String,
+    /// New message for "reword".
+    pub message: Option<String>,
+}
+
+/// Run `git rebase -i base` with a prepared todo list: no editor ever opens.
+pub fn interactive_rebase(dir: &str, base: &str, steps: &[RebaseStep]) -> Result<String> {
+    if steps.iter().all(|s| s.action == "drop") {
+        return Err("No puedes quitar todos los commits; usa un reset si es lo que quieres".into());
+    }
+    if steps.first().map(|s| s.action == "squash" || s.action == "fixup").unwrap_or(false) {
+        return Err("El primer commit no se puede fusionar con uno anterior".into());
+    }
+    let work = std::env::temp_dir().join(format!("gitopen-rebase-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    // Paths for git's shell: forward slashes and single quotes, also on Windows.
+    let sh = |p: &std::path::Path| format!("'{}'", p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
+
+    let mut todo = String::new();
+    for (i, step) in steps.iter().enumerate() {
+        if step.sha.is_empty() || !step.sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Commit no válido".into());
+        }
+        let verb = match step.action.as_str() {
+            "pick" | "reword" => "pick",
+            "squash" => "squash",
+            "fixup" => "fixup",
+            "drop" => "drop",
+            _ => return Err("Acción no válida".into()),
+        };
+        todo.push_str(&format!("{verb} {}\n", step.sha));
+        if step.action == "reword" {
+            let msg = step.message.as_deref().unwrap_or("").trim();
+            if msg.is_empty() {
+                return Err("Falta el mensaje nuevo de un commit".into());
+            }
+            let file = work.join(format!("msg-{i}.txt"));
+            std::fs::write(&file, msg).map_err(|e| e.to_string())?;
+            todo.push_str(&format!("exec git commit --amend --allow-empty -q -F {}\n", sh(&file)));
+        }
+    }
+    let todo_file = work.join("todo.txt");
+    std::fs::write(&todo_file, todo).map_err(|e| e.to_string())?;
+
+    let out = git_command(dir)
+        .env("GIT_SEQUENCE_EDITOR", format!("cp {}", sh(&todo_file)))
+        .args(["rebase", "-i", base])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar git ({e})"));
+    let _ = std::fs::remove_dir_all(&work);
+    finish(out?)
+}
+
+pub fn set_identity(dir: &str, name: &str, email: &str, global: bool) -> Result<()> {
+    if name.trim().is_empty() || email.trim().is_empty() {
+        return Err("Escribe un nombre y un correo".into());
+    }
+    let scope = if global { "--global" } else { "--local" };
+    git(dir, &["config", scope, "user.name", name.trim()])?;
+    git(dir, &["config", scope, "user.email", email.trim()]).map(drop)
+}
+
 // --- Tags --------------------------------------------------------------------
 
 pub fn create_tag(dir: &str, name: &str, sha: &str, message: Option<&str>) -> Result<()> {
@@ -530,7 +597,44 @@ mod tests {
         assert!(stash_save(&d, None, false).is_err());
 
         create_tag(&d, "v1", "HEAD", Some("first")).unwrap();
+        crate::history::blame(&d, "f.txt").unwrap();
+        assert!(!crate::history::file_history(&d, "f.txt", 50).unwrap().is_empty());
         delete_tag(&d, "v1").unwrap();
         assert!(create_branch(&d, "-x", None, false).is_err());
+    }
+
+    #[test]
+    fn interactive_rebase_rewords_squashes_and_drops() {
+        let d = repo("rebase");
+        for n in 1..=4 {
+            write(&d, &format!("{n}.txt"), "x\n");
+            stage_all(&d).unwrap();
+            commit(&d, &format!("c{n}"), false).unwrap();
+        }
+        let base = git(&d, &["rev-parse", "HEAD~3"]).unwrap();
+        let commits = crate::history::rebase_commits(&d, &base).unwrap();
+        let names: Vec<_> = commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(names, ["c2", "c3", "c4"]);
+
+        let step = |i: usize, action: &str, message: Option<&str>| RebaseStep {
+            sha: commits[i].id.clone(),
+            action: action.into(),
+            message: message.map(str::to_string),
+        };
+        // c4 first and reworded, then c2 with c3 folded in; nothing is dropped... then drop test below.
+        interactive_rebase(&d, &base, &[step(2, "reword", Some("fourth, 'quoted'")), step(0, "pick", None), step(1, "fixup", None)]).unwrap();
+        let log = git(&d, &["log", "--format=%s", &format!("{base}..HEAD")]).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["c2", "fourth, 'quoted'"]);
+        assert!(std::path::Path::new(&d).join("3.txt").exists());
+
+        let base2 = git(&d, &["rev-parse", "HEAD~1"]).unwrap();
+        let last = crate::history::rebase_commits(&d, &base2).unwrap();
+        assert!(interactive_rebase(&d, &base2, &[RebaseStep { sha: last[0].id.clone(), action: "drop".into(), message: None }]).is_err());
+
+        let id = crate::history::identity(&d).unwrap();
+        assert_eq!(id.name.as_deref(), Some("Ada"));
+        assert!(id.local);
+        set_identity(&d, "Grace", "grace@example.com", false).unwrap();
+        assert_eq!(crate::history::identity(&d).unwrap().email.as_deref(), Some("grace@example.com"));
     }
 }

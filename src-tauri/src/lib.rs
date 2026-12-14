@@ -1,5 +1,6 @@
 mod git;
 mod graph;
+mod history;
 mod ops;
 mod worktree;
 
@@ -205,6 +206,36 @@ fn init_repo(path: String) -> Result<()> {
     ops::init(&path)
 }
 
+#[tauri::command(async)]
+fn file_history(path: String, file: String, limit: Option<usize>) -> Result<Vec<history::CommitBrief>> {
+    history::file_history(&path, &file, limit.unwrap_or(500))
+}
+
+#[tauri::command(async)]
+fn blame(path: String, file: String) -> Result<Vec<history::BlameHunk>> {
+    history::blame(&path, &file)
+}
+
+#[tauri::command(async)]
+fn rebase_commits(path: String, base: String) -> Result<Vec<history::CommitBrief>> {
+    history::rebase_commits(&path, &base)
+}
+
+#[tauri::command(async)]
+fn interactive_rebase(path: String, base: String, steps: Vec<ops::RebaseStep>) -> Result<String> {
+    ops::interactive_rebase(&path, &base, &steps)
+}
+
+#[tauri::command(async)]
+fn identity(path: String) -> Result<history::Identity> {
+    history::identity(&path)
+}
+
+#[tauri::command(async)]
+fn set_identity(path: String, name: String, email: String, global: bool) -> Result<()> {
+    ops::set_identity(&path, &name, &email, global)
+}
+
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -259,6 +290,12 @@ pub fn run() {
             clone_repo,
             init_repo,
             initial_path,
+            file_history,
+            blame,
+            rebase_commits,
+            interactive_rebase,
+            identity,
+            set_identity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

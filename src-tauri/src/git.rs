@@ -45,6 +45,8 @@ pub struct RepoInfo {
     pub remote_branches: Vec<BranchInfo>,
     pub tags: Vec<String>,
     pub remotes: Vec<String>,
+    /// Fetch URL of each remote, in the order of `remotes`.
+    pub remote_urls: Vec<String>,
     pub stashes: usize,
     pub changed_files: usize,
 }
@@ -164,7 +166,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         .collect();
     tags.sort();
 
-    let remotes = repo
+    let remotes: Vec<String> = repo
         .remotes()
         .map_err(err)?
         .iter()
@@ -178,6 +180,11 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         opts.include_untracked(true).recurse_untracked_dirs(true);
         repo.statuses(Some(&mut opts)).map(|s| s.len()).unwrap_or(0)
     };
+
+    let remote_urls = remotes
+        .iter()
+        .map(|r: &String| repo.find_remote(r).ok().and_then(|r| r.url().ok().map(str::to_string)).unwrap_or_default())
+        .collect();
 
     let local_branches = branch_infos(&repo, BranchType::Local)?;
     let remote_branches = branch_infos(&repo, BranchType::Remote)?;
@@ -197,6 +204,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         remote_branches,
         tags,
         remotes,
+        remote_urls,
         stashes,
         changed_files,
     })

@@ -18,6 +18,8 @@ export interface RepoInfo {
   remoteBranches: BranchInfo[];
   tags: string[];
   remotes: string[];
+  /** Fetch URL of each remote, in the order of `remotes`. */
+  remoteUrls: string[];
   stashes: number;
   changedFiles: number;
 }
@@ -134,6 +136,37 @@ export interface StashEntry {
   id: string;
 }
 
+export interface CommitBrief {
+  id: string;
+  shortId: string;
+  summary: string;
+  author: string;
+  email: string;
+  time: number;
+}
+
+export interface BlameHunk {
+  commit: CommitBrief;
+  /** 1-based number of the hunk's first line. */
+  start: number;
+  lines: string[];
+}
+
+export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
+
+export interface RebaseStep {
+  sha: string;
+  action: RebaseAction;
+  message?: string | null;
+}
+
+export interface Identity {
+  name: string | null;
+  email: string | null;
+  /** Set in this repository's own config rather than the global one. */
+  local: boolean;
+}
+
 export type HunkAction = "stage" | "unstage" | "discard";
 export type PullMode = "ff" | "merge" | "rebase";
 export type ResetMode = "soft" | "mixed" | "hard";
@@ -192,6 +225,15 @@ export const api = {
   stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
     call<string>("stash_action", { path, action, index }),
 
+  fileHistory: (path: string, file: string, limit?: number) => call<CommitBrief[]>("file_history", { path, file, limit }),
+  blame: (path: string, file: string) => call<BlameHunk[]>("blame", { path, file }),
+  rebaseCommits: (path: string, base: string) => call<CommitBrief[]>("rebase_commits", { path, base }),
+  interactiveRebase: (path: string, base: string, steps: RebaseStep[]) =>
+    call<string>("interactive_rebase", { path, base, steps }),
+  identity: (path: string) => call<Identity>("identity", { path }),
+  setIdentity: (path: string, name: string, email: string, global: boolean) =>
+    call("set_identity", { path, name, email, global }),
+
   cloneRepo: (url: string, dest: string) => call<string>("clone_repo", { url, dest }),
   initRepo: (path: string) => call("init_repo", { path }),
 };
@@ -218,4 +260,16 @@ export function relativeTime(seconds: number): string {
 
 export function fullDate(seconds: number): string {
   return dateFmt.format(new Date(seconds * 1000));
+}
+
+/** The web page of a commit on GitHub, GitLab, Bitbucket or Codeberg, from a remote URL. */
+export function commitWebUrl(remoteUrl: string, sha: string): string | null {
+  const m =
+    remoteUrl.match(/^(?:https?:\/\/)(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/) ??
+    remoteUrl.match(/^(?:ssh:\/\/)?[^@]+@([^:/]+)[:/](?:\d+\/)?(.+?)(?:\.git)?\/?$/);
+  if (!m) return null;
+  const [, host, repo] = m;
+  if (host.includes("bitbucket")) return `https://${host}/${repo}/commits/${sha}`;
+  if (host.includes("gitlab")) return `https://${host}/${repo}/-/commit/${sha}`;
+  return `https://${host}/${repo}/commit/${sha}`;
 }
