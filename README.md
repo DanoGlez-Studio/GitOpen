@@ -4,6 +4,20 @@ Free and open-source visual Git client for macOS, Windows and Linux. See your hi
 
 > **Status:** early development. The core of a Git client works today; expect rough edges.
 
+## Download
+
+Get the installer for your system from the [latest release](https://github.com/DanoGlez-Studio/GitOpen/releases/latest):
+
+| System | File |
+|---|---|
+| macOS 11 or later (Apple silicon and Intel) | `GitOpen_<version>_universal.dmg` |
+| Windows 10 or later | `GitOpen_<version>_x64-setup.exe` or `.msi` |
+| Linux | `.AppImage` (any distribution), `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, openSUSE) |
+
+GitOpen uses the `git` installed on your computer, so install [Git](https://git-scm.com/downloads) first if you don't have it.
+
+The builds are not signed by Apple or Microsoft yet. On macOS, the first time, right-click GitOpen in Applications and choose **Open**. On Windows, if SmartScreen warns about an unknown publisher, choose **More info** and then **Run anyway**.
+
 ## Features
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. Large histories scroll smoothly. Search commits by message, author, SHA or branch.
@@ -60,6 +74,13 @@ Checks, also run on every push and pull request:
 pnpm build                     # type-checks and builds the interface
 cd src-tauri && cargo test     # tests for the Rust core
 ```
+
+### Releasing
+
+1. Set the new version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, and merge that change into `main`.
+2. Tag it and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+3. The [Release workflow](.github/workflows/release.yml) builds for macOS, Windows and Linux and attaches the installers to a draft release.
+4. Check that every platform's files are there, then publish the draft on GitHub.
 
 ## License
 
