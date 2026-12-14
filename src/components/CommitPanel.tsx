@@ -1,0 +1,99 @@
+import { useEffect, useState } from "react";
+import { api, CommitDetail, fullDate } from "../api";
+
+const STATUS_LETTER: Record<string, string> = {
+  added: "A",
+  deleted: "D",
+  modified: "M",
+  renamed: "R",
+  copied: "C",
+  typechange: "T",
+};
+
+export function CommitPanel({ repo, id, onPick }: { repo: string; id: string; onPick: (id: string) => void }) {
+  const [detail, setDetail] = useState<CommitDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    api.commitDetail(repo, id).then(
+      (d) => live && setDetail(d),
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [repo, id]);
+
+  if (error) return <aside className="panel"><div className="error">{error}</div></aside>;
+  if (!detail || detail.id !== id) return <aside className="panel"><div className="muted pad">Cargando…</div></aside>;
+
+  const [title, ...rest] = detail.message.split("\n");
+  const body = rest.join("\n").trim();
+  const adds = detail.files.reduce((n, f) => n + f.additions, 0);
+  const dels = detail.files.reduce((n, f) => n + f.deletions, 0);
+
+  return (
+    <aside className="panel">
+      <div className="panel-head">
+        <div className="panel-title">{title}</div>
+        {body && <pre className="panel-body">{body}</pre>}
+      </div>
+
+      <dl className="meta">
+        <dt>Autor</dt>
+        <dd>
+          {detail.author} <span className="muted">&lt;{detail.email}&gt;</span>
+          <div className="muted small">{fullDate(detail.authorTime)}</div>
+        </dd>
+        {detail.committer !== detail.author && (
+          <>
+            <dt>Commit de</dt>
+            <dd>
+              {detail.committer}
+              <div className="muted small">{fullDate(detail.commitTime)}</div>
+            </dd>
+          </>
+        )}
+        <dt>SHA</dt>
+        <dd>
+          <code className="selectable">{detail.id}</code>
+        </dd>
+        {detail.parents.length > 0 && (
+          <>
+            <dt>{detail.parents.length > 1 ? "Padres" : "Padre"}</dt>
+            <dd>
+              {detail.parents.map((p) => (
+                <button key={p} className="link mono" onClick={() => onPick(p)}>
+                  {p.slice(0, 7)}
+                </button>
+              ))}
+            </dd>
+          </>
+        )}
+      </dl>
+
+      <div className="files-head">
+        {detail.files.length} {detail.files.length === 1 ? "archivo" : "archivos"}
+        <span className="add">+{adds}</span>
+        <span className="del">−{dels}</span>
+        {detail.parents.length > 1 && <span className="muted small">(respecto al primer padre)</span>}
+      </div>
+      <ul className="files">
+        {detail.files.map((f) => {
+          const slash = f.path.lastIndexOf("/");
+          return (
+            <li key={f.path} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
+              <span className={`status st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
+              <span className="file-name">{f.path.slice(slash + 1)}</span>
+              <span className="file-dir">{slash > 0 ? f.path.slice(0, slash) : ""}</span>
+              <span className="add">{f.additions > 0 && `+${f.additions}`}</span>
+              <span className="del">{f.deletions > 0 && `−${f.deletions}`}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </aside>
+  );
+}
