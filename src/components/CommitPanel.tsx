@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, CommitDetail, fullDate } from "../api";
+import { api, CommitDetail, FileChange, fullDate } from "../api";
 import { Avatar, Spinner } from "./ui";
 
 const STATUS_LETTER: Record<string, string> = {
@@ -18,7 +18,7 @@ interface Props {
   activeFile: string | null;
   onOpenFile: (file: string) => void;
   onMenu: (e: React.MouseEvent) => void;
-  onFileMenu: (e: React.MouseEvent, file: string) => void;
+  onFileMenu: (e: React.MouseEvent, file: FileChange) => void;
 }
 
 export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, onFileMenu }: Props) {
@@ -106,12 +106,13 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
               key={f.path}
               className={`clickable${activeFile === f.path ? " active" : ""}`}
               onClick={() => onOpenFile(f.path)}
-              onContextMenu={(e) => onFileMenu(e, f.path)}
+              onContextMenu={(e) => onFileMenu(e, f)}
               title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
             >
               <span className={`status st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
               <span className="file-name">{f.path.slice(slash + 1)}</span>
               <span className="file-dir">{slash > 0 ? f.path.slice(0, slash) : ""}</span>
+              {f.submodule && <span className="sub-tag">submódulo</span>}
               <span className="add">{f.additions > 0 && `+${f.additions}`}</span>
               <span className="del">{f.deletions > 0 && `−${f.deletions}`}</span>
             </li>

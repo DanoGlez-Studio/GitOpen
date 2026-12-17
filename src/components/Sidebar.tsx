@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BranchInfo, RepoInfo, StashEntry } from "../api";
+import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo } from "../api";
 import { useStored } from "./ui";
 
 function Section({
@@ -37,9 +37,32 @@ function Section({
   );
 }
 
+function SubmoduleBadge({ s }: { s: SubmoduleInfo }) {
+  if (s.state === "conflicted") return <span className="badge sub-conflict">conflicto</span>;
+  if (s.state === "missing") return <span className="badge sub-missing">sin descargar</span>;
+  if (s.state === "moved") return <span className="badge behind">otro commit</span>;
+  if (s.dirty) return <span className="badge behind">con cambios</span>;
+  return null;
+}
+
+function submoduleTitle(s: SubmoduleInfo): string {
+  return [
+    s.path,
+    s.url,
+    s.checkedOut && `En ${s.checkedOut.slice(0, 7)} (${s.branch ? `rama ${s.branch}` : "HEAD separado"})`,
+    s.state === "moved" && `Este repositorio registra ${s.recorded?.slice(0, 7)}`,
+    s.dirty && "Con cambios sin confirmar dentro",
+    s.looseCommits > 0 && `${s.looseCommits} ${s.looseCommits === 1 ? "commit" : "commits"} sin rama`,
+    s.state === "missing" ? "Doble clic para descargarlo" : "Doble clic para abrirlo en una pestaña",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 interface Props {
   info: RepoInfo;
   stashes: StashEntry[];
+  submodules: SubmoduleInfo[];
   onPick: (target: string) => void;
   onCheckout: (branch: string, remote: boolean) => void;
   onBranchMenu: (e: React.MouseEvent, b: BranchInfo, remote: boolean) => void;
@@ -49,6 +72,9 @@ interface Props {
   onNewBranch: () => void;
   onAddRemote: () => void;
   onStash: () => void;
+  onSubmoduleOpen: (s: SubmoduleInfo) => void;
+  onSubmoduleMenu: (e: React.MouseEvent, s: SubmoduleInfo) => void;
+  onAddSubmodule: () => void;
 }
 
 export function Sidebar(p: Props) {
@@ -64,6 +90,7 @@ export function Sidebar(p: Props) {
   }
   const locals = info.localBranches.filter((b) => match(b.name));
   const tags = info.tags.filter(match);
+  const submodules = p.submodules.filter((s) => match(s.path));
   const head = info.localBranches.find((b) => b.isHead);
 
   return (
@@ -88,7 +115,7 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="side-filter">
-        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filtrar ramas y etiquetas" spellCheck={false} />
+        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filtrar ramas, etiquetas…" spellCheck={false} />
       </div>
 
       <div className="side-scroll">
@@ -143,6 +170,24 @@ export function Sidebar(p: Props) {
             </button>
           ))}
           {p.stashes.length === 0 && <div className="side-empty">Sin stashes</div>}
+        </Section>
+
+        <Section id="submodules" title="Submódulos" count={submodules.length} action={{ label: "+", title: "Añadir submódulo", onClick: p.onAddSubmodule }}>
+          {submodules.map((s) => (
+            <button
+              key={s.path}
+              className="side-item"
+              onDoubleClick={() => p.onSubmoduleOpen(s)}
+              onKeyDown={(e) => e.key === "Enter" && p.onSubmoduleOpen(s)}
+              onContextMenu={(e) => p.onSubmoduleMenu(e, s)}
+              title={submoduleTitle(s)}
+            >
+              <span className="side-icon muted">❐</span>
+              <span className="side-item-name">{s.path}</span>
+              <SubmoduleBadge s={s} />
+            </button>
+          ))}
+          {submodules.length === 0 && <div className="side-empty">{f ? "Nada coincide" : "Sin submódulos"}</div>}
         </Section>
 
         <Section id="tags" title="Etiquetas" count={tags.length}>

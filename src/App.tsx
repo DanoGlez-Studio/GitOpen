@@ -170,7 +170,7 @@ export default function App() {
       </header>
 
       {current ? (
-        <RepoView key={current.path} path={current.path} onLoaded={(info) => onLoaded(current.path, info)} />
+        <RepoView key={current.path} path={current.path} onLoaded={(info) => onLoaded(current.path, info)} onOpenRepo={openPath} />
       ) : (
         <div className="welcome">
           <h1>GitOpen</h1>
@@ -220,10 +220,11 @@ export default function App() {
       {cloning && (
         <CloneDialog
           onClose={() => setCloning(false)}
-          onCloned={(p) => {
+          onCloned={(p, submoduleError) => {
             setCloning(false);
             openPath(p);
             ui.toast("Repositorio clonado", "success");
+            if (submoduleError) ui.toast(`No se pudieron descargar todos los submódulos.\n${submoduleError}`, "warn");
           }}
         />
       )}

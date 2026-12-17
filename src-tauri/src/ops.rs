@@ -7,11 +7,16 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use crate::git::Result;
+use crate::submodules;
 use crate::worktree::{self, DiffSource};
 
 fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir);
+    // The tests' submodules live in local folders, which git refuses to clone by default.
+    // Windows converts line endings on checkout, clones included; the tests compare bytes.
+    #[cfg(test)]
+    cmd.args(["-c", "protocol.file.allow=always", "-c", "core.autocrlf=false"]);
     // Never wait for a password on a terminal nobody can see: fail with a message instead.
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         // Continue / commit without opening an editor.
@@ -69,6 +74,10 @@ fn explain(msg: &str) -> String {
         Some("El remoto tiene commits que tú no tienes. Haz Pull primero y vuelve a hacer Push.")
     } else if lower.contains("conflict") {
         Some("Hay conflictos. Resuélvelos en «Cambios sin confirmar» y pulsa Continuar, o aborta la operación.")
+    } else if lower.contains("transport 'file' not allowed") {
+        Some("Por seguridad, Git no descarga submódulos desde una carpeta de este equipo. Usa una URL https o ssh, o permítelo en tu configuración (protocol.file.allow).")
+    } else if lower.contains("not our ref") || lower.contains("did not contain") {
+        Some("El remoto del submódulo no tiene el commit que este repositorio espera. Puede que falte subirlo: pídeselo a quien lo cambió.")
     } else if lower.contains("not a git repository") {
         Some("Esta carpeta no es un repositorio Git.")
     } else {
@@ -118,8 +127,21 @@ pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
     git(dir, &with_paths(vec!["add", "-A"], paths)).map(drop)
 }
 
+/// Stage everything except other repositories that happen to be inside this one:
+/// `git add` would record them as submodules without a URL.
 pub fn stage_all(dir: &str) -> Result<()> {
-    git(dir, &["add", "-A"]).map(drop)
+    let excluded: Vec<String> = worktree::working_status(dir)?
+        .unstaged
+        .iter()
+        .filter(|e| e.submodule.as_ref().is_some_and(|s| s.foreign))
+        .map(|e| format!(":(top,exclude,literal){}", e.path))
+        .collect();
+    if excluded.is_empty() {
+        return git(dir, &["add", "-A"]).map(drop);
+    }
+    let mut args = vec!["add", "-A", "--", ":/"];
+    args.extend(excluded.iter().map(String::as_str));
+    git(dir, &args).map(drop)
 }
 
 pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
@@ -136,9 +158,14 @@ pub fn unstage_all(dir: &str) -> Result<()> {
     git(dir, &["reset", "-q"]).map(drop)
 }
 
-/// Throw away unstaged changes. Untracked files are deleted.
+/// Throw away unstaged changes. Untracked files are deleted; submodules go back
+/// to their recorded commit. Other repositories inside this one are left alone.
 pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
     let status = worktree::working_status(dir)?;
+    let (subs, paths): (Vec<String>, Vec<String>) = paths
+        .iter()
+        .cloned()
+        .partition(|p| status.unstaged.iter().any(|e| e.path == *p && e.submodule.is_some()));
     let untracked: Vec<String> = status
         .unstaged
         .iter()
@@ -151,6 +178,9 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
     }
     if !untracked.is_empty() {
         git(dir, &with_paths(vec!["clean", "-f", "-q"], &untracked))?;
+    }
+    for path in subs.iter().filter(|p| !status.unstaged.iter().any(|e| e.path == **p && e.status == "untracked")) {
+        submodules::discard(dir, path)?;
     }
     Ok(())
 }
@@ -290,6 +320,9 @@ pub fn sequence(dir: &str, action: &str) -> Result<String> {
 
 /// Resolve a conflicted file with one side, then mark it resolved.
 pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
+    if git2::Repository::open(dir).is_ok_and(|r| submodules::in_conflict(&r, file)) {
+        return Err(submodules::CONFLICT_HELP.into());
+    }
     let flag = if side == "theirs" { "--theirs" } else { "--ours" };
     git(dir, &["checkout", flag, "--", file])?;
     git(dir, &["add", "--", file]).map(drop)

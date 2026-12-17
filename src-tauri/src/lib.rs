@@ -2,10 +2,12 @@ mod git;
 mod graph;
 mod history;
 mod ops;
+mod submodules;
 mod worktree;
 
 use git::Result;
 use ops::HunkAction;
+use submodules::{Follow, following};
 use worktree::DiffSource;
 
 // Commands run off the main thread (`async`), so a large repo or a slow
@@ -14,6 +16,8 @@ use worktree::DiffSource;
 // The ones that can take long also leave the async runtime's few threads free,
 // through `blocking`: plugins need those threads, for example to open a folder
 // picker while a large repository loads.
+//
+// The ones that move HEAD go through `following`, so submodules move with it.
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
@@ -89,19 +93,19 @@ async fn commit(path: String, message: String, amend: bool) -> Result<String> {
     blocking(move || ops::commit(&path, &message, amend)).await
 }
 
-#[tauri::command(async)]
-fn checkout(path: String, branch: String, remote: bool) -> Result<()> {
-    ops::checkout(&path, &branch, remote)
+#[tauri::command]
+async fn checkout(path: String, branch: String, remote: bool) -> Result<Follow> {
+    blocking(move || following(&path, || ops::checkout(&path, &branch, remote))).await
 }
 
-#[tauri::command(async)]
-fn checkout_commit(path: String, sha: String) -> Result<()> {
-    ops::checkout_commit(&path, &sha)
+#[tauri::command]
+async fn checkout_commit(path: String, sha: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::checkout_commit(&path, &sha))).await
 }
 
-#[tauri::command(async)]
-fn create_branch(path: String, name: String, start: Option<String>, switch: bool) -> Result<()> {
-    ops::create_branch(&path, &name, start.as_deref(), switch)
+#[tauri::command]
+async fn create_branch(path: String, name: String, start: Option<String>, switch: bool) -> Result<Follow> {
+    blocking(move || following(&path, || ops::create_branch(&path, &name, start.as_deref(), switch))).await
 }
 
 #[tauri::command(async)]
@@ -119,34 +123,41 @@ fn rename_branch(path: String, old: String, new: String) -> Result<()> {
     ops::rename_branch(&path, &old, &new)
 }
 
-#[tauri::command(async)]
-fn merge(path: String, target: String, no_ff: bool) -> Result<String> {
-    ops::merge(&path, &target, no_ff)
+#[tauri::command]
+async fn merge(path: String, target: String, no_ff: bool) -> Result<Follow> {
+    blocking(move || following(&path, || ops::merge(&path, &target, no_ff))).await
 }
 
-#[tauri::command(async)]
-fn rebase(path: String, onto: String) -> Result<String> {
-    ops::rebase(&path, &onto)
+#[tauri::command]
+async fn rebase(path: String, onto: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::rebase(&path, &onto))).await
 }
 
-#[tauri::command(async)]
-fn cherry_pick(path: String, sha: String) -> Result<String> {
-    ops::cherry_pick(&path, &sha)
+#[tauri::command]
+async fn cherry_pick(path: String, sha: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::cherry_pick(&path, &sha))).await
 }
 
-#[tauri::command(async)]
-fn revert(path: String, sha: String) -> Result<String> {
-    ops::revert(&path, &sha)
+#[tauri::command]
+async fn revert(path: String, sha: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::revert(&path, &sha))).await
 }
 
-#[tauri::command(async)]
-fn reset(path: String, sha: String, mode: String) -> Result<()> {
-    ops::reset(&path, &sha, &mode)
+#[tauri::command]
+async fn reset(path: String, sha: String, mode: String) -> Result<Follow> {
+    blocking(move || {
+        if mode != "hard" {
+            // Soft and mixed keep the working directory, submodules included.
+            return ops::reset(&path, &sha, &mode).map(|_| Follow::default());
+        }
+        following(&path, || ops::reset(&path, &sha, &mode))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn sequence(path: String, action: String) -> Result<String> {
-    ops::sequence(&path, &action)
+#[tauri::command]
+async fn sequence(path: String, action: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::sequence(&path, &action))).await
 }
 
 #[tauri::command(async)]
@@ -175,8 +186,8 @@ async fn fetch(path: String) -> Result<String> {
 }
 
 #[tauri::command]
-async fn pull(path: String, mode: String) -> Result<String> {
-    blocking(move || ops::pull(&path, &mode)).await
+async fn pull(path: String, mode: String) -> Result<Follow> {
+    blocking(move || following(&path, || ops::pull(&path, &mode))).await
 }
 
 #[tauri::command]
@@ -229,9 +240,9 @@ fn rebase_commits(path: String, base: String) -> Result<Vec<history::CommitBrief
     history::rebase_commits(&path, &base)
 }
 
-#[tauri::command(async)]
-fn interactive_rebase(path: String, base: String, steps: Vec<ops::RebaseStep>) -> Result<String> {
-    ops::interactive_rebase(&path, &base, &steps)
+#[tauri::command]
+async fn interactive_rebase(path: String, base: String, steps: Vec<ops::RebaseStep>) -> Result<Follow> {
+    blocking(move || following(&path, || ops::interactive_rebase(&path, &base, &steps))).await
 }
 
 #[tauri::command(async)]
@@ -242,6 +253,31 @@ fn identity(path: String) -> Result<history::Identity> {
 #[tauri::command(async)]
 fn set_identity(path: String, name: String, email: String, global: bool) -> Result<()> {
     ops::set_identity(&path, &name, &email, global)
+}
+
+#[tauri::command]
+async fn submodules(path: String) -> Result<Vec<submodules::SubmoduleInfo>> {
+    blocking(move || submodules::list(&path)).await
+}
+
+#[tauri::command]
+async fn submodule_add(path: String, url: String, dest: String, branch: Option<String>) -> Result<()> {
+    blocking(move || submodules::add(&path, &url, &dest, branch.as_deref())).await
+}
+
+#[tauri::command]
+async fn submodule_update(path: String, files: Vec<String>) -> Result<()> {
+    blocking(move || submodules::update(&path, &files)).await
+}
+
+#[tauri::command]
+async fn submodule_latest(path: String, file: String) -> Result<()> {
+    blocking(move || submodules::latest(&path, &file)).await
+}
+
+#[tauri::command(async)]
+fn submodule_remove(path: String, file: String, force: bool) -> Result<()> {
+    submodules::remove(&path, &file, force)
 }
 
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
@@ -304,6 +340,11 @@ pub fn run() {
             interactive_rebase,
             identity,
             set_identity,
+            submodules,
+            submodule_add,
+            submodule_update,
+            submodule_latest,
+            submodule_remove,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -9,10 +9,18 @@ export function repoNameFromUrl(url: string): string {
   return clean.split(/[\\/:]/).filter(Boolean).pop() ?? "";
 }
 
-export function CloneDialog({ onClose, onCloned }: { onClose: () => void; onCloned: (path: string) => void }) {
+interface Props {
+  onClose: () => void;
+  /** `submoduleError`: the repository is cloned, but its submodules could not be downloaded. */
+  onCloned: (path: string, submoduleError?: string) => void;
+}
+
+export function CloneDialog({ onClose, onCloned }: Props) {
   const [url, setUrl] = useState("");
   const [parent, setParent] = useStored<string>("gitopen.cloneParent", "");
-  const [cloning, setCloning] = useState(false);
+  const [submodules, setSubmodules] = useStored("gitopen.cloneSubmodules", true);
+  const [step, setStep] = useState<"clone" | "submodules" | null>(null);
+  const cloning = step !== null;
   const [error, setError] = useState<string | null>(null);
 
   const name = repoNameFromUrl(url);
@@ -27,14 +35,26 @@ export function CloneDialog({ onClose, onCloned }: { onClose: () => void; onClon
   const clone = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dest || cloning) return;
-    setCloning(true);
+    setStep("clone");
     setError(null);
+    let path: string;
     try {
-      onCloned(await api.cloneRepo(url.trim(), dest));
+      path = await api.cloneRepo(url.trim(), dest);
     } catch (err) {
       setError(String(err));
-      setCloning(false);
+      setStep(null);
+      return;
     }
+    // A separate step: if a submodule fails, the repository is still there to open.
+    if (submodules) {
+      setStep("submodules");
+      try {
+        await api.submoduleUpdate(path);
+      } catch (err) {
+        return onCloned(path, String(err));
+      }
+    }
+    onCloned(path);
   };
 
   return (
@@ -51,12 +71,16 @@ export function CloneDialog({ onClose, onCloned }: { onClose: () => void; onClon
             <button type="button" className="btn" onClick={choose} disabled={cloning}>Elegir…</button>
           </div>
         </label>
+        <label className="check small">
+          <input type="checkbox" checked={submodules} onChange={(e) => setSubmodules(e.target.checked)} disabled={cloning} />
+          Descargar también los submódulos
+        </label>
         {dest && <div className="muted small">Se clonará en <code>{dest}</code></div>}
         {error && <div className="error inline">{error}</div>}
         <div className="modal-actions">
           <button type="button" className="btn" onClick={onClose} disabled={cloning}>Cancelar</button>
           <button type="submit" className="btn primary" disabled={!dest || cloning}>
-            {cloning ? <><Spinner /> Clonando…</> : "Clonar"}
+            {cloning ? <><Spinner /> {step === "submodules" ? "Descargando submódulos…" : "Clonando…"}</> : "Clonar"}
           </button>
         </div>
       </form>

@@ -10,6 +10,7 @@ use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort};
 use serde::Serialize;
 
 use crate::graph::{GraphBuilder, GraphRow};
+use crate::submodules;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -91,6 +92,8 @@ pub struct FileChange {
     pub status: &'static str,
     pub additions: usize,
     pub deletions: usize,
+    /// The entry is a submodule: what changed is the commit it points to.
+    pub submodule: bool,
 }
 
 #[derive(Serialize)]
@@ -329,10 +332,14 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
         let path = new_path.clone().or(old_path.clone()).unwrap_or_default().into_owned();
         let renamed = matches!(delta.status(), Delta::Renamed | Delta::Copied);
 
+        let submodule = submodules::change(&repo, &delta, false).is_some();
         let (mut additions, mut deletions) = (0, 0);
-        if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
-            if let Ok((_, a, d)) = patch.line_stats() {
-                (additions, deletions) = (a, d);
+        // A submodule's patch is a made-up line with its commit: not worth counting.
+        if !submodule {
+            if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
+                if let Ok((_, a, d)) = patch.line_stats() {
+                    (additions, deletions) = (a, d);
+                }
             }
         }
 
@@ -342,6 +349,7 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
             status: status_name(delta.status()),
             additions,
             deletions,
+            submodule,
         });
     }
 

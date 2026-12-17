@@ -4,7 +4,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useLayout
 
 // --- Types -------------------------------------------------------------------
 
-export type ToastKind = "info" | "success" | "error";
+export type ToastKind = "info" | "success" | "warn" | "error";
 
 export interface Field {
   name: string;
@@ -79,8 +79,8 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const toast = useCallback((message: string, kind: ToastKind = "info") => {
     const id = nextId++;
     setToasts((t) => [...t.slice(-3), { id, message, kind }]);
-    // Errors stay until dismissed: git's message is often worth reading in full.
-    if (kind !== "error") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+    // Errors and warnings stay until dismissed: they are often worth reading in full.
+    if (kind !== "error" && kind !== "warn") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
   }, []);
 
   const prompt = useCallback(

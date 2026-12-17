@@ -69,6 +69,8 @@ export interface FileChange {
   path: string;
   oldPath: string | null;
   status: FileStatus;
+  /** The entry is a submodule: what changed is the commit it points to. */
+  submodule: boolean;
   additions: number;
   deletions: number;
 }
@@ -87,10 +89,27 @@ export interface CommitDetail {
 
 export type EntryStatus = "added" | "deleted" | "modified" | "renamed" | "typechange" | "untracked" | "conflicted";
 
+/** What changed in a submodule, instead of in a file's content. */
+export interface SubmoduleChange {
+  from: string | null;
+  to: string | null;
+  /** Uncommitted changes inside the submodule: only a commit made in it can save them. */
+  dirty: boolean;
+  /** Another repository that `.gitmodules` doesn't list, so not really a submodule. */
+  foreign: boolean;
+}
+
 export interface StatusEntry {
   path: string;
   oldPath: string | null;
   status: EntryStatus;
+  /** Set when the entry is a submodule, or (if untracked) another repository inside this one. */
+  submodule: SubmoduleChange | null;
+}
+
+/** Whether staging an entry does something: always for a file, and for a submodule only if its commit changed. */
+export function canStage(submodule: SubmoduleChange | null): boolean {
+  return !submodule || (!submodule.foreign && submodule.from !== submodule.to);
 }
 
 export type RepoState = "clean" | "merge" | "rebase" | "cherry-pick" | "revert" | "bisect" | "apply";
@@ -119,8 +138,19 @@ export interface DiffHunk {
   lines: DiffLine[];
 }
 
+export interface SubmoduleDiff extends SubmoduleChange {
+  /** Commits that `to` has and `from` doesn't, newest first. */
+  added: CommitBrief[];
+  /** Commits that `from` has and `to` doesn't, newest first. */
+  removed: CommitBrief[];
+  /** False when the commits can't be read: the submodule isn't downloaded or lacks them. */
+  known: boolean;
+}
+
 export interface FileDiff {
   path: string;
+  /** Set when the path is a submodule; then there are no hunks. */
+  submodule: SubmoduleDiff | null;
   conflict: boolean;
   oldPath: string | null;
   binary: boolean;
@@ -134,6 +164,36 @@ export interface StashEntry {
   index: number;
   message: string;
   id: string;
+}
+
+/**
+ * missing: not downloaded. current: at the commit this repository records.
+ * moved: at another commit. conflicted: a merge left two candidate commits.
+ */
+export type SubmoduleState = "missing" | "current" | "moved" | "conflicted";
+
+export interface SubmoduleInfo {
+  name: string;
+  path: string;
+  /** Null when `.gitmodules` has no entry for it. */
+  url: string | null;
+  /** The commit this repository records for it. */
+  recorded: string | null;
+  checkedOut: string | null;
+  /** The branch checked out inside it, or null when its HEAD is detached. */
+  branch: string | null;
+  state: SubmoduleState;
+  /** Uncommitted changes inside it. */
+  dirty: boolean;
+  /** Commits inside it that no branch, remote branch or tag holds. */
+  looseCommits: number;
+}
+
+/** What happened to the submodules after an operation that moves HEAD. */
+export interface SubmoduleFollow {
+  updated: string[];
+  /** Ready to show: submodules left as they were, and why. */
+  warnings: string[];
 }
 
 export interface CommitBrief {
@@ -194,19 +254,19 @@ export const api = {
     call("apply_hunk", { path, file, hunk, action }),
   commit: (path: string, message: string, amend: boolean) => call<string>("commit", { path, message, amend }),
 
-  checkout: (path: string, branch: string, remote: boolean) => call("checkout", { path, branch, remote }),
-  checkoutCommit: (path: string, sha: string) => call("checkout_commit", { path, sha }),
+  checkout: (path: string, branch: string, remote: boolean) => call<SubmoduleFollow>("checkout", { path, branch, remote }),
+  checkoutCommit: (path: string, sha: string) => call<SubmoduleFollow>("checkout_commit", { path, sha }),
   createBranch: (path: string, name: string, start: string | null, switchTo: boolean) =>
-    call("create_branch", { path, name, start, switch: switchTo }),
+    call<SubmoduleFollow>("create_branch", { path, name, start, switch: switchTo }),
   deleteBranch: (path: string, name: string, force: boolean) => call("delete_branch", { path, name, force }),
   deleteRemoteBranch: (path: string, name: string) => call("delete_remote_branch", { path, name }),
   renameBranch: (path: string, old: string, name: string) => call("rename_branch", { path, old, new: name }),
-  merge: (path: string, target: string, noFf: boolean) => call<string>("merge", { path, target, noFf }),
-  rebase: (path: string, onto: string) => call<string>("rebase", { path, onto }),
-  cherryPick: (path: string, sha: string) => call<string>("cherry_pick", { path, sha }),
-  revert: (path: string, sha: string) => call<string>("revert", { path, sha }),
-  reset: (path: string, sha: string, mode: ResetMode) => call("reset", { path, sha, mode }),
-  sequence: (path: string, action: "continue" | "abort" | "skip") => call<string>("sequence", { path, action }),
+  merge: (path: string, target: string, noFf: boolean) => call<SubmoduleFollow>("merge", { path, target, noFf }),
+  rebase: (path: string, onto: string) => call<SubmoduleFollow>("rebase", { path, onto }),
+  cherryPick: (path: string, sha: string) => call<SubmoduleFollow>("cherry_pick", { path, sha }),
+  revert: (path: string, sha: string) => call<SubmoduleFollow>("revert", { path, sha }),
+  reset: (path: string, sha: string, mode: ResetMode) => call<SubmoduleFollow>("reset", { path, sha, mode }),
+  sequence: (path: string, action: "continue" | "abort" | "skip") => call<SubmoduleFollow>("sequence", { path, action }),
   resolve: (path: string, file: string, side: "ours" | "theirs") => call("resolve", { path, file, side }),
 
   createTag: (path: string, name: string, sha: string, message: string | null) =>
@@ -215,7 +275,7 @@ export const api = {
   pushTag: (path: string, remote: string, name: string) => call<string>("push_tag", { path, remote, name }),
 
   fetch: (path: string) => call<string>("fetch", { path }),
-  pull: (path: string, mode: PullMode) => call<string>("pull", { path, mode }),
+  pull: (path: string, mode: PullMode) => call<SubmoduleFollow>("pull", { path, mode }),
   push: (path: string, force: boolean) => call<string>("push", { path, force }),
   addRemote: (path: string, name: string, url: string) => call("add_remote", { path, name, url }),
   removeRemote: (path: string, name: string) => call("remove_remote", { path, name }),
@@ -225,11 +285,21 @@ export const api = {
   stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
     call<string>("stash_action", { path, action, index }),
 
+  submodules: (path: string) => call<SubmoduleInfo[]>("submodules", { path }),
+  submoduleAdd: (path: string, url: string, dest: string, branch: string | null) =>
+    call("submodule_add", { path, url, dest, branch }),
+  /** Download the submodules and check out the commits this repository records. No `files` means all of them. */
+  submoduleUpdate: (path: string, files: string[] = []) => call("submodule_update", { path, files }),
+  /** Move a submodule to the latest commit of its remote branch. */
+  submoduleLatest: (path: string, file: string) => call("submodule_latest", { path, file }),
+  /** `force` also throws away changes inside it. */
+  submoduleRemove: (path: string, file: string, force: boolean) => call("submodule_remove", { path, file, force }),
+
   fileHistory: (path: string, file: string, limit?: number) => call<CommitBrief[]>("file_history", { path, file, limit }),
   blame: (path: string, file: string) => call<BlameHunk[]>("blame", { path, file }),
   rebaseCommits: (path: string, base: string) => call<CommitBrief[]>("rebase_commits", { path, base }),
   interactiveRebase: (path: string, base: string, steps: RebaseStep[]) =>
-    call<string>("interactive_rebase", { path, base, steps }),
+    call<SubmoduleFollow>("interactive_rebase", { path, base, steps }),
   identity: (path: string) => call<Identity>("identity", { path }),
   setIdentity: (path: string, name: string, email: string, global: boolean) =>
     call("set_identity", { path, name, email, global }),

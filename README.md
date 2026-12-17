@@ -28,6 +28,7 @@ The builds are not signed by Apple or Microsoft yet. On macOS, the first time, r
 - **Interactive rebase**: reorder, reword, squash, fixup or drop commits from a dialog. No editor opens.
 - **Sync**: fetch, pull (fast-forward only, merge or rebase, with local changes set aside and restored), push (sets the upstream on the first push, force with lease when needed), and background fetch every few minutes.
 - **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; conflicted files show both sides, and one click keeps yours or theirs.
+- **Submodules**: see which are missing, at another commit or changed inside; download, update, add, remove, and open them in their own tab. They follow when you switch branches or pull, unless that would lose work inside them, and their diff lists the commits that come in and out. Cloning can download them too.
 - **Stashes, tags and remotes**: save, apply, pop and drop stashes; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
@@ -39,7 +40,8 @@ The interface is in Spanish for now.
 ### Coming next
 
 - Drag and drop in the graph (merge or rebase by dragging a branch).
-- Submodules and Git LFS.
+- Choosing a side when a submodule is in conflict, and pushing it together with its repository.
+- Git LFS.
 - Pull requests from GitHub and GitLab.
 - An interface in English and other languages.
 
@@ -51,6 +53,7 @@ GitOpen is a [Tauri 2](https://tauri.app) app: a Rust core and a React + TypeScr
 |---|---|---|
 | Git reads | `src-tauri/src/git.rs`, `worktree.rs`, `history.rs` | History, branches, status, diffs, blame and file history through `git2` (libgit2) |
 | Git writes | `src-tauri/src/ops.rs` | Staging, commits, branches, sync, stash, rebase… through your own `git` |
+| Submodules | `src-tauri/src/submodules.rs` | Their state and operations, and keeping them in step when the repository moves to another commit |
 | Graph layout | `src-tauri/src/graph.rs` | Works out the lanes and lines of each row; the interface only draws them |
 | Commands | `src-tauri/src/lib.rs` | What the interface calls with `invoke` |
 | Interface | `src/` | React; the commit list only renders the rows on screen |

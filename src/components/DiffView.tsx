@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, DiffSource, FileDiff, HunkAction } from "../api";
+import { api, canStage, DiffSource, FileDiff, HunkAction } from "../api";
+import { SubmoduleDiffView } from "./SubmoduleDiffView";
 import { Spinner } from "./ui";
 
 export interface DiffTarget {
@@ -19,6 +20,8 @@ interface Props {
   /** Open the file's history or blame. */
   onFileView?: (tab: "history" | "blame") => void;
   onReveal?: () => void;
+  /** Open the submodule in its own tab; left out when the target isn't one that can be opened. */
+  onOpenSubmodule?: () => void;
 }
 
 const LINE_CLASS: Record<string, string> = {
@@ -39,7 +42,7 @@ const SOURCE_LABEL: Record<DiffSource, string> = {
   commit: "Commit",
 };
 
-export function DiffView({ repo, target, version, onClose, onHunk, onFileAction, onFileView, onReveal }: Props) {
+export function DiffView({ repo, target, version, onClose, onHunk, onFileAction, onFileView, onReveal, onOpenSubmodule }: Props) {
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,7 +54,11 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
         setDiff(d);
         setError(null);
       },
-      (e) => live && setError(String(e)),
+      (e) => {
+        if (!live) return;
+        setDiff(null);
+        setError(String(e));
+      },
     );
     return () => {
       live = false;
@@ -68,6 +75,7 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
 
   const slash = target.file.lastIndexOf("/");
   const editable = target.source !== "commit" && !diff?.conflict;
+  const submodule = diff?.submodule ?? null;
 
   return (
     <div className="diff-view">
@@ -85,7 +93,7 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
           <strong>{target.file.slice(slash + 1)}</strong>
           {diff?.oldPath && <span className="muted"> (antes {diff.oldPath})</span>}
         </span>
-        {diff && (
+        {diff && !submodule && (
           <span className="diff-stats">
             <span className="add">+{diff.additions}</span> <span className="del">−{diff.deletions}</span>
           </span>
@@ -94,7 +102,7 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
         {onFileView && (
           <span className="head-links">
             <button className="link-btn" onClick={() => onFileView("history")}>Historial</button>
-            <button className="link-btn" onClick={() => onFileView("blame")}>Blame</button>
+            {!submodule && <button className="link-btn" onClick={() => onFileView("blame")}>Blame</button>}
             {onReveal && <button className="link-btn" onClick={onReveal}>Mostrar en carpeta</button>}
           </span>
         )}
@@ -108,14 +116,14 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
             <button className="btn small primary-soft" onClick={() => onFileAction("stage")} title="Ya lo editaste: marcarlo como resuelto">Marcar resuelto</button>
           </>
         )}
-        {onFileAction && target.source === "unstaged" && !diff?.conflict && (
+        {onFileAction && target.source === "unstaged" && diff && !diff.conflict && (
           <>
-            <button className="btn small" onClick={() => onFileAction("discard")}>Descartar archivo</button>
-            <button className="btn small primary-soft" onClick={() => onFileAction("stage")}>Preparar archivo</button>
+            {!submodule?.foreign && <button className="btn small" onClick={() => onFileAction("discard")}>{submodule ? "Descartar" : "Descartar archivo"}</button>}
+            {canStage(submodule) && <button className="btn small primary-soft" onClick={() => onFileAction("stage")}>{submodule ? "Preparar" : "Preparar archivo"}</button>}
           </>
         )}
         {onFileAction && target.source === "staged" && (
-          <button className="btn small" onClick={() => onFileAction("unstage")}>Quitar archivo</button>
+          <button className="btn small" onClick={() => onFileAction("unstage")}>{submodule ? "Quitar de preparados" : "Quitar archivo"}</button>
         )}
       </div>
 
@@ -124,7 +132,8 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
         {!diff && !error && <div className="center muted"><Spinner /></div>}
         {diff && diff.binary && <div className="center muted">Archivo binario: no se puede mostrar el diff.</div>}
         {diff && diff.tooLarge && <div className="center muted">El diff es demasiado grande para mostrarlo ({diff.additions + diff.deletions} líneas).</div>}
-        {diff && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (
+        {submodule && <SubmoduleDiffView diff={submodule} onOpen={onOpenSubmodule} />}
+        {diff && !submodule && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (
           <div className="center muted">Sin cambios de contenido (puede ser un cambio de permisos o un archivo vacío).</div>
         )}
         {diff?.hunks.map((h, i) => (

@@ -14,7 +14,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | Versión | Qué trae | Tamaño | Estado |
 |---|---|---|---|
 | 0.1.1 | Dos fallos: lados cambiados en el rebase y `PATH` de la app | Pequeño | Pendiente |
-| 0.2.0 | Submódulos | Grande | En curso, rama `feat/submodules` |
+| 0.2.0 | Submódulos | Grande | Hecha |
 | 0.3.0 | Actualizaciones automáticas, CSP y tests de interfaz | Medio | Pendiente |
 | 0.4.0 | Diff con sintaxis, palabras cambiadas y lado a lado | Grande | Pendiente |
 | 0.5.0 | Preparar y descartar líneas sueltas | Medio | Pendiente |

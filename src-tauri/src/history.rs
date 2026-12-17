@@ -28,7 +28,7 @@ pub struct CommitBrief {
     pub time: i64,
 }
 
-fn brief(c: &git2::Commit) -> CommitBrief {
+pub fn brief(c: &git2::Commit) -> CommitBrief {
     let id = c.id().to_string();
     let a = c.author();
     CommitBrief {

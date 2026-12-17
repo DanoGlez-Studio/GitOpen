@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, CommitBrief, RebaseAction } from "../api";
+import { api, CommitBrief, RebaseAction, SubmoduleFollow } from "../api";
 import { Modal, Spinner } from "./ui";
 
 interface Row {
@@ -21,7 +21,7 @@ interface Props {
   base: string;
   baseLabel: string;
   onClose: () => void;
-  onDone: (ok: boolean, message: string) => void;
+  onDone: (ok: boolean, message: string, submodules?: SubmoduleFollow) => void;
 }
 
 /** Interactive rebase: reorder, reword, squash or drop the commits after `base`. Oldest on top. */
@@ -63,12 +63,12 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
     if (!rows || invalid) return;
     setRunning(true);
     try {
-      await api.interactiveRebase(
+      const submodules = await api.interactiveRebase(
         repo,
         base,
         rows.map((r) => ({ sha: r.commit.id, action: r.action, message: r.action === "reword" ? r.message : null })),
       );
-      onDone(true, "Rebase interactivo hecho");
+      onDone(true, "Rebase interactivo hecho", submodules);
     } catch (e) {
       onDone(false, String(e));
     }
