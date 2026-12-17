@@ -227,4 +227,12 @@ export const repo: Same<typeof spanish> = {
   youHaveChanges: { one: "You have {n} changed file.", other: "You have {n} changed files." },
   chooseCommit: "Choose a commit to see its changes.",
   rebaseStopped: "The rebase hasn't finished",
+  newPullRequest: "Create PR…",
+  newMergeRequest: "Create merge request…",
+  requestPushTitle: "The branch is not fully pushed",
+  requestPushNew: "{branch} is not on the remote yet. It has to be pushed before you can propose it.",
+  requestPushAhead: { one: "{branch} has {n} commit not pushed yet.", other: "{branch} has {n} commits not pushed yet." },
+  pushAndCreate: "Push and create",
+  createWithout: "Create without them",
+  notPushed: "not pushed",
 };

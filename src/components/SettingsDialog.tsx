@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
 import { checkForUpdate, currentVersion, useUpdate } from "../updates";
 import { languageChoice, LangChoice, setLanguage, t } from "../i18n";
+import { remotePage, Service } from "../forge";
+import { HOSTS } from "../hosts";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
 import { AUTO_UPDATE, UpdateButton } from "./UpdateNotice";
@@ -76,6 +78,32 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
   );
 }
 
+const SERVICES: [Service, string][] = [["github", "GitHub"], ["gitlab", "GitLab"], ["bitbucket", "Bitbucket"], ["codeberg", "Codeberg / Gitea"]];
+
+/** What each server of this repository's remotes runs, for those that can't be told from their name. */
+function Services({ repoPath }: { repoPath: string }) {
+  const [hosts, setHosts] = useStored(...HOSTS);
+  const [urls, setUrls] = useState<string[]>([]);
+  useEffect(() => {
+    api.repoInfo(repoPath).then((i) => setUrls(i.remoteUrls), () => {});
+  }, [repoPath]);
+  const pages = new Map(urls.flatMap((u) => remotePage(u, hosts) ?? []).map((p) => [p.host.replace(/:\d+$/, ""), p.service]));
+  const own = [...pages].filter(([host]) => !["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"].includes(host));
+  if (own.length === 0) return null;
+  return (
+    <section className="settings-section">
+      <h4>{t("app.services")}</h4>
+      {own.map(([host, service]) => (
+        <div key={host} className="version-row">
+          <span className="mono">{host}</span>
+          <Segmented label={host} value={service} options={SERVICES} onChange={(s) => setHosts({ ...hosts, [host]: s })} />
+        </div>
+      ))}
+      <span className="hint">{t("app.servicesHint")}</span>
+    </section>
+  );
+}
+
 function Updates() {
   const ui = useUI();
   const update = useUpdate();
@@ -135,6 +163,7 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
           <h4>{t("app.identity")}</h4>
           {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">{t("app.identityNoRepo")}</span>}
         </section>
+        {repoPath && <Services repoPath={repoPath} />}
         <section className="settings-section">
           <h4>{t("app.updates")}</h4>
           <Updates />

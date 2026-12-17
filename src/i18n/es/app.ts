@@ -95,4 +95,6 @@ export const app = {
   statusTypechange: "Cambio de tipo",
   statusUntracked: "Sin seguimiento",
   statusConflicted: "En conflicto",
+  services: "Servicio de tus remotos",
+  servicesHint: "GitOpen lo usa para abrir commits y crear pull requests en la web. Solo hace falta si usas un servidor propio.",
 } as const;

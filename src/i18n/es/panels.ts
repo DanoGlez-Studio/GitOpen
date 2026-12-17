@@ -159,4 +159,7 @@ export const panels = {
   rebaseRunning: "Reescribiendo…",
   rebaseStart: "Empezar rebase",
   rebaseDone: "Rebase interactivo hecho",
+  newPullRequest: "Crear PR",
+  newMergeRequest: "Crear MR",
+  newRequestTitle: "Proponer esta rama en la web",
 } as const;

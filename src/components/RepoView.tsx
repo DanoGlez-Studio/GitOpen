@@ -1,7 +1,9 @@
 import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
 import { CommandError } from "../errors";
+import { commitWebUrl, requestFor } from "../forge";
+import { HOSTS } from "../hosts";
 import { Key, t, tx } from "../i18n";
 import { undoLabel } from "../undo";
 import { isReading, readRepo } from "../readRepo";
@@ -337,9 +339,12 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     setBusy(t("repo.pushingTo", { remote: target ?? remoteName }));
     try {
       await api.push(path, force);
-      ui.toast(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined });
+      // The first push of a branch is usually to propose it.
+      const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => void openUrl(request.url) }] : undefined;
+      ui.toast(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
+      return true;
     } catch (e) {
-      const rejected = /\[rejected\]/.test(String(e));
+      const rejected = e instanceof CommandError && e.code === "pushRejected";
       const canPull = rejected && !force && !!target;
       ui.toast(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
         ...errorToast(e),
@@ -357,6 +362,23 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       setBusy(null);
       await load();
     }
+  };
+
+  const [hosts] = useStored(...HOSTS);
+  const requestOf = (b: BranchInfo | null) => (info && b ? requestFor(info, b.name, b.upstream, hosts) : null);
+  const request = requestOf(head);
+
+  /** Open the website with the pull request ready, pushing first what it would lack. */
+  const createRequest = async (b: BranchInfo) => {
+    const page = requestOf(b);
+    if (!page) return;
+    if (b.upstream && b.ahead === 0) return void openUrl(page.url);
+    const v = await ui.confirm({
+      title: t("repo.requestPushTitle"),
+      message: b.upstream ? t("repo.requestPushAhead", { n: b.ahead, branch: b.name }) : t("repo.requestPushNew", { branch: b.name }),
+      confirm: b.isHead ? t("repo.pushAndCreate") : t("repo.createWithout"),
+    });
+    if (v && (!b.isHead || (await doPush(false)))) openUrl(page.url);
   };
   // A toast can outlive the moment it was shown: by then something else may be
   // running, or this repository may not be the one on screen.
@@ -656,6 +678,17 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       });
       if (isHead) items.push({ label: "Push", icon: "arrow-up-from-line", onClick: () => push(false) });
     }
+    const page = remote ? null : requestOf(b);
+    if (page) {
+      items.push({
+        label: t(page.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"),
+        icon: "git-pull-request",
+        // Only the current branch can be pushed from here.
+        hint: !b.upstream && !b.isHead ? t("repo.notPushed") : undefined,
+        disabled: !b.upstream && !b.isHead,
+        onClick: () => createRequest(b),
+      });
+    }
     items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
     if (remote) {
       items.push({
@@ -739,7 +772,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const webUrl = (sha: string) => {
     if (!info) return null;
     const i = Math.max(0, info.remotes.indexOf("origin"));
-    return info.remoteUrls[i] ? commitWebUrl(info.remoteUrls[i], sha) : null;
+    return info.remoteUrls[i] ? commitWebUrl(info.remoteUrls[i], sha, hosts) : null;
   };
 
   const commitMenu = (e: MenuPoint, c: { id: string; summary: string; parents?: string[] }) => {
@@ -870,6 +903,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onFetch={doFetch}
       onPull={() => doPull()}
       onPush={push}
+      request={request?.service ?? null}
+      onRequest={() => head && createRequest(head)}
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
       onPop={() => run(() => api.stashAction(path, "pop", 0), t("repo.stashApplied"))}

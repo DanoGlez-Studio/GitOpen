@@ -162,4 +162,7 @@ export const panels: Same<typeof spanish> = {
   rebaseRunning: "Rewriting…",
   rebaseStart: "Start rebase",
   rebaseDone: "Interactive rebase done",
+  newPullRequest: "Create PR",
+  newMergeRequest: "Create MR",
+  newRequestTitle: "Propose this branch on the website",
 };

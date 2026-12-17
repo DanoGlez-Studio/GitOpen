@@ -22,6 +22,8 @@ export interface RepoInfo {
   remotes: string[];
   /** Fetch URL of each remote, in the order of `remotes`. */
   remoteUrls: string[];
+  /** Main branch of each remote, in the same order, or null if it isn't known here. */
+  remoteHeads: (string | null)[];
   stashes: number;
   changedFiles: number;
 }
@@ -459,16 +461,4 @@ export function relativeTime(seconds: number): string {
 
 export function fullDate(seconds: number): string {
   return dates().date.format(new Date(seconds * 1000));
-}
-
-/** The web page of a commit on GitHub, GitLab, Bitbucket or Codeberg, from a remote URL. */
-export function commitWebUrl(remoteUrl: string, sha: string): string | null {
-  const m =
-    remoteUrl.match(/^(?:https?:\/\/)(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/) ??
-    remoteUrl.match(/^(?:ssh:\/\/)?[^@]+@([^:/]+)[:/](?:\d+\/)?(.+?)(?:\.git)?\/?$/);
-  if (!m) return null;
-  const [, host, repo] = m;
-  if (host.includes("bitbucket")) return `https://${host}/${repo}/commits/${sha}`;
-  if (host.includes("gitlab")) return `https://${host}/${repo}/-/commit/${sha}`;
-  return `https://${host}/${repo}/commit/${sha}`;
 }

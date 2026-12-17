@@ -224,4 +224,12 @@ export const repo = {
   youHaveChanges: { one: "Tienes {n} archivo cambiado.", other: "Tienes {n} archivos cambiados." },
   chooseCommit: "Elige un commit para ver sus cambios.",
   rebaseStopped: "El rebase no ha terminado",
+  newPullRequest: "Crear PR…",
+  newMergeRequest: "Crear merge request…",
+  requestPushTitle: "La rama no está subida del todo",
+  requestPushNew: "{branch} todavía no está en el remoto. Hay que subirla para poder proponerla.",
+  requestPushAhead: { one: "{branch} tiene {n} commit sin subir.", other: "{branch} tiene {n} commits sin subir." },
+  pushAndCreate: "Subir y crear",
+  createWithout: "Crear sin subirlos",
+  notPushed: "sin subir",
 } as const;

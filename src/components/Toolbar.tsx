@@ -1,6 +1,7 @@
 import { RefObject, useEffect, useRef } from "react";
 import { BranchInfo, PullMode, UndoInfo } from "../api";
 import { Key, number, t } from "../i18n";
+import { Service } from "../forge";
 import { undoLabel } from "../undo";
 import { Icon, IconName } from "./icons";
 import { below, IconButton, shortcut, Spinner, useUI } from "./ui";
@@ -56,6 +57,9 @@ interface Props {
   onFetch: () => void;
   onPull: () => void;
   onPush: (force: boolean) => void;
+  /** Propose the current branch: "merge request" in GitLab. Null if its remote has no web page or it is the main branch. */
+  request: Service | null;
+  onRequest: () => void;
   onNewBranch: () => void;
   onStash: () => void;
   onPop: () => void;
@@ -137,6 +141,7 @@ export function Toolbar(p: Props) {
       </div>
       <span className="tool-sep" />
       <div className="tool-group">
+        {p.request && <Tool icon="git-pull-request" label={t(p.request === "gitlab" ? "panels.newMergeRequest" : "panels.newPullRequest")} title={t("panels.newRequestTitle")} disabled={off} onClick={p.onRequest} />}
         <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
         <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
         <Tool icon="archive-restore" label={t("panels.pop")} title={t("panels.popTitle")} disabled={off || p.stashes === 0} onClick={p.onPop} />

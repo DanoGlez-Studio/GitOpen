@@ -1,20 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { commitWebUrl, relativeTime } from "./api";
+import { relativeTime } from "./api";
 import { setLanguage } from "./i18n";
 import { repoNameFromUrl } from "./components/CloneDialog";
-
-describe("commitWebUrl", () => {
-  it.each([
-    ["https://github.com/ada/engine.git", "https://github.com/ada/engine/commit/abc"],
-    ["https://user:secret@github.com/ada/engine", "https://github.com/ada/engine/commit/abc"],
-    ["git@github.com:ada/engine.git", "https://github.com/ada/engine/commit/abc"],
-    ["ssh://git@gitlab.com:2222/group/sub/engine.git", "https://gitlab.com/group/sub/engine/-/commit/abc"],
-    ["git@bitbucket.org:ada/engine.git", "https://bitbucket.org/ada/engine/commits/abc"],
-    ["https://codeberg.org/ada/engine/", "https://codeberg.org/ada/engine/commit/abc"],
-  ])("%s", (remote, url) => expect(commitWebUrl(remote, "abc")).toBe(url));
-
-  it("has no page for a local folder", () => expect(commitWebUrl("/srv/git/engine.git", "abc")).toBeNull());
-});
 
 describe("relativeTime", () => {
   beforeEach(() => setLanguage("es"));

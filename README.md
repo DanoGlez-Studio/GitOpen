@@ -30,6 +30,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Sync**: fetch, pull (fast-forward only, merge or rebase, with local changes set aside and restored), push (sets the upstream on the first push, force with lease when needed), and background fetch every few minutes.
 - **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; an editor shows both sides of each conflict, named after where each one comes from, with the result below: take one, both, or write your own. One click also keeps a whole version. If one side deleted the file, you choose whether to keep it.
 - **Submodules**: see which are missing, at another commit or changed inside; download, update, add, remove, and open them in their own tab. They follow when you switch branches or pull, unless that would lose work inside them, and their diff lists the commits that come in and out. Cloning can download them too.
+- **Pull requests**: one click opens GitHub, GitLab, Bitbucket, Codeberg or your own server with the branch ready to propose, pushing it first if needed. From a fork, it goes to the original repository.
 - **Stashes, tags and remotes**: save, apply, pop and drop stashes; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
