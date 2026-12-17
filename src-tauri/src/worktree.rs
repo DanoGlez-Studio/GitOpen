@@ -341,14 +341,14 @@ pub fn in_conflict(repo: &Repository, file: &str) -> bool {
 }
 
 /// Whether the file on disk is not the one of the last commit, so writing over it
-/// may lose something. Also true if git ignores it.
+/// may lose something. Also true if git ignores it. Not for a folder: nothing
+/// writes over one (see `ops::restore_file`).
 pub fn file_changed(path: &str, file: &str) -> Result<bool> {
     let repo = open(path)?;
     let workdir = repo.workdir().ok_or("noWorkdir")?;
-    if std::fs::symlink_metadata(workdir.join(file)).is_err() {
+    if std::fs::symlink_metadata(workdir.join(file)).map_or(true, |m| m.is_dir()) {
         return Ok(false);
     }
-    // It fails for a folder, which is certainly not the file of the commit.
     Ok(repo.status_file(Path::new(file)).map_or(true, |s| !s.is_empty()))
 }
 

@@ -650,7 +650,7 @@ fn file_at(root: &Path, path: &str) -> Result<File> {
 
 /// What git would find in the way when writing `path`: something at that path, or
 /// something other than a folder at one of its parents.
-fn obstacle(root: &Path, path: &str) -> Option<String> {
+pub fn obstacle(root: &Path, path: &str) -> Option<String> {
     let parents = path.match_indices('/').map(|(i, _)| &path[..i]);
     for parent in parents {
         match fs::symlink_metadata(root.join(parent)) {
@@ -1670,6 +1670,24 @@ mod tests {
             write(&d, &file, "one\r\ndos\n");
             Ok(())
         });
+    }
+
+    #[test]
+    fn a_discarded_rename_comes_back() {
+        let d = repo("discard-rename");
+        write(&d, "lib/b.txt", "base\n");
+        save(&d, "src/a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
+        git(&d, &["mv", "src/a.txt", "lib/a.txt"]).unwrap();
+        git(&d, &["reset", "-q"]).unwrap();
+        // Also edited, and with bytes that aren't text.
+        write(&d, "lib/a.txt", b"one\ntwo\nthree\nfour\nfive\nsix\r\ncaf\xe9");
+        write(&d, "lib/b.txt", "edited\n");
+        let status = worktree::working_status(&d).unwrap().unstaged;
+        assert_eq!((status[0].status, status[0].old_path.as_deref()), ("renamed", Some("src/a.txt")));
+        for files in [vec!["lib/a.txt".to_string()], vec!["lib/a.txt".to_string(), "lib/b.txt".to_string()]] {
+            assert!(can_restore(&d, &files).unwrap());
+            round_trip(&d, "discard", None, Action::Discard { files: files.clone() }, || ops::discard(&d, &files));
+        }
     }
 
     #[test]

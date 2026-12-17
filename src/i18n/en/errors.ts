@@ -66,6 +66,8 @@ export const errors: Same<typeof spanish> = {
   conflictSubmodule: "It is a submodule: open it and check out the commit you want.",
   conflictTooLarge: "The file is too big to edit here.",
   conflictChangedOnDisk: "The file has changed on disk since you opened it. It was not overwritten.",
+  fileInTheWay: "“{path}” is in the place where the file goes. Move or rename it first. Nothing was touched.",
+  stashGone: "That stash no longer exists. Nothing was touched.",
   imageTooLarge: "The image is over {limit} MB, so it isn't shown.",
   historyChanged: "The history changed while it was being read.",
   searchEmpty: "Fill in at least one field to search.",

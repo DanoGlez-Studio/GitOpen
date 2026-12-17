@@ -1,6 +1,7 @@
 //! Everything that changes a repository or talks to a remote runs the user's own
 //! `git`, so their config, credential helpers, SSH keys and hooks all apply.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,7 +12,8 @@ use crate::error::{Error, Result};
 use crate::patch;
 use crate::progress;
 use crate::submodules;
-use crate::worktree::{self, DiffOpts, DiffSource, Gone};
+use crate::undo;
+use crate::worktree::{self, DiffOpts, DiffSource, Gone, StatusEntry};
 
 pub(crate) fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
@@ -146,7 +148,16 @@ fn check_ref_name(name: &str) -> Result<()> {
 // --- Working directory -------------------------------------------------------
 
 pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
-    git_on(dir, &["add", "-A"], paths)
+    let status = worktree::working_status(dir)?;
+    git_on(dir, &["add", "-A"], &with_old_names(paths, &status.unstaged))
+}
+
+/// The files, and the names they had if they are renamed: half a rename is a new
+/// file, or a deleted one.
+fn with_old_names(paths: &[String], entries: &[StatusEntry]) -> Vec<String> {
+    let chosen: HashSet<&String> = paths.iter().collect();
+    let old = entries.iter().filter(|e| chosen.contains(&e.path)).filter_map(|e| e.old_path.as_ref()).filter(|old| !chosen.contains(old));
+    paths.iter().chain(old).cloned().collect()
 }
 
 /// Stage everything except other repositories that happen to be inside this one:
@@ -167,10 +178,11 @@ pub fn stage_all(dir: &str) -> Result<()> {
 }
 
 pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
-    if worktree::working_status(dir)?.unborn {
+    let status = worktree::working_status(dir)?;
+    if status.unborn {
         return git_on(dir, &["rm", "--cached", "-r", "-q"], paths);
     }
-    git_on(dir, &["restore", "--staged"], paths)
+    git_on(dir, &["restore", "--staged"], &with_old_names(paths, &status.staged))
 }
 
 pub fn unstage_all(dir: &str) -> Result<()> {
@@ -180,37 +192,64 @@ pub fn unstage_all(dir: &str) -> Result<()> {
     git(dir, &["reset", "-q"]).map(drop)
 }
 
-/// Throw away unstaged changes. Untracked files are deleted; submodules go back
-/// to their recorded commit. Other repositories inside this one are left alone.
+/// Throw away unstaged changes. Untracked files are deleted; renamed ones get their
+/// name back; submodules go back to their recorded commit. Other repositories inside
+/// this one are left alone.
 pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
     let status = worktree::working_status(dir)?;
     let (subs, paths): (Vec<String>, Vec<String>) = paths
         .iter()
         .cloned()
         .partition(|p| status.unstaged.iter().any(|e| e.path == *p && e.submodule.is_some()));
-    let untracked: Vec<String> = status
-        .unstaged
-        .iter()
-        .filter(|e| e.status == "untracked" && paths.contains(&e.path))
-        .map(|e| e.path.clone())
-        .collect();
-    let tracked: Vec<String> = paths.iter().filter(|p| !untracked.contains(p)).cloned().collect();
-    if !tracked.is_empty() {
-        git_on(dir, &["restore", "--worktree"], &tracked)?;
+    // git doesn't know the new name of a renamed file: to it, it is untracked.
+    let chosen: HashSet<&String> = paths.iter().collect();
+    let untracked: Vec<&StatusEntry> =
+        status.unstaged.iter().filter(|e| matches!(e.status, "untracked" | "renamed") && chosen.contains(&e.path)).collect();
+    let deleted: HashSet<&String> = untracked.iter().map(|e| &e.path).collect();
+    let old_names: Vec<String> = untracked.iter().filter_map(|e| e.old_path.clone()).collect();
+    let root = worktree::open(dir)?.workdir().ok_or("noWorkdir")?.to_path_buf();
+    for old in &old_names {
+        if let Some(found) = undo::obstacle(&root, old).filter(|found| !deleted.contains(found) && !only_has(&root, found, &deleted)) {
+            return Err(in_the_way(found));
+        }
     }
-    if !untracked.is_empty() {
-        git_on(dir, &["clean", "-f", "-q"], &untracked)?;
-    }
+    let tracked: Vec<String> = paths.iter().filter(|p| !deleted.contains(p)).cloned().collect();
+    git_on(dir, &["restore", "--worktree"], &tracked)?;
+    git_on(dir, &["clean", "-f", "-q"], &deleted.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+    // At the end: the file may have moved to where its old name needs a folder.
+    git_on(dir, &["restore", "--worktree"], &old_names)?;
     for path in subs.iter().filter(|p| !status.unstaged.iter().any(|e| e.path == **p && e.status == "untracked")) {
         submodules::discard(dir, path)?;
     }
     Ok(())
 }
 
+fn in_the_way(path: String) -> Error {
+    Error::new("fileInTheWay").with("path", path)
+}
+
+/// Whether `folder` is one, and every file in it is one of these.
+fn only_has(root: &Path, folder: &str, files: &HashSet<&String>) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join(folder)) else { return false };
+    entries.into_iter().all(|entry| {
+        let Ok(entry) = entry else { return false };
+        let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+        files.contains(&path) || (entry.file_type().is_ok_and(|t| t.is_dir()) && only_has(root, &path, files))
+    })
+}
+
 /// Write a file as it is in `commit`, such as a stash. The index stays as it is. If
 /// the commit doesn't have the file, git deletes it.
+///
+/// Git would take away a file in the place of one of its folders, or a whole folder
+/// in its own place, without a word. Here that is an error.
 pub fn restore_file(dir: &str, commit: &str, file: &str) -> Result<()> {
     git2::Oid::from_str(commit).map_err(|_| "badCommit")?;
+    let root = worktree::open(dir)?.workdir().ok_or("noWorkdir")?.to_path_buf();
+    let is_folder = |path: &str| std::fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.is_dir());
+    if let Some(found) = undo::obstacle(&root, file).filter(|found| found != file || is_folder(found)) {
+        return Err(in_the_way(found));
+    }
     git_on(dir, &["restore", "--worktree", &format!("--source={commit}")], &[file.to_string()])
 }
 
@@ -824,6 +863,77 @@ pub(crate) mod tests {
         discard(&d, &["[xy].log".into()]).unwrap();
         assert!(std::path::Path::new(&d).join("x.log").exists());
         assert!(!std::path::Path::new(&d).join("[xy].log").exists());
+    }
+
+    /// "src/a.txt" moved to "lib", where "b.txt" is edited.
+    fn moved(name: &str) -> String {
+        let d = repo(name);
+        for folder in ["src", "lib"] {
+            std::fs::create_dir(std::path::Path::new(&d).join(folder)).unwrap();
+        }
+        write(&d, "src/a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
+        write(&d, "lib/b.txt", "base\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        move_file(&d, "src/a.txt", "lib/a.txt");
+        write(&d, "lib/b.txt", "edited\n");
+        d
+    }
+
+    fn move_file(d: &str, from: &str, to: &str) {
+        let root = std::path::Path::new(d);
+        std::fs::rename(root.join(from), root.join(to)).unwrap();
+    }
+
+    fn entries(list: &[worktree::StatusEntry]) -> Vec<(&str, &str)> {
+        list.iter().map(|e| (e.status, e.path.as_str())).collect()
+    }
+
+    #[test]
+    fn a_renamed_file_goes_with_its_old_name() {
+        for files in [vec!["lib/a.txt".to_string(), "lib/b.txt".to_string()], vec!["lib/a.txt".to_string()]] {
+            let d = moved("moved");
+            let left = if files.len() == 1 { vec![("modified", "lib/b.txt")] } else { vec![] };
+            let all = [("renamed", "lib/a.txt"), ("modified", "lib/b.txt")];
+
+            assert_eq!(entries(&working_status(&d).unwrap().unstaged), all);
+            stage(&d, &files).unwrap();
+            let status = working_status(&d).unwrap();
+            assert_eq!((entries(&status.staged), entries(&status.unstaged)), (all[..files.len()].to_vec(), left.clone()));
+
+            unstage(&d, &files).unwrap();
+            let status = working_status(&d).unwrap();
+            assert_eq!((entries(&status.staged), entries(&status.unstaged)), (vec![], all.to_vec()));
+
+            discard(&d, &files).unwrap();
+            assert_eq!(entries(&working_status(&d).unwrap().unstaged), left);
+            let root = std::path::Path::new(&d);
+            assert!(std::fs::read_to_string(root.join("src/a.txt")).unwrap().starts_with("one\n") && !root.join("lib/a.txt").exists());
+        }
+    }
+
+    #[test]
+    fn discards_a_file_moved_into_its_own_place() {
+        // To the name of the folder it was in.
+        let d = moved("moved-up");
+        move_file(&d, "lib/a.txt", "a.txt");
+        std::fs::remove_dir(std::path::Path::new(&d).join("src")).unwrap();
+        move_file(&d, "a.txt", "src");
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged)[1], ("renamed", "src"));
+        discard(&d, &["src".into()]).unwrap();
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged), [("modified", "lib/b.txt")]);
+
+        // Into a folder with its own name, where there is something else.
+        move_file(&d, "src/a.txt", "a.tmp");
+        std::fs::create_dir(std::path::Path::new(&d).join("src/a.txt")).unwrap();
+        move_file(&d, "a.tmp", "src/a.txt/inside");
+        write(&d, "src/a.txt/mine", "mine\n");
+        let error = discard(&d, &["src/a.txt/inside".into()]).unwrap_err();
+        assert_eq!(error, Error::new("fileInTheWay").with("path", "src/a.txt"));
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged)[1..], [("renamed", "src/a.txt/inside"), ("untracked", "src/a.txt/mine")]);
+        std::fs::remove_file(std::path::Path::new(&d).join("src/a.txt/mine")).unwrap();
+        discard(&d, &["src/a.txt/inside".into()]).unwrap();
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged), [("modified", "lib/b.txt")]);
     }
 
     #[test]

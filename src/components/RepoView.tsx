@@ -928,7 +928,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const stashAction = async (s: StashEntry, action: "apply" | "pop" | "drop") => {
     if (action === "drop" && !(await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true }))) return;
     const done = { apply: "repo.stashApplied", pop: "repo.stashPopped", drop: "repo.stashDropped" } as const;
-    run(() => api.stashAction(path, action, s.index), t(done[action]));
+    run(() => api.stashAction(path, action, s.id), t(done[action]));
   };
 
   const stashMenu = (e: React.MouseEvent, s: StashEntry) =>
@@ -1107,7 +1107,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onRequest={() => head && createRequest(head)}
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
-      onPop={() => run(() => api.stashAction(path, "pop", 0), t("repo.stashApplied"))}
+      onPop={() => stashes[0] && run(() => api.stashAction(path, "pop", stashes[0].id), t("repo.stashApplied"))}
       undo={undoInfo}
       onUndo={() => undoInfo && undo(undoInfo)}
       onActivity={() => {

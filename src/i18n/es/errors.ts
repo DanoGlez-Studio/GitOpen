@@ -64,6 +64,8 @@ export const errors = {
   conflictSubmodule: "Es un submódulo: ábrelo y deja puesto el commit que quieras.",
   conflictTooLarge: "El archivo es demasiado grande para editarlo aquí.",
   conflictChangedOnDisk: "El archivo ha cambiado en el disco desde que lo abriste. No se ha sobrescrito.",
+  fileInTheWay: "«{path}» está en el sitio donde va el archivo. Muévelo o cámbiale el nombre antes. No se ha tocado nada.",
+  stashGone: "Ese stash ya no existe. No se ha tocado nada.",
   imageTooLarge: "La imagen pesa más de {limit} MB, así que no se muestra.",
   historyChanged: "El historial ha cambiado mientras se leía.",
   searchEmpty: "Rellena al menos un campo para buscar.",

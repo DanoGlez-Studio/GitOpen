@@ -530,8 +530,8 @@ export const api = {
 
   stashSave: (path: string, message: string | null, includeUntracked: boolean) =>
     call("stash_save", { path, message, includeUntracked }),
-  stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
-    call<string>("stash_action", { path, action, index }),
+  stashAction: (path: string, action: "apply" | "pop" | "drop", id: string) =>
+    call<string>("stash_action", { path, action, id }),
   /** Write a file as it is in a commit, with the index left alone. Deletes it if the commit doesn't have it. */
   restoreFile: (path: string, commit: string, file: string) => call("restore_file", { path, commit, file }),
   /** Whether writing over this file may lose something. */

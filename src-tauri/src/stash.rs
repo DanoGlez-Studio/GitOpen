@@ -3,9 +3,11 @@
 use git2::{Oid, Tree};
 use serde::Serialize;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::git::{self, FileChange};
-use crate::worktree::{err, open};
+use crate::ops;
+use crate::undo::{Action, recorded};
+use crate::worktree::{err, open, stash_list};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,12 +52,20 @@ pub fn detail(path: &str, id: &str) -> Result<StashDetail> {
     })
 }
 
+/// Apply, pop or drop a stash. Its number is looked up right before: it changes
+/// when anyone, such as a terminal, makes or drops another one.
+pub fn act(dir: &str, action: &str, id: &str) -> Result<String> {
+    let index = || stash_list(dir)?.into_iter().find(|s| s.id == id).map(|s| s.index).ok_or(Error::new("stashGone"));
+    let run = || ops::stash_action(dir, action, index()?);
+    if action == "drop" { recorded(dir, Action::DropStash { index: index()? }, run) } else { run() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::{self, git, tests::{repo, write}};
-    use crate::undo::{self, Action};
-    use crate::worktree::{DiffOpts, DiffSource, file_changed, file_diff, stash_list};
+    use crate::ops::{git, tests::{repo, write}};
+    use crate::undo;
+    use crate::worktree::{DiffOpts, DiffSource, file_changed, file_diff};
     use std::path::Path;
 
     const ODD: &str = "año nuevo [x].txt";
@@ -171,6 +181,87 @@ mod tests {
         assert_eq!(stash_list(&d).unwrap().len(), 1);
 
         assert!(ops::restore_file(&d, "HEAD", ODD).is_err_and(|e| e == "badCommit"));
+    }
+
+    /// Everything on disk, to see that nothing was touched.
+    fn on_disk(d: &str) -> Vec<(String, Option<String>)> {
+        let mut out: Vec<_> = git(d, &["ls-files", "-z", "--cached", "--others"]).unwrap().split('\0').map(|f| (f.to_string(), read(d, f))).collect();
+        out.sort();
+        out
+    }
+
+    fn refuses(d: &str, f: &StashFile, obstacle: &str) {
+        let before = on_disk(d);
+        let undo = undo::last(d).unwrap().map(|u| u.id);
+        assert_eq!(restore(d, f).unwrap_err(), crate::error::Error::new("fileInTheWay").with("path", obstacle));
+        assert_eq!(on_disk(d), before);
+        assert_eq!(undo::last(d).unwrap().map(|u| u.id), undo);
+    }
+
+    #[test]
+    fn restoring_never_takes_away_what_is_in_its_place() {
+        let d = base("stash-in-the-way");
+        std::fs::create_dir_all(Path::new(&d).join("notes/deep")).unwrap();
+        for file in ["notes/b.txt", "notes/deep/c.txt", "data"] {
+            write(&d, file, "stashed\n");
+        }
+        let s = stashed(&d, None, true);
+        let file = |name: &str| s.files.iter().find(|f| f.change.path == name).unwrap();
+        let _ = std::fs::remove_dir_all(Path::new(&d).join("notes"));
+
+        // A file where its folder goes, and a folder where it goes.
+        write(&d, "notes", "mine\n");
+        std::fs::create_dir(Path::new(&d).join("data")).unwrap();
+        refuses(&d, file("data"), "data");
+        write(&d, "data/mine.txt", "mine\n");
+        refuses(&d, file("notes/b.txt"), "notes");
+        refuses(&d, file("notes/deep/c.txt"), "notes");
+        refuses(&d, file("data"), "data");
+        // It would be no use asking whether to replace it.
+        assert!(!file_changed(&d, "data").unwrap());
+
+        // A link to a folder is not the folder.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(Path::new(&d).join("notes")).unwrap();
+            std::os::unix::fs::symlink("data", Path::new(&d).join("notes")).unwrap();
+            refuses(&d, file("notes/b.txt"), "notes");
+            assert!(read(&d, "data/b.txt").is_none());
+        }
+
+        // With nothing in the way, it works.
+        std::fs::remove_file(Path::new(&d).join("notes")).unwrap();
+        restore(&d, file("notes/b.txt")).unwrap();
+        assert_eq!(read(&d, "notes/b.txt").unwrap(), "stashed\n");
+    }
+
+    #[test]
+    fn acts_on_the_stash_it_was_asked_for() {
+        let d = base("stash-by-id");
+        let stash = |text: &str| {
+            write(&d, "old.txt", text);
+            stashed(&d, Some(text.trim()), false).id
+        };
+        let names = || stash_list(&d).unwrap().into_iter().map(|s| s.message.replace("On main: ", "")).collect::<Vec<_>>();
+        let (first, second) = (stash("first\n"), stash("second\n"));
+        // As if a terminal had made it while the dialog was open.
+        stash("newer\n");
+
+        act(&d, "drop", &second).unwrap();
+        assert_eq!(names(), ["newer", "first"]);
+        undo_it(&d);
+        assert_eq!(names(), ["newer", "second", "first"]);
+        act(&d, "apply", &first).unwrap();
+        assert_eq!(read(&d, "old.txt").unwrap(), "first\n");
+        git(&d, &["checkout", "-q", "--", "old.txt"]).unwrap();
+        act(&d, "pop", &second).unwrap();
+        assert_eq!((names(), read(&d, "old.txt").unwrap()), (vec!["newer".into(), "first".into()], "second\n".into()));
+
+        for action in ["apply", "pop", "drop"] {
+            assert_eq!(act(&d, action, &second).unwrap_err(), "stashGone");
+        }
+        assert_eq!(names(), ["newer", "first"]);
+        assert_eq!(act(&d, "clear", &first).unwrap_err(), "badAction");
     }
 
     #[test]

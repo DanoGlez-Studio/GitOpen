@@ -314,9 +314,8 @@ fn stash_save(path: String, message: Option<String>, include_untracked: bool) ->
 }
 
 #[tauri::command(async)]
-fn stash_action(path: String, action: String, index: usize) -> Result<String> {
-    let run = || ops::stash_action(&path, &action, index);
-    if action == "drop" { recorded(&path, Action::DropStash { index }, run) } else { run() }
+fn stash_action(path: String, action: String, id: String) -> Result<String> {
+    stash::act(&path, &action, &id)
 }
 
 /// Bring one file back from a stash. What it overwrites is protected as in a discard.
