@@ -10,6 +10,7 @@ export const history = {
   hide: "Ocultar del grafo",
   show: "Mostrar en el grafo",
   onlyThis: "Ver solo esta rama",
+  showAndGo: "Mostrarlas todas e ir",
   showAll: "Mostrar todas",
   onlyShown: { one: "Solo se ve la rama {names}", other: "Solo se ven las ramas {names}" },
   hiddenNow: { one: "Rama oculta: {names}", other: "Ramas ocultas: {names}" },

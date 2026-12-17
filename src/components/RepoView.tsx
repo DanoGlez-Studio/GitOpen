@@ -556,7 +556,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       else if (isFiltering(filter) && !stashes.some((s) => s.id === place.id))
         ui.toast(t("history.notShown"), "info", {
           actions: [{
-            label: t("history.showAll"),
+            label: t("history.showAndGo"),
             onClick: () => {
               afterFilter.current = place.id;
               setRefFilter(ALL_BRANCHES);
@@ -1132,7 +1132,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         setDiff(null);
         setFileView(null);
         setActivity(false);
-        setSearching(!searching || !!diff || !!fileView);
+        setSearching(true);
       }}
     />
   );

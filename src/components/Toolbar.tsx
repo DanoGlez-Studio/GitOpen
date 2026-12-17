@@ -198,9 +198,12 @@ export function Toolbar(p: Props) {
           )}
         </div>
       </div>
-      <button className="tool icon-only" onClick={p.onSearchAll} disabled={!p.ready} title={t("history.searchAll")} aria-label={t("history.searchAll")} aria-pressed={p.searching}>
-        <Icon name="filter" />
-      </button>
+      {/* The search has its own way out. */}
+      {!p.searching && (
+        <button className="tool icon-only" onClick={p.onSearchAll} disabled={!p.ready} title={t("history.searchAll")} aria-label={t("history.searchAll")}>
+          <Icon name="filter" />
+        </button>
+      )}
       <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
         <Icon name="refresh-cw" />
       </button>

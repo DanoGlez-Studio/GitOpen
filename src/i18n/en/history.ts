@@ -13,6 +13,7 @@ export const history: Same<typeof spanish> = {
   hide: "Hide from the graph",
   show: "Show in the graph",
   onlyThis: "Show only this branch",
+  showAndGo: "Show all and go",
   showAll: "Show all",
   onlyShown: { one: "Showing only the branch {names}", other: "Showing only the branches {names}" },
   hiddenNow: { one: "Hidden branch: {names}", other: "Hidden branches: {names}" },
