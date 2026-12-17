@@ -14,8 +14,9 @@ fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir);
     // The tests' submodules live in local folders, which git refuses to clone by default.
+    // Windows converts line endings on checkout, clones included; the tests compare bytes.
     #[cfg(test)]
-    cmd.args(["-c", "protocol.file.allow=always"]);
+    cmd.args(["-c", "protocol.file.allow=always", "-c", "core.autocrlf=false"]);
     // Never wait for a password on a terminal nobody can see: fail with a message instead.
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         // Continue / commit without opening an editor.

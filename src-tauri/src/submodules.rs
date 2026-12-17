@@ -683,7 +683,7 @@ mod tests {
         ops::clone(&s.lib, &private).unwrap();
         add(&s.app, &private, "a-private", None).unwrap();
         ops::commit(&s.app, "Add another", false).unwrap();
-        std::fs::remove_dir_all(&private).unwrap();
+        std::fs::rename(&private, format!("{private}-gone")).unwrap();
 
         let copy = Path::new(&s.app).with_file_name("copy").to_str().unwrap().to_string();
         ops::clone(&s.app, &copy).unwrap();
