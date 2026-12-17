@@ -289,67 +289,72 @@ fn initial_path() -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Every command, on any runtime: the app's, and the one without windows of `examples/bridge.rs`.
+#[doc(hidden)]
+pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![
+        repo_info,
+        commit_log,
+        commit_detail,
+        working_status,
+        file_diff,
+        stash_list,
+        head_message,
+        stage,
+        stage_all,
+        unstage,
+        unstage_all,
+        discard,
+        apply_hunk,
+        commit,
+        checkout,
+        checkout_commit,
+        create_branch,
+        delete_branch,
+        delete_remote_branch,
+        rename_branch,
+        merge,
+        rebase,
+        cherry_pick,
+        revert,
+        reset,
+        sequence,
+        resolve,
+        create_tag,
+        delete_tag,
+        push_tag,
+        fetch,
+        pull,
+        push,
+        add_remote,
+        remove_remote,
+        stash_save,
+        stash_action,
+        clone_repo,
+        init_repo,
+        initial_path,
+        file_history,
+        blame,
+        rebase_commits,
+        interactive_rebase,
+        identity,
+        set_identity,
+        submodules,
+        submodule_add,
+        submodule_update,
+        submodule_latest,
+        submodule_remove,
+    ])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env::warm_up();
-    tauri::Builder::default()
+    with_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![
-            repo_info,
-            commit_log,
-            commit_detail,
-            working_status,
-            file_diff,
-            stash_list,
-            head_message,
-            stage,
-            stage_all,
-            unstage,
-            unstage_all,
-            discard,
-            apply_hunk,
-            commit,
-            checkout,
-            checkout_commit,
-            create_branch,
-            delete_branch,
-            delete_remote_branch,
-            rename_branch,
-            merge,
-            rebase,
-            cherry_pick,
-            revert,
-            reset,
-            sequence,
-            resolve,
-            create_tag,
-            delete_tag,
-            push_tag,
-            fetch,
-            pull,
-            push,
-            add_remote,
-            remove_remote,
-            stash_save,
-            stash_action,
-            clone_repo,
-            init_repo,
-            initial_path,
-            file_history,
-            blame,
-            rebase_commits,
-            interactive_rebase,
-            identity,
-            set_identity,
-            submodules,
-            submodule_add,
-            submodule_update,
-            submodule_latest,
-            submodule_remove,
-        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
