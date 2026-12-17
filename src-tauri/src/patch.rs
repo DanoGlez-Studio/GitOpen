@@ -714,9 +714,9 @@ mod tests {
 
     #[test]
     fn unusual_file_names() {
-        let mut names = vec!["with spaces.txt", "año/canción.txt", "🚀 b/ b.txt", "[a]*.txt", "-dash"];
+        let mut names = vec!["with spaces.txt", "año/canción.txt", "🚀 b/ b.txt", "[a].txt", "-dash"];
         if !cfg!(windows) {
-            names.extend(["quo\"te\".txt", "back\\slash", "tab\tline\n.txt"]);
+            names.extend(["[b]*?.txt", "quo\"te\".txt", "back\\slash", "tab\tline\n.txt"]);
         }
         let d = repo("lines-names");
         for name in &names {
