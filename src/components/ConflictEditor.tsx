@@ -2,13 +2,13 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, Extension, Range } from "@codemirror/state";
 import { Decoration, DecorationSet, EditorView, keymap, lineNumbers, ViewPlugin, WidgetType } from "@codemirror/view";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ConflictFile, RepoState } from "../api";
-import { sideNames } from "../conflict";
+import { api, ConflictFile, ConflictSide, RepoState } from "../api";
+import { conflictChoices, sideNames } from "../conflict";
 import { accept, asText, Choice, choose, finalText, marksLeft, nextUnsettled, ownLine, Region, regionsField, startingText, unsettled, Versions } from "../conflict/regions";
 import { CommandError } from "../errors";
 import { t } from "../i18n";
 import { Icon } from "./icons";
-import { Button, EmptyState, IconButton, SkeletonLines, useUI } from "./ui";
+import { below, Button, EmptyState, IconButton, SkeletonLines, useUI } from "./ui";
 
 interface Props {
   repo: string;
@@ -17,6 +17,8 @@ interface Props {
   onClose: () => void;
   /** The file can't be edited here: only whole versions can be chosen. */
   onWholeFile: () => void;
+  /** Settle the whole file at once: with one side, or ("stage") as it is on disk. */
+  onFileAction: (action: "stage" | ConflictSide) => void;
   onSaved: () => void;
 }
 
@@ -67,7 +69,7 @@ const regionMarks = ViewPlugin.fromClass(
   { decorations: (p) => p.decorations },
 );
 
-export default function ConflictEditor({ repo, file, state, onClose, onWholeFile, onSaved }: Props) {
+export default function ConflictEditor({ repo, file, state, onClose, onWholeFile, onFileAction, onSaved }: Props) {
   const ui = useUI();
   const key = `${repo}\n${file}`;
   const [loaded, setLoaded] = useState<ConflictFile | null>(null);
@@ -233,6 +235,17 @@ export default function ConflictEditor({ repo, file, state, onClose, onWholeFile
           </span>
         )}
         {mode === "manual" && marks > 0 && <span className="cf-count" role="status">{t("conflict.marksLeft", { n: marks })}</span>}
+        <IconButton
+          icon="more-horizontal"
+          label={t("conflict.wholeFile")}
+          onClick={(e) =>
+            ui.menu(below(e.currentTarget, "right"), [
+              { heading: t("conflict.wholeFile") },
+              ...conflictChoices(state, null).map((c) => ({ label: c.label, onClick: () => onFileAction(c.side) })),
+              { label: t("diff.markResolved"), hint: t("diff.markResolvedHint"), onClick: () => onFileAction("stage") },
+            ])
+          }
+        />
         <Button small variant="primary" disabled={!canSave} loading={saving} onClick={save} title={left > 0 ? t("conflict.pending") : undefined}>{t("conflict.save")}</Button>
       </div>
 
@@ -245,7 +258,6 @@ export default function ConflictEditor({ repo, file, state, onClose, onWholeFile
             <span className="cf-ask">
               {loaded.diskText !== null && <Button variant="primary" onClick={() => setMode("manual")}>{t("conflict.goOn")}</Button>}
               <Button onClick={() => setMode("merge")}>{t("conflict.startOver")}</Button>
-              <Button variant="quiet" onClick={onWholeFile}>{t("conflict.wholeFile")}</Button>
             </span>
           }
         >

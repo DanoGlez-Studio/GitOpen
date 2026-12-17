@@ -222,9 +222,7 @@ export const repo: Same<typeof spanish> = {
   noCommits: "No commits yet",
   noCommitsText: "Create or copy files into the repository's folder. They will show up in Uncommitted changes, and you can make the first commit.",
   truncated: "Showing the {count} most recent commits.",
-  viewAndCommit: "View changes and commit",
   undone: "{action}: done",
-  youHaveChanges: { one: "You have {n} changed file.", other: "You have {n} changed files." },
   chooseCommit: "Choose a commit to see its changes.",
   rebaseStopped: "The rebase hasn't finished",
   newPullRequest: "Create PR…",
@@ -235,4 +233,5 @@ export const repo: Same<typeof spanish> = {
   pushAndCreate: "Push and create",
   createWithout: "Create without them",
   notPushed: "not pushed",
+  mergeReady: "No conflicts: commit to finish the merge.",
 };

@@ -69,11 +69,7 @@ export const app = {
   goToDownload: "Ir a la descarga",
   updateNotDownloaded: "No se ha podido descargar la actualización",
   updateNotInstalled: "No se ha podido instalar la actualización",
-  updateAvailable: "GitOpen {version} está disponible",
-  updateText: "Se descarga en segundo plano. Para instalarla tendrás que reiniciar GitOpen.",
-  update: "Actualizar",
   whatsNew: "Ver novedades",
-  later: "Más tarde",
   downloading: "Descargando…",
   downloadingPercent: "Descargando {percent} %",
   restarting: "Reiniciando…",
@@ -97,4 +93,5 @@ export const app = {
   statusConflicted: "En conflicto",
   services: "Servicio de tus remotos",
   servicesHint: "GitOpen lo usa para abrir commits y crear pull requests en la web. Solo hace falta si usas un servidor propio.",
+  updateInTitleBar: "Hay una versión nueva: la tienes en la barra de título",
 } as const;

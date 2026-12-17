@@ -72,11 +72,7 @@ export const app: Same<typeof spanish> = {
   goToDownload: "Go to the download",
   updateNotDownloaded: "Couldn't download the update",
   updateNotInstalled: "Couldn't install the update",
-  updateAvailable: "GitOpen {version} is available",
-  updateText: "It downloads in the background. Installing it takes restarting GitOpen.",
-  update: "Update",
   whatsNew: "See what's new",
-  later: "Later",
   downloading: "Downloading…",
   downloadingPercent: "Downloading {percent}%",
   restarting: "Restarting…",
@@ -100,4 +96,5 @@ export const app: Same<typeof spanish> = {
   statusConflicted: "Conflicted",
   services: "Service of your remotes",
   servicesHint: "GitOpen uses it to open commits and create pull requests on the website. It only matters if you use a server of your own.",
+  updateInTitleBar: "There is a new version: it is in the title bar",
 };

@@ -219,9 +219,7 @@ export const repo = {
   noCommits: "Todavía no hay commits",
   noCommitsText: "Crea o copia archivos en la carpeta del repositorio. Aparecerán en Cambios sin confirmar y podrás hacer el primer commit.",
   truncated: "Se muestran los {count} commits más recientes.",
-  viewAndCommit: "Ver cambios y hacer commit",
   undone: "{action}: hecho",
-  youHaveChanges: { one: "Tienes {n} archivo cambiado.", other: "Tienes {n} archivos cambiados." },
   chooseCommit: "Elige un commit para ver sus cambios.",
   rebaseStopped: "El rebase no ha terminado",
   newPullRequest: "Crear PR…",
@@ -232,4 +230,5 @@ export const repo = {
   pushAndCreate: "Subir y crear",
   createWithout: "Crear sin subirlos",
   notPushed: "sin subir",
+  mergeReady: "Sin conflictos: haz commit para terminar el merge.",
 } as const;

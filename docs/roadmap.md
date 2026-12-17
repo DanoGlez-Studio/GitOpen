@@ -15,16 +15,16 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 |---|---|---|---|
 | 0.1.1 | Dos fallos: lados cambiados en el rebase y `PATH` de la app | Pequeño | Hecha en la 0.2.1 |
 | 0.2.0 | Submódulos | Grande | Hecha |
-| 0.3.0 | Actualizaciones automáticas, CSP y tests de interfaz | Medio | Hecha |
-| 0.4.0 | Diff con sintaxis, palabras cambiadas y lado a lado | Grande | Hecha |
-| 0.5.0 | Preparar y descartar líneas sueltas | Medio | Hecha |
-| 0.6.0 | Deshacer la última acción y ver el reflog | Grande | Hecha. Sacar las acciones de `RepoView.tsx` pasa a la 0.14, con el registro de acciones |
-| 0.7.0 | Interfaz en inglés y español | Grande | Hecha |
+| 0.3.0 | Actualizaciones automáticas, CSP y tests de interfaz | Medio | Hecha, sale en la 0.8.0 |
+| 0.4.0 | Diff con sintaxis, palabras cambiadas y lado a lado | Grande | Hecha, sale en la 0.8.0 |
+| 0.5.0 | Preparar y descartar líneas sueltas | Medio | Hecha, sale en la 0.8.0 |
+| 0.6.0 | Deshacer la última acción y ver el reflog | Grande | Hecha, sale en la 0.8.0. Sacar las acciones de `RepoView.tsx` pasa a la 0.14, con el registro de acciones |
+| 0.7.0 | Interfaz en inglés y español | Grande | Hecha, sale en la 0.8.0 |
 | 0.8.0 | Editor de conflictos | Grande | Hecha |
-| 0.9.0 | Imágenes, contenido de stashes y comparar ramas | Medio | Pendiente |
+| 0.9.0 | Imágenes, contenido de stashes, comparar ramas y archivos en árbol | Medio | Pendiente |
 | 0.10.0 | Historial completo y búsqueda avanzada | Medio | Pendiente |
 | 0.11.0 | Progreso y cancelar | Medio | Pendiente |
-| 0.12.0 | Crear pull requests | Pequeño | Pendiente |
+| 0.12.0 | Crear pull requests | Pequeño | Hecha, sale en la 0.8.0 |
 | 0.13.0 | Ver pull requests y su CI | Grande | Pendiente |
 | 0.14.0 | Paleta de comandos y atajos | Medio | Pendiente |
 | 0.15.0 | Arrastrar ramas en el grafo | Medio | Pendiente |
@@ -53,6 +53,7 @@ Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube
 - Nunca pidas ni guardes contraseñas ni tokens.
 - Nombres de rama, rutas y SHA viajan como argumentos separados, nunca dentro de un texto que interprete una shell. Pon `--` antes de las rutas.
 - Usa las variables de color de `App.css` y comprueba los temas claro y oscuro.
+- Dos botones visibles de la misma vista no hacen lo mismo. Los menús contextuales y los atajos no cuentan.
 - Todo lo nuevo debe funcionar con teclado y en macOS, Windows y Linux.
 - Textos en español hasta la 0.7. Desde entonces, siempre en los dos idiomas.
 
@@ -68,10 +69,10 @@ Repositorio sin commits, HEAD separado, sin remotos, merge o rebase a medias, ru
 6. El estado de la versión está actualizado en el índice de este documento.
 
 ### Publicar
-1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando CI pase en los tres sistemas y el usuario lo apruebe.
-2. Con el sí del usuario: `git tag v0.X.0` sobre `main` y `git push origin v0.X.0`.
-3. El workflow Release crea un borrador. Comprueba que están los instaladores de los tres sistemas y escribe las novedades para usuarios, no para programadores.
-4. El usuario publica el borrador.
+1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando la CI pase en Windows y Linux, y `scripts/check.sh` en el Mac. El Mac no se compila ni se comprueba en GitHub.
+2. `git tag v0.X.0` sobre `main` y `git push origin v0.X.0`. Se pueden juntar varias versiones terminadas en un solo build, con el número de la última.
+3. El workflow Release crea un borrador con Windows y Linux, y `scripts/release-macos.sh` le añade el Mac firmado y notarizado. Escribe las novedades para usuarios, no para programadores.
+4. Comprueba las descargas y publica el borrador: el usuario ha pedido que cada build salga sin esperar su visto bueno.
 
 ---
 
@@ -370,6 +371,7 @@ Si una parte cuesta más explicarla que hacerla, o dos partes necesitan el mismo
 - **Imágenes** (PNG, JPEG, GIF, WebP, SVG): antes y después, con dimensiones y peso; vista lado a lado y superpuesta con deslizador. Lee los bytes con un comando que limite el tamaño. Muestra los SVG con `<img>`, nunca insertados en la página, porque pueden contener scripts. Ajusta `img-src` en la CSP.
 - **Stash:** al pulsar uno se ven sus archivos y diffs, y se puede aplicar entero o restaurar un archivo. Un stash es un commit: compáralo con su primer padre. Los archivos sin seguimiento están en su tercer padre, si existe.
 - **Comparar:** elige dos ramas, etiquetas o commits y muestra commits y archivos distintos. Dos modos con nombres claros: «Qué aporta esta rama» (desde el antepasado común) y «Diferencia directa». Entrada desde el menú de rama y con ⌘/Ctrl+clic en dos commits.
+- **Archivos en lista o en árbol:** un botón junto a la lista de archivos cambiados cambia entre las dos vistas, y se recuerda. En árbol, las carpetas se pliegan, las que solo tienen una dentro se juntan (`src/components`) y cada una dice cuántos archivos tiene. Sirve para commits, stashes, comparaciones y cambios sin confirmar, donde una carpeta se prepara, se quita o se descarta entera.
 - Amplía `DiffSource` con una comparación entre dos commits y reutiliza `DiffView` y la lista de archivos de `CommitPanel`.
 
 **Hecho cuando:** hay tests de stash con y sin archivos nuevos y de los dos modos de comparar, incluidas dos ramas sin antepasado común.

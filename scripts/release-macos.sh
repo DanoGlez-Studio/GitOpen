@@ -62,6 +62,12 @@ fi
 
 echo "--- Upload"
 repo="$(git remote get-url origin)"
+# The draft and its latest.json come from the workflow: both build at the same time.
+until gh release download "$tag" -p latest.json -D "$work" --clobber -R "$repo" 2> /dev/null &&
+  jq -e '.platforms | has("windows-x86_64") and has("linux-x86_64")' "$work/latest.json" > /dev/null; do
+  echo "Waiting for Windows and Linux…"
+  sleep 30
+done
 gh release upload "$tag" "$dmg" "$update" "$update.sig" --clobber -R "$repo"
 gh release download "$tag" -p latest.json -D "$work" --clobber -R "$repo"
 url="https://github.com/DanoGlez-Studio/GitOpen/releases/download/$tag/$(basename "$update")"

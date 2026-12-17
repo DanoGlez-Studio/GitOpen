@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { t } from "../i18n";
 import { downloadUpdate, openDownloads, openReleaseNotes, restartIntoUpdate, useUpdate, watchForUpdates } from "../updates";
 import { below, Button, readStored, useUI } from "./ui";
@@ -21,29 +21,8 @@ function useUpdateSteps() {
   };
 }
 
-/** Looks for updates and says so once per version. The button in the title bar stays. */
-export function useUpdateNotice() {
-  const ui = useUI();
-  const update = useUpdate();
-  const { download } = useUpdateSteps();
-  const told = useRef("");
-
-  useEffect(() => watchForUpdates(() => readStored<boolean>(...AUTO_UPDATE)), []);
-
-  useEffect(() => {
-    if (update.step !== "available" || told.current === update.version) return;
-    told.current = update.version;
-    ui.toast(t("app.updateAvailable", { version: update.version }), "info", {
-      text: t("app.updateText"),
-      stays: true,
-      actions: [
-        { label: t("app.update"), primary: true, onClick: download },
-        { label: t("app.whatsNew"), onClick: () => openReleaseNotes(update.version) },
-        { label: t("app.later"), onClick: () => {} },
-      ],
-    });
-  });
-}
+/** Looks for updates; the button in the title bar says when there is one. */
+export const useUpdates = () => useEffect(() => watchForUpdates(() => readStored<boolean>(...AUTO_UPDATE)), []);
 
 /** The update's next step. Nothing is shown while there is no update. */
 export function UpdateButton() {
@@ -61,6 +40,7 @@ export function UpdateButton() {
     <Button
       small
       className="update-btn"
+      variant="primary"
       icon="download"
       onClick={(e) =>
         ui.menu(below(e.currentTarget, "right"), [

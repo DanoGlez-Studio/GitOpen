@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, canStage, ConflictSide, DiffSource, FileDiff, FileSides, HunkAction, LinePick, RepoState } from "../api";
+import { api, ConflictSide, DiffSource, FileDiff, FileSides, HunkAction, LinePick, RepoState } from "../api";
 import { conflictChoices, goneText, sideNames } from "../conflict";
 import { t } from "../i18n";
 import { NONE, Picked, toPicks } from "../diff/picks";
@@ -24,7 +24,8 @@ interface Props {
   onClose: () => void;
   /** `lines` is how many single lines are chosen, or null for a whole hunk. */
   onApply: (picks: LinePick[], action: HunkAction, lines: number | null) => void;
-  onFileAction?: (action: "stage" | "unstage" | "discard" | ConflictSide) => void;
+  /** For a conflict: take a whole side, or "stage" it as it is. */
+  onFileAction?: (action: "stage" | ConflictSide) => void;
   /** Open the file's history or blame. */
   onFileView?: (tab: "history" | "blame") => void;
   onReveal?: () => void;
@@ -139,15 +140,6 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
         )}
         {diff?.conflict && onFileAction && (
           <Button small onClick={() => onFileAction("stage")} title={t("diff.markResolvedHint")}>{t("diff.markResolved")}</Button>
-        )}
-        {onFileAction && target.source === "unstaged" && diff && !diff.conflict && (
-          <>
-            {!submodule?.foreign && <Button small onClick={() => onFileAction("discard")}>{submodule ? t("diff.discard") : t("diff.discardFile")}</Button>}
-            {canStage(submodule) && <Button small variant="primary" onClick={() => onFileAction("stage")}>{submodule ? t("diff.stage") : t("diff.stageFile")}</Button>}
-          </>
-        )}
-        {onFileAction && target.source === "staged" && (
-          <Button small onClick={() => onFileAction("unstage")}>{submodule ? t("diff.unstage") : t("diff.unstageFile")}</Button>
         )}
       </div>
 

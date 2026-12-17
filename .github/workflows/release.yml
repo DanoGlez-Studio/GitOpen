@@ -1,11 +1,10 @@
 name: Release
 
-# Push a tag such as v0.2.0 to build GitOpen for macOS, Windows and Linux and
-# attach the installers to a draft release. Publish the draft from GitHub once
-# every platform is there. The tag must match the version in the code.
+# Push a tag such as v0.8.0 to build GitOpen for Windows and Linux and attach the
+# installers to a draft release. The tag must match the version in the code.
 #
-# The Mac app is built and signed on the maintainer's computer with
-# scripts/release-macos.sh, unless the repository variable MACOS_IN_CI is "true".
+# The Mac app is built, signed and notarized on the maintainer's computer, where
+# the certificate is: scripts/release-macos.sh adds it to the same draft.
 
 on:
   push:
@@ -29,11 +28,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported Ubuntu, so the AppImage and .deb run on older distributions too.
-        include: >-
-          ${{ fromJSON(vars.MACOS_IN_CI == 'true'
-          && '[{"name":"Windows","os":"windows-latest"},{"name":"Linux","os":"ubuntu-22.04"},{"name":"macOS","os":"macos-latest","args":"--target universal-apple-darwin"}]'
-          || '[{"name":"Windows","os":"windows-latest"},{"name":"Linux","os":"ubuntu-22.04"}]') }}
+        include:
+          - name: Windows
+            os: windows-latest
+          # The oldest supported Ubuntu, so the AppImage and .deb run on older distributions too.
+          - name: Linux
+            os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,51 +51,11 @@ jobs:
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Both Mac architectures, for one universal app.
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
       - run: pnpm install --frozen-lockfile
-
-      # With the Apple secrets set, the Mac app is signed with the Developer ID
-      # certificate and notarized, so it opens without warnings. Without them it
-      # keeps an ad-hoc signature and the release still builds.
-      - name: Use the Apple signing secrets, if set
-        if: runner.os == 'macOS'
-        env:
-          CERT: ${{ secrets.APPLE_CERTIFICATE }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          API_KEY: ${{ secrets.APPLE_API_KEY }}
-          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          if [ -z "$CERT" ] || [ -z "$IDENTITY" ]; then
-            echo "::warning::No Apple certificate in the repository secrets: the Mac app gets an ad-hoc signature and is not notarized."
-            exit 0
-          fi
-          keychain_password="$(openssl rand -hex 24)"
-          echo "::add-mask::$keychain_password"
-          {
-            echo "APPLE_CERTIFICATE=$CERT"
-            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASSWORD"
-            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
-            echo "KEYCHAIN_PASSWORD=$keychain_password"
-          } >> "$GITHUB_ENV"
-          if [ -n "$API_KEY_P8" ] && [ -n "$API_KEY" ] && [ -n "$API_ISSUER" ]; then
-            key_path="$RUNNER_TEMP/AuthKey_$API_KEY.p8"
-            printf '%s\n' "$API_KEY_P8" > "$key_path"
-            {
-              echo "APPLE_API_ISSUER=$API_ISSUER"
-              echo "APPLE_API_KEY=$API_KEY"
-              echo "APPLE_API_KEY_PATH=$key_path"
-            } >> "$GITHUB_ENV"
-          else
-            echo "::warning::No App Store Connect API key in the repository secrets: the Mac app is signed but not notarized."
-          fi
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -116,7 +76,7 @@ jobs:
             GitOpen uses the `git` installed on your computer, so install Git first if you don't have it.
           releaseDraft: true
           prerelease: false
-          args: --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+          args: --config src-tauri/tauri.release.conf.json
 
   verify:
     name: Check the files

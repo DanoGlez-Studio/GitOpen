@@ -37,7 +37,6 @@ export function goneText(state: RepoState, gone: GoneSide): string {
 export interface ConflictChoice {
   side: ConflictSide;
   label: string;
-  short: string;
   title: string;
 }
 
@@ -48,15 +47,14 @@ export function conflictChoices(state: RepoState, gone: GoneSide | null): Confli
     return (["ours", "theirs"] as const).map((side) => ({
       side,
       label: t(`diff.${s[side]}Use`),
-      short: t(`diff.${s[side]}Short`),
       title: t(`diff.${s[side]}Keep`),
     }));
   }
-  const remove = { label: t("diff.deleteFile"), short: t("diff.deleteFileShort") };
+  const remove = { label: t("diff.deleteFile") };
   if (gone === "both") return [{ side: "ours", ...remove, title: t("diff.goneFromBothHint") }];
   const kept = gone === "ours" ? "theirs" : "ours";
   return [
-    { side: kept, label: t("diff.keepFile"), short: t("diff.keepFileShort"), title: t(`diff.${s[kept]}Keep`) },
+    { side: kept, label: t("diff.keepFile"), title: t(`diff.${s[kept]}Keep`) },
     { side: gone, ...remove, title: t(`diff.${s[gone]}Delete`) },
   ];
 }

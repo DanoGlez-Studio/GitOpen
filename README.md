@@ -74,7 +74,7 @@ pnpm tauri dev -- -- ~/code/repo   # run it with a repository open
 pnpm tauri build                   # build installers for your system
 ```
 
-Checks, also run on every push and pull request:
+Checks, all at once with `scripts/check.sh`. On every pull request they also run on Windows and Linux; the Mac is only checked on the maintainer's computer, so run them before pushing:
 
 ```bash
 pnpm build                     # type-checks and builds the interface
@@ -96,7 +96,7 @@ Once, whoever maintains the project creates the key that signs the updates with 
 1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
 3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release.
-4. On the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
+4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
 5. Write what is new and publish the draft. Installed apps find it from then on.
 
 ## License

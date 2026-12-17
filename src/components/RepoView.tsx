@@ -971,8 +971,20 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   }
 
   const empty = log.commits.length === 0;
+  // Uncommitted changes are what you most likely came for, until you choose a commit.
+  const showChanges = empty || (wipFiles > 0 && (selected === null || selected === WIP));
   const editable = ({ source, file }: DiffTarget) =>
     source !== "commit" && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
+  const openNextConflict = (after: string) => {
+    const rest = status.conflicted.filter((e) => e.path !== after);
+    const next = rest.find((e) => e.path > after) ?? rest[0];
+    setDiff(next ? { source: "unstaged", file: next.path } : null);
+  };
+  /** Settle a conflicted file at once: with one side, or as it is on disk. */
+  const settleFile = async (file: string, action: "stage" | "ours" | "theirs") => {
+    const done = await run(() => (action === "stage" ? api.stage(path, [file]) : api.resolve(path, file, action)), t("repo.conflictResolved"));
+    if (done) openNextConflict(file);
+  };
   const canOpen = (file: string) =>
     submodules.some((s) => s.path === file && s.state !== "missing") || status.unstaged.some((e) => e.path === file && e.submodule?.foreign);
 
@@ -987,16 +999,21 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           <span>
             {status.conflicted.length > 0
               ? t("repo.conflicts", { n: status.conflicted.length })
-              : t("repo.noConflicts")}
+              : status.state === "merge"
+                ? t("repo.mergeReady")
+                : t("repo.noConflicts")}
           </span>
           <span className="spacer" />
           {(status.state === "rebase" || status.state === "cherry-pick") && (
             <Button small onClick={() => run(() => api.sequence(path, "skip"), t("repo.commitSkipped"))}>{t("repo.skipCommit")}</Button>
           )}
           <Button small onClick={() => run(() => api.sequence(path, "abort"), t("repo.aborted"))}>{t("repo.abort")}</Button>
-          <Button small variant="primary" disabled={status.conflicted.length > 0} onClick={() => run(() => api.sequence(path, "continue"), t("repo.completed"))}>
-            {t("repo.continue")}
-          </Button>
+          {/* A merge ends with a commit, and the panel has that button already. */}
+          {status.state !== "merge" && (
+            <Button small variant="primary" disabled={status.conflicted.length > 0} onClick={() => run(() => api.sequence(path, "continue"), t("repo.completed"))}>
+              {t("repo.continue")}
+            </Button>
+          )}
         </div>
       )}
 
@@ -1013,9 +1030,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           onTagMenu={tagMenu}
           onStashMenu={stashMenu}
           onRemoteMenu={remoteMenu}
-          onNewBranch={() => newBranch(null, headName)}
           onAddRemote={addRemote}
-          onStash={stash}
           onSubmoduleOpen={openSubmodule}
           onSubmoduleMenu={submoduleMenu}
           onAddSubmodule={addSubmodule}
@@ -1031,10 +1046,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 state={status.state}
                 onClose={() => setDiff(null)}
                 onWholeFile={() => setWholeFile(diff.file)}
+                onFileAction={(action) => settleFile(diff.file, action)}
                 onSaved={() => {
-                  const rest = status.conflicted.filter((e) => e.path !== diff.file);
-                  const next = rest.find((e) => e.path > diff.file) ?? rest[0];
-                  setDiff(next ? { source: "unstaged", file: next.path } : null);
+                  openNextConflict(diff.file);
                   load();
                 }}
               />
@@ -1055,12 +1069,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               onFileView={(tab) => openFileView(diff.file, tab)}
               onReveal={() => revealFile(diff.file)}
               onOpenSubmodule={canOpen(diff.file) ? () => onOpenRepo(`${info.path}/${diff.file}`) : undefined}
-              onFileAction={(action) => {
-                if (action === "ours" || action === "theirs") run(() => api.resolve(path, diff.file, action), t("repo.conflictResolved")).then(() => setDiff(null));
-                if (action === "stage") run(() => api.stage(path, [diff.file])).then(() => setDiff({ ...diff, source: "staged" }));
-                if (action === "unstage") run(() => api.unstage(path, [diff.file])).then(() => setDiff({ ...diff, source: "unstaged" }));
-                if (action === "discard") discard(status.unstaged.filter((e) => e.path === diff.file)).then((done) => done && setDiff(null));
-              }}
+              onFileAction={(action) => settleFile(diff.file, action)}
             />
           ) : fileView ? (
             <FileView
@@ -1120,7 +1129,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 headName={info.head}
                 fresh={fresh}
                 wip={wipFiles > 0 ? { files: wipFiles, conflicts: status.conflicted.length } : null}
-                selected={selected}
+                selected={selected ?? (showChanges ? WIP : null)}
                 onSelect={select}
                 reveal={reveal}
                 matches={matchSet}
@@ -1135,7 +1144,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           )}
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
-        {(selected === WIP && wipFiles > 0) || empty ? (
+        {showChanges ? (
           <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
         ) : selected && selected !== WIP ? (
           <CommitPanel
@@ -1160,9 +1169,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                   <circle cx="86" cy="22" r="8" stroke="var(--acc)" />
                 </svg>
               }
-              action={wipFiles > 0 && <Button variant="primary" onClick={() => select(WIP)}>{t("repo.viewAndCommit")}</Button>}
             >
-              {wipFiles > 0 ? t("repo.youHaveChanges", { n: wipFiles }) : t("repo.chooseCommit")}
+              {t("repo.chooseCommit")}
             </EmptyState>
           </aside>
         )}

@@ -132,7 +132,6 @@ export function Toolbar(p: Props) {
             disabled={noPush}
             onClick={(e) =>
               ui.menu(below(e.currentTarget), [
-                { label: t("panels.push"), icon: "arrow-up-from-line", onClick: () => p.onPush(false) },
                 { label: t("panels.forcePush"), icon: "triangle-alert", danger: true, onClick: () => p.onPush(true) },
               ])
             }
@@ -145,19 +144,8 @@ export function Toolbar(p: Props) {
         <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
         <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
         <Tool icon="archive-restore" label={t("panels.pop")} title={t("panels.popTitle")} disabled={off || p.stashes === 0} onClick={p.onPop} />
-        <div className="split">
-          <Tool icon="undo-2" label={t("panels.undo")} title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : t("panels.undoNothingTitle")} disabled={off || !p.undo} onClick={p.onUndo} />
-          <Caret
-            label={t("panels.undoOptions")}
-            disabled={!p.ready}
-            onClick={(e) =>
-              ui.menu(below(e.currentTarget), [
-                { label: p.undo ? undoLabel(p.undo) : t("panels.undoNothing"), icon: "undo-2", disabled: off || !p.undo, onClick: p.onUndo },
-                { label: t("panels.activity"), icon: "list", onClick: p.onActivity },
-              ])
-            }
-          />
-        </div>
+        <Tool icon="undo-2" label={t("panels.undo")} title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : t("panels.undoNothingTitle")} disabled={off || !p.undo} onClick={p.onUndo} />
+        <Tool icon="list" label={t("panels.activity")} title={t("panels.activityTitle")} disabled={!p.ready} onClick={p.onActivity} />
       </div>
       <span className={p.busy ? "tool-busy on" : "tool-busy"} role="status">
         {p.busy && <Spinner />}

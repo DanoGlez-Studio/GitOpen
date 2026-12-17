@@ -6,7 +6,7 @@ import { remotePage, Service } from "../forge";
 import { HOSTS } from "../hosts";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
-import { AUTO_UPDATE, UpdateButton } from "./UpdateNotice";
+import { AUTO_UPDATE } from "./UpdateNotice";
 
 export type Theme = "system" | "dark" | "light";
 
@@ -128,7 +128,7 @@ function Updates() {
     <>
       <div className="version-row">
         <span>GitOpen <span className="mono">{version}</span></span>
-        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <UpdateButton />}
+        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <span className="muted">{t("app.updateInTitleBar")}</span>}
       </div>
       <Checkbox checked={auto} onChange={setAuto}>{t("app.autoUpdate")}</Checkbox>
     </>

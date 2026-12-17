@@ -181,20 +181,10 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
                       ])
                     }
                     actions={
-                      <>
-                        {!submodule &&
-                          choices.map((c) => (
-                            <Button key={c.side} small className={e.gone ? undefined : c.side} title={c.title} onClick={c.use}>{c.short}</Button>
-                          ))}
-                        <IconButton
-                          icon="check"
-                          tone="ok"
-                          size={24}
-                          iconSize={14}
-                          label={submodule ? t("panels.resolveSubmodule") : t("panels.resolveEdited")}
-                          onClick={() => run(() => api.stage(repo, [e.path]))}
-                        />
-                      </>
+                      // The other files are settled where they are opened; a submodule, where its commit is.
+                      submodule && (
+                        <IconButton icon="check" tone="ok" size={24} iconSize={14} label={t("panels.resolveSubmodule")} onClick={() => run(() => api.stage(repo, [e.path]))} />
+                      )
                     }
                   />
                 );

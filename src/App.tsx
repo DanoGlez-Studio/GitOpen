@@ -7,7 +7,7 @@ import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
 import { RecentRepo, Welcome } from "./components/Welcome";
 import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
-import { UpdateButton, useUpdateNotice } from "./components/UpdateNotice";
+import { UpdateButton, useUpdates } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
 import { Key, t, useLanguage } from "./i18n";
 import { pickDirectory } from "./pick";
@@ -58,7 +58,7 @@ export default function App() {
   const [theme, setTheme] = useTheme();
   const ui = useUI();
   useLanguage();
-  useUpdateNotice();
+  useUpdates();
 
   useEffect(() => localStorage.setItem(TABS_KEY, JSON.stringify(tabs)), [tabs]);
   useEffect(() => localStorage.setItem(RECENT_KEY, JSON.stringify(recent)), [recent]);

@@ -7,7 +7,7 @@ GitOpen is a Tauri 2 desktop app: a Rust core in `src-tauri/` and a React + Type
 ## Before pushing
 
 ```bash
-pnpm build && pnpm test && (cd src-tauri && cargo test)
+scripts/check.sh   # or: pnpm build && pnpm test && (cd src-tauri && cargo test)
 ```
 
 Also read the files in `.claude/rules/`, if there are any: they apply to every agent.
@@ -22,10 +22,11 @@ Also read the files in `.claude/rules/`, if there are any: they apply to every a
 - **Commands** exposed to the interface live in `src-tauri/src/lib.rs`. Mark them `#[tauri::command(async)]` so they run off the main thread, and run the ones that can take long (reading a repository, the network) through `blocking` so they don't hold up the rest, and keep their TypeScript types in `src/api.ts` in step.
 - **Every text is in Spanish and English**, in `src/i18n/es` and `src/i18n/en`: use `t("area.key")`, `tx` when it has elements inside, and `{ one, other }` with `{n}` for plurals. Never build a sentence by joining pieces. Rust returns error codes, not sentences; their texts are in `errors.ts`.
 - **Words**: in Spanish, commit, push, pull, fetch, merge, rebase, stash, cherry-pick, revert, reset, checkout, HEAD and blame stay in English, and the rest is translated: rama, etiqueta, remoto, preparar (stage), quitar (unstage), descartar (discard), submódulo. Address the user as «tú». In English, use Git's own words and sentence case.
+- **One button for each thing.** Two visible buttons in the same view never do the same: a dropdown doesn't repeat the button next to it, and a dialog doesn't repeat what is behind it. Context menus and shortcuts don't count.
 - The interface must work on macOS, Windows and Linux: no platform-only paths, fonts or shortcuts without a fallback.
 
 - The window has a content security policy (`tauri.conf.json`): no remote content, inline scripts or WebAssembly. Don't loosen it to make a library work.
 
 ## Releases
 
-The steps are in the README. The version lives in four files: change it with `scripts/set-version.mjs`. `main` is protected: changes go through a pull request, merged with squash.
+The steps are in the README. The version lives in four files: change it with `scripts/set-version.mjs`. The Mac is never built or checked on GitHub, only on the maintainer's computer. `main` is protected: changes go through a pull request, merged with squash.

@@ -88,9 +88,7 @@ interface Props {
   onTagMenu: (e: React.MouseEvent, tag: string) => void;
   onStashMenu: (e: React.MouseEvent, s: StashEntry) => void;
   onRemoteMenu: (e: React.MouseEvent, remote: string) => void;
-  onNewBranch: () => void;
   onAddRemote: () => void;
-  onStash: () => void;
   onSubmoduleOpen: (s: SubmoduleInfo) => void;
   onSubmoduleMenu: (e: React.MouseEvent, s: SubmoduleInfo) => void;
   onAddSubmodule: () => void;
@@ -137,7 +135,7 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="side-scroll">
-        <Section id="local" title={t("panels.localBranches")} count={locals.length} action={{ title: t("panels.newBranch"), onClick: p.onNewBranch }}>
+        <Section id="local" title={t("panels.localBranches")} count={locals.length}>
           {locals.map((b) => (
             <button
               key={b.name}
@@ -179,7 +177,7 @@ export function Sidebar(p: Props) {
           {byRemote.size === 0 && <div className="side-empty">{t("panels.noRemotes")}</div>}
         </Section>
 
-        <Section id="stashes" title={t("panels.stashes")} count={p.stashes.length} action={{ title: t("panels.stashChanges"), onClick: p.onStash }}>
+        <Section id="stashes" title={t("panels.stashes")} count={p.stashes.length}>
           {p.stashes.map((s) => (
             <button key={s.id} className="side-item" onClick={() => p.onPick(s.id)} onContextMenu={(e) => p.onStashMenu(e, s)} title={s.message}>
               <Icon name="archive" size={14} />
