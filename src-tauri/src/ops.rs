@@ -202,22 +202,29 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
         .cloned()
         .partition(|p| status.unstaged.iter().any(|e| e.path == *p && e.submodule.is_some()));
     // git doesn't know the new name of a renamed file: to it, it is untracked.
-    let chosen: HashSet<&String> = paths.iter().collect();
+    let chosen: HashSet<&str> = paths.iter().map(String::as_str).collect();
     let untracked: Vec<&StatusEntry> =
-        status.unstaged.iter().filter(|e| matches!(e.status, "untracked" | "renamed") && chosen.contains(&e.path)).collect();
-    let deleted: HashSet<&String> = untracked.iter().map(|e| &e.path).collect();
+        status.unstaged.iter().filter(|e| matches!(e.status, "untracked" | "renamed") && chosen.contains(e.path.as_str())).collect();
+    let deleted: HashSet<&str> = untracked.iter().map(|e| e.path.as_str()).collect();
+    let tracked: Vec<String> = paths.iter().filter(|p| !deleted.contains(p.as_str())).cloned().collect();
     let old_names: Vec<String> = untracked.iter().filter_map(|e| e.old_path.clone()).collect();
+
+    // Everything is looked at before touching anything. Git would take away what is
+    // in the place of a file, even if it is a whole folder, without a word.
     let root = worktree::open(dir)?.workdir().ok_or("noWorkdir")?.to_path_buf();
-    for old in &old_names {
-        if let Some(found) = undo::obstacle(&root, old).filter(|found| !deleted.contains(found) && !only_has(&root, found, &deleted)) {
-            return Err(in_the_way(found));
-        }
+    let in_place = |p: &String| undo::in_the_way(&root, p, &deleted);
+    // What a submodule has inside is thrown away on purpose.
+    let found = tracked.iter().chain(&old_names).find_map(in_place).or_else(|| subs.iter().find_map(|p| in_place(p).filter(|found| found != p)));
+    if let Some(found) = found {
+        return Err(in_the_way(found));
     }
-    let tracked: Vec<String> = paths.iter().filter(|p| !deleted.contains(p)).cloned().collect();
-    git_on(dir, &["restore", "--worktree"], &tracked)?;
+    // Some can only come back once what is in their place is gone.
+    let (mut later, now): (Vec<String>, Vec<String>) =
+        tracked.into_iter().partition(|p| undo::obstacle(&root, p).is_some_and(|found| found != *p || root.join(p).is_dir()));
+    later.extend(old_names);
+    git_on(dir, &["restore", "--worktree"], &now)?;
     git_on(dir, &["clean", "-f", "-q"], &deleted.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
-    // At the end: the file may have moved to where its old name needs a folder.
-    git_on(dir, &["restore", "--worktree"], &old_names)?;
+    git_on(dir, &["restore", "--worktree"], &later)?;
     for path in subs.iter().filter(|p| !status.unstaged.iter().any(|e| e.path == **p && e.status == "untracked")) {
         submodules::discard(dir, path)?;
     }
@@ -226,16 +233,6 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
 
 fn in_the_way(path: String) -> Error {
     Error::new("fileInTheWay").with("path", path)
-}
-
-/// Whether `folder` is one, and every file in it is one of these.
-fn only_has(root: &Path, folder: &str, files: &HashSet<&String>) -> bool {
-    let Ok(entries) = std::fs::read_dir(root.join(folder)) else { return false };
-    entries.into_iter().all(|entry| {
-        let Ok(entry) = entry else { return false };
-        let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
-        files.contains(&path) || (entry.file_type().is_ok_and(|t| t.is_dir()) && only_has(root, &path, files))
-    })
 }
 
 /// Write a file as it is in `commit`, such as a stash. The index stays as it is. If
@@ -317,6 +314,13 @@ pub fn apply_lines(dir: &str, file: &str, picks: &[LinePick], action: HunkAction
         HunkAction::Unstage => (DiffSource::Staged, vec!["apply", "--cached", "-R"]),
         HunkAction::Discard => (DiffSource::Unstaged, vec!["apply", "-R"]),
     };
+    if matches!(action, HunkAction::Discard) {
+        // It writes the file again if it was deleted.
+        let root = worktree::open(dir)?.workdir().ok_or("noWorkdir")?.to_path_buf();
+        if let Some(found) = undo::in_the_way(&root, file, &HashSet::new()) {
+            return Err(in_the_way(found));
+        }
+    }
     let patch = patch::build(dir, source, file, picks, !matches!(action, HunkAction::Stage), opts)?;
     args.push("--whitespace=nowarn");
     if opts.context == 0 {
@@ -934,6 +938,89 @@ pub(crate) mod tests {
         std::fs::remove_file(std::path::Path::new(&d).join("src/a.txt/mine")).unwrap();
         discard(&d, &["src/a.txt/inside".into()]).unwrap();
         assert_eq!(entries(&working_status(&d).unwrap().unstaged), [("modified", "lib/b.txt")]);
+    }
+
+    #[test]
+    fn discards_a_rename_that_only_changes_case() {
+        let d = moved("moved-case");
+        // On a Mac and on Windows both names are the same file.
+        git(&d, &["config", "core.ignorecase", "false"]).unwrap();
+        discard(&d, &["lib/a.txt".into()]).unwrap();
+        move_file(&d, "src/a.txt", "src/A.txt");
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged)[1], ("renamed", "src/A.txt"));
+        discard(&d, &["src/A.txt".into()]).unwrap();
+        assert_eq!(entries(&working_status(&d).unwrap().unstaged), [("modified", "lib/b.txt")]);
+        assert!(on_disk(&d).iter().any(|(path, _)| path.ends_with("a.txt")));
+    }
+
+    /// Every file on disk, also the ignored ones.
+    fn on_disk(d: &str) -> Vec<(String, Vec<u8>)> {
+        fn walk(folder: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten().filter(|e| e.file_name() != ".git") {
+                let path = entry.path();
+                if path.is_dir() { walk(&path, out) } else { out.push((path.to_string_lossy().into_owned(), std::fs::read(&path).unwrap())) }
+            }
+        }
+        let mut out = Vec::new();
+        walk(Path::new(d), &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn discarding_never_takes_away_what_it_does_not_name() {
+        let d = repo("discard-in-the-way");
+        let root = Path::new(&d);
+        for folder in ["a", "top/deep"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for file in ["data", "a/b", "top/deep/gone", "top/edited", "other.txt"] {
+            write(&d, file, "committed\n");
+        }
+        write(&d, ".gitignore", "*.log\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+
+        // A folder where "data" was, and files where "a" and "top/deep" were folders.
+        std::fs::remove_file(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("data/inside")).unwrap();
+        write(&d, "data/mine.txt", "mine\n");
+        for (folder, file) in [("a", "a"), ("top/deep", "top/deep")] {
+            std::fs::remove_dir_all(root.join(folder)).unwrap();
+            write(&d, file, "mine\n");
+        }
+        write(&d, "top/edited", "edited\n");
+        write(&d, "other.txt", "edited\n");
+        let refuses = |files: &[&str], obstacle: &str| {
+            let before = on_disk(&d);
+            let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+            assert_eq!(discard(&d, &files).unwrap_err(), Error::new("fileInTheWay").with("path", obstacle), "{files:?}");
+            assert_eq!(on_disk(&d), before, "{files:?}");
+        };
+        // One, several (the rest isn't touched either), and the ones in a folder.
+        refuses(&["data"], "data");
+        refuses(&["a/b"], "a");
+        refuses(&["other.txt", "data"], "data");
+        refuses(&["data", "data/not this one.txt"], "data");
+        refuses(&["top/deep/gone", "top/edited"], "top/deep");
+
+        // All of them, when git ignores one and so nobody has seen it.
+        write(&d, "data/inside/debug.log", "mine\n");
+        let all = || working_status(&d).unwrap().unstaged.into_iter().map(|e| e.path).collect::<Vec<_>>();
+        refuses(&all().iter().map(String::as_str).collect::<Vec<_>>(), "data");
+
+        // Single lines of the deleted file.
+        let hunk = file_diff(&d, DiffSource::Unstaged, "data", None, None, DiffOpts::default()).unwrap().hunks.remove(0);
+        let pick = LinePick { hunk: 0, fingerprint: hunk.fingerprint, lines: None };
+        let before = on_disk(&d);
+        let error = apply_lines(&d, "data", &[pick], HunkAction::Discard, DiffOpts::default()).unwrap_err();
+        assert_eq!(error, Error::new("fileInTheWay").with("path", "data"));
+        assert_eq!(on_disk(&d), before);
+
+        // When everything in the way is named, it can go.
+        std::fs::remove_file(root.join("data/inside/debug.log")).unwrap();
+        discard(&d, &all()).unwrap();
+        assert!(working_status(&d).unwrap().unstaged.is_empty());
     }
 
     #[test]

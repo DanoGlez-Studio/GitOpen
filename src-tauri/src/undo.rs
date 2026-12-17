@@ -5,7 +5,7 @@
 //! so nothing done in between, here or in a terminal, is lost. The history is in
 //! memory, one per repository, and goes away with the app.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -612,8 +612,7 @@ fn files_at_risk(dir: &str, action: &Action) -> Result<Vec<(String, File)>> {
 }
 
 fn files_now(dir: &str, paths: Vec<String>) -> Result<Vec<(String, File)>> {
-    let root = root(&open(dir)?);
-    paths.into_iter().map(|path| file_at(&root, &path).map(|file| (path, file))).collect()
+    files_at(&root(&open(dir)?), paths)
 }
 
 /// Like `files_now`, but refuses what is too big to copy.
@@ -625,7 +624,20 @@ fn look_at(root: &Path, paths: Vec<String>) -> Result<Vec<(String, File)>> {
             return Err(NOT_RECORDED.into());
         }
     }
-    paths.into_iter().map(|path| file_at(root, &path).map(|file| (path, file))).collect()
+    files_at(root, paths)
+}
+
+fn files_at(root: &Path, paths: Vec<String>) -> Result<Vec<(String, File)>> {
+    let all: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let files = paths.iter().map(|path| file_among(root, path, &all)).collect::<Result<Vec<_>>>()?;
+    Ok(paths.into_iter().zip(files).collect())
+}
+
+/// Like `file_at`, but a file is just missing if what is in its place (a folder, or
+/// a file where it needs a folder) is made only of others of these, which are kept too.
+fn file_among(root: &Path, path: &str, all: &HashSet<&str>) -> Result<File> {
+    let replaced = obstacle(root, path).is_some_and(|found| found != path || is_folder(&root.join(found)));
+    if replaced && in_the_way(root, path, all).is_none() { Ok(File::Missing) } else { file_at(root, path) }
 }
 
 /// Fails for what couldn't be put back as it was: folders, sockets, or anything
@@ -660,6 +672,28 @@ pub fn obstacle(root: &Path, path: &str) -> Option<String> {
         }
     }
     fs::symlink_metadata(root.join(path)).is_ok().then(|| path.to_string())
+}
+
+/// Like `obstacle`, but only what writing `path` would lose: not the file itself, nor
+/// something made only of `files`.
+pub fn in_the_way(root: &Path, path: &str, files: &HashSet<&str>) -> Option<String> {
+    let found = obstacle(root, path)?;
+    let expected = if is_folder(&root.join(&found)) { only_has(root, &found, files) } else { found == path || files.contains(found.as_str()) };
+    (!expected).then_some(found)
+}
+
+/// Not through a link.
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+fn only_has(root: &Path, folder: &str, files: &HashSet<&str>) -> bool {
+    let Ok(entries) = fs::read_dir(root.join(folder)) else { return false };
+    entries.into_iter().all(|entry| {
+        let Ok(entry) = entry else { return false };
+        let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+        files.contains(path.as_str()) || (is_folder(&entry.path()) && only_has(root, &path, files))
+    })
 }
 
 /// The files `ops::discard` changes when asked to discard `files`.
@@ -1158,10 +1192,11 @@ fn copies_exist(repo: &Repository, files: &[(String, File)]) -> Result<()> {
 /// lost. One that fails doesn't stop the rest, and can be tried again.
 fn put_back(repo: &Repository, root: &Path, files: &[(String, File)]) -> Result<()> {
     let mut failed = Vec::new();
+    let all: HashSet<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     // Deleted ones first: a file may go where they had a folder.
     let (missing, kept): (Vec<_>, Vec<_>) = files.iter().partition(|(_, file)| *file == File::Missing);
     for (path, file) in missing.into_iter().chain(kept) {
-        if !file_at(root, path).is_ok_and(|now| now == *file)
+        if !file_among(root, path, &all).is_ok_and(|now| now == *file)
             && let Err(e) = put_one_back(repo, root, path, file)
         {
             failed.push(format!("{path}: {}", e.text()));
@@ -1688,6 +1723,55 @@ mod tests {
             assert!(can_restore(&d, &files).unwrap());
             round_trip(&d, "discard", None, Action::Discard { files: files.clone() }, || ops::discard(&d, &files));
         }
+    }
+
+    /// What is discarded and what comes back can need the same place: one as a file
+    /// and the other as a folder.
+    #[test]
+    fn discards_that_swap_a_file_and_a_folder_come_back() {
+        let d = repo("discard-swap");
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        let root = Path::new(&d);
+        let clean = || {
+            git(&d, &["clean", "-f", "-d", "-q"]).unwrap();
+            git(&d, &["checkout", "-q", "--", "."]).unwrap();
+        };
+        let swap = |renamed: Option<(&str, &str)>| {
+            let files: Vec<String> = worktree::working_status(&d).unwrap().unstaged.into_iter().map(|e| e.path).collect();
+            if let Some((old, new)) = renamed {
+                let status = worktree::working_status(&d).unwrap().unstaged;
+                assert_eq!((status[0].status, status[0].path.as_str(), status[0].old_path.as_deref()), ("renamed", new, Some(old)));
+            }
+            assert!(can_restore(&d, &files).unwrap(), "{files:?}");
+            round_trip(&d, "discard", None, Action::Discard { files: files.clone() }, || ops::discard(&d, &files));
+        };
+        write(&d, "dir/file", text);
+        save(&d, "name", text.replace("one", "uno").as_str());
+
+        // Moved into a folder with its old name.
+        fs::rename(root.join("name"), root.join("tmp")).unwrap();
+        fs::create_dir(root.join("name")).unwrap();
+        fs::rename(root.join("tmp"), root.join("name/name")).unwrap();
+        swap(Some(("name", "name/name")));
+        clean();
+        // To the name of the folder it was in.
+        fs::rename(root.join("dir/file"), root.join("tmp")).unwrap();
+        fs::remove_dir(root.join("dir")).unwrap();
+        fs::rename(root.join("tmp"), root.join("dir")).unwrap();
+        swap(Some(("dir/file", "dir")));
+        // And the same without a rename, with files that have nothing in common.
+        write(&d, "dir", "mine\n");
+        fs::remove_file(root.join("name")).unwrap();
+        write(&d, "name/deep/mine.txt", "mine\n");
+        swap(None);
+
+        // What the user puts there afterwards is not lost: there is no undoing over it.
+        let files: Vec<String> = worktree::working_status(&d).unwrap().unstaged.into_iter().map(|e| e.path).collect();
+        recorded(&d, Action::Discard { files: files.clone() }, || ops::discard(&d, &files)).unwrap();
+        write(&d, "dir/later.txt", "later\n");
+        let before = photo(&d);
+        assert_eq!(undo_last(&d).unwrap_err(), CHANGED);
+        assert_eq!(photo(&d), before);
     }
 
     #[test]
