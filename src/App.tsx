@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { api, RepoInfo } from "./api";
 import { CloneDialog } from "./components/CloneDialog";
 import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
 import { useStored, useUI } from "./components/ui";
+import { pickDirectory } from "./pick";
 import "./App.css";
 
 interface Tab {
@@ -68,13 +68,13 @@ export default function App() {
   }, []);
 
   const pickFolder = async () => {
-    const dir = await open({ directory: true, multiple: false, title: "Abrir repositorio" });
-    if (typeof dir === "string") openPath(dir);
+    const dir = await pickDirectory("Abrir repositorio");
+    if (dir) openPath(dir);
   };
 
   const initFolder = async () => {
-    const dir = await open({ directory: true, multiple: false, title: "Carpeta del nuevo repositorio" });
-    if (typeof dir !== "string") return;
+    const dir = await pickDirectory("Carpeta del nuevo repositorio");
+    if (!dir) return;
     try {
       await api.initRepo(dir);
       openPath(dir);

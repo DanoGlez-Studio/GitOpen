@@ -18,7 +18,7 @@ Also read the files in `.claude/rules/`, if there are any: they apply to every a
 - **Writes and remotes** (commit, checkout, merge, rebase, fetch, pull, push) must run the user's `git` binary, not libgit2, so their credentials, SSH keys, hooks and config apply.
 - **Submodules** live in `src-tauri/src/submodules.rs`. A command that moves HEAD or the index to another commit must run inside `submodules::following`, or the submodules stay behind and the next "stage all" commits their old version back. Never loosen git's own protections for them (such as `protocol.file.allow`) outside the tests.
 - **Graph layout** happens in Rust (`src-tauri/src/graph.rs`). The interface only draws the segments it receives. Change the layout there and cover it with a test.
-- **Commands** exposed to the interface live in `src-tauri/src/lib.rs`. Mark slow ones `#[tauri::command(async)]` so they run off the main thread, and keep their TypeScript types in `src/api.ts` in step.
+- **Commands** exposed to the interface live in `src-tauri/src/lib.rs`. Mark them `#[tauri::command(async)]` so they run off the main thread, and run the ones that can take long (reading a repository, the network) through `blocking` so they don't hold up the rest, and keep their TypeScript types in `src/api.ts` in step.
 - The interface must work on macOS, Windows and Linux: no platform-only paths, fonts or shortcuts without a fallback.
 
 ## Releases
