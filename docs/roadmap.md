@@ -551,6 +551,7 @@ Va después de la última función para traducir una sola vez, con los textos ya
 Sin funciones nuevas. Se publica cuando:
 - No queda ningún fallo conocido que pierda datos.
 - Las acciones principales se han probado en los tres sistemas con la app instalada, no solo en desarrollo.
+- Un commit que libgit2 no sabe leer (fecha o correo mal escritos) no impide abrir el historial ni hace desaparecer su rama.
 - Hay pruebas automáticas del recorrido completo: abrir, preparar, confirmar, rama, conflicto y push a un remoto local.
 - macOS y Windows están firmados, si el usuario decide pagar los certificados. Si no, el README lo explica.
 - Se ha medido y anotado el arranque, la memoria y la apertura de un repositorio de 100.000 commits.
