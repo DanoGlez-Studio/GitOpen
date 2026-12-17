@@ -2,12 +2,14 @@
 //! `git`, so their config, credential helpers, SSH keys and hooks all apply.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::patch;
+use crate::progress;
 use crate::submodules;
 use crate::worktree::{self, DiffOpts, DiffSource, Gone};
 
@@ -42,7 +44,7 @@ pub(crate) fn git_command(dir: &str) -> Command {
     cmd
 }
 
-fn no_git(e: std::io::Error) -> Error {
+pub(crate) fn no_git(e: std::io::Error) -> Error {
     Error::new("gitNotFound").detail(e)
 }
 
@@ -336,7 +338,7 @@ pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
 
 pub fn delete_remote_branch(dir: &str, remote_branch: &str) -> Result<()> {
     let (remote, branch) = remote_branch.split_once('/').ok_or("badRemoteBranch")?;
-    git(dir, &["push", remote, "--delete", branch]).map(drop)
+    progress::git(dir, &["push", "--progress", remote, "--delete", branch]).map(drop)
 }
 
 pub fn rename_branch(dir: &str, old: &str, new: &str) -> Result<()> {
@@ -502,30 +504,136 @@ pub fn delete_tag(dir: &str, name: &str) -> Result<()> {
 }
 
 pub fn push_tag(dir: &str, remote: &str, name: &str) -> Result<String> {
-    git(dir, &["push", remote, &format!("refs/tags/{name}")])
+    progress::git(dir, &["push", "--progress", remote, &format!("refs/tags/{name}")])
 }
 
 // --- Remotes -----------------------------------------------------------------
 
 pub fn fetch(dir: &str) -> Result<String> {
-    git(dir, &["fetch", "--all", "--prune", "--tags"])
+    let remotes = git(dir, &["remote"])?;
+    // `--all` doesn't pass `--progress` on when there are several, so they are fetched
+    // here one by one, as it would. Unless the user wants them at the same time.
+    if remotes.lines().count() < 2 || git(dir, &["config", "--get", "fetch.parallel"]).is_ok() {
+        return progress::git(dir, &["fetch", "--progress", "--all", "--prune", "--tags"]);
+    }
+    let skipped = |remote: &str| {
+        ["skipFetchAll", "skipDefaultUpdate"]
+            .iter()
+            .any(|key| git(dir, &["config", "--type=bool", "--get", &format!("remote.{remote}.{key}")]).is_ok_and(|v| v == "true"))
+    };
+    let mut args = vec!["fetch", "--progress", "--prune", "--tags"];
+    let mut failed: Vec<(&str, Error)> = Vec::new();
+    for remote in remotes.lines().filter(|r| !skipped(r)) {
+        let all: Vec<&str> = args.iter().copied().chain(["--", remote]).collect();
+        match progress::git(dir, &all) {
+            Err(e) if e == progress::CANCELLED => return Err(e),
+            Err(e) => failed.push((remote, e)),
+            Ok(_) => {}
+        }
+        if args.len() == 4 {
+            args.push("--append"); // To FETCH_HEAD, after the first one.
+        }
+    }
+    let code = failed.iter().map(|(_, e)| e.code).find(|c| !c.is_empty()).unwrap_or("");
+    if failed.is_empty() {
+        return Ok(String::new());
+    }
+    let all: Vec<String> = failed.iter().map(|(remote, e)| format!("{remote}: {}", e.text())).collect();
+    Err(Error::new(code).detail(all.join("\n\n")))
 }
 
+/// `git pull`, in its two halves: the download can be cancelled, and joining the
+/// changes can't, so a merge is never left halfway.
 pub fn pull(dir: &str, mode: &str) -> Result<String> {
     let flag = match mode {
         "rebase" => "--rebase",
         "merge" => "--no-rebase",
         _ => "--ff-only",
     };
+    // What `git pull` writes in the reflog.
+    let reflog = format!("pull {flag} --autostash");
+    let Some(upstream) = splittable(dir) else {
+        // Git itself says what is wrong, or does the parts not repeated here.
+        progress::no_way_back()?;
+        let mut cmd = git_command(dir);
+        cmd.env("GIT_REFLOG_ACTION", reflog).args(["pull", "--progress", flag, "--autostash"]);
+        return finish(progress::run(cmd)?);
+    };
+    // Before the download, which moves the remote branch: where this one left it, in case it was rewritten.
+    let fork = if mode == "rebase" { fork_point(dir) } else { None };
+    progress::git(dir, &["fetch", "--progress", "--update-head-ok"])?;
+    progress::no_way_back()?;
+
+    let join = |args: &[&str]| {
+        let out = git_command(dir).env("GIT_REFLOG_ACTION", &reflog).args(args).output();
+        finish(out.map_err(no_git)?)
+    };
+    let Some(theirs) = fetched_head(dir)? else {
+        return Err(Error::new("upstreamGone").with("branch", upstream));
+    };
     // --autostash: local changes are set aside and put back, so a dirty tree doesn't block the pull.
-    git(dir, &["pull", flag, "--autostash"])
+    let merge = |ff: Option<&str>| {
+        let mut args = vec!["merge", "--autostash"];
+        args.extend(ff);
+        args.push("FETCH_HEAD");
+        join(&args)
+    };
+    match mode {
+        "merge" => merge(pull_ff(dir)),
+        "rebase" if git(dir, &["merge-base", "--is-ancestor", "HEAD", &theirs]).is_err() => {
+            let from = fork
+                .filter(|fork| !git(dir, &["merge-base", "--octopus", "HEAD", &theirs, fork]).is_ok_and(|base| base == *fork))
+                .unwrap_or_else(|| theirs.clone());
+            join(&["rebase", "--autostash", "--onto", &theirs, &from])
+        }
+        _ => merge(Some("--ff-only")),
+    }
+}
+
+/// The name of the upstream branch, if pulling is nothing more than a fetch and a
+/// merge or rebase. Not so, for example, with a merge already in progress, in a
+/// branch without commits, or if git updates the submodules too.
+fn splittable(dir: &str) -> Option<String> {
+    let repo = git2::Repository::open(dir).ok()?;
+    let head = repo.head().ok().filter(|h| h.is_branch())?;
+    if repo.state() != git2::RepositoryState::Clean || repo.index().ok()?.has_conflicts() {
+        return None;
+    }
+    if git(dir, &["config", "--type=bool", "--get", "submodule.recurse"]).is_ok_and(|v| v == "true") {
+        return None;
+    }
+    let upstream = git(dir, &["config", "--get-all", &format!("branch.{}.merge", head.shorthand().ok()?)]).ok()?;
+    (upstream.lines().count() == 1).then(|| upstream.strip_prefix("refs/heads/").unwrap_or(&upstream).to_string())
+}
+
+/// The commit this branch started from, also if it is no longer in the remote one.
+fn fork_point(dir: &str) -> Option<String> {
+    let tracking = git(dir, &["rev-parse", "--symbolic-full-name", "@{u}"]).ok()?;
+    git(dir, &["merge-base", "--fork-point", &tracking, "HEAD"]).ok().filter(|sha| !sha.is_empty())
+}
+
+/// The commit that the last fetch brought to be joined to this branch.
+fn fetched_head(dir: &str) -> Result<Option<String>> {
+    let repo = git2::Repository::open(dir)?;
+    let text = std::fs::read(repo.path().join("FETCH_HEAD"))?;
+    let text = String::from_utf8_lossy(&text);
+    // "<sha> TAB [not-for-merge] TAB <where from>"
+    Ok(text.lines().find_map(|l| l.split_once('\t').filter(|(_, rest)| rest.starts_with('\t')).map(|(sha, _)| sha.to_string())))
+}
+
+/// How `git pull` passes on its own `pull.ff` setting; without it, git merge has another.
+fn pull_ff(dir: &str) -> Option<&'static str> {
+    git(dir, &["config", "--get", "pull.ff"]).ok()?;
+    let off = git(dir, &["config", "--type=bool", "--get", "pull.ff"]).is_ok_and(|v| v == "false");
+    // Also for "only": asking for a merge goes before it.
+    Some(if off { "--no-ff" } else { "--ff" })
 }
 
 /// Push the current branch, setting its upstream on the first push.
 pub fn push(dir: &str, force: bool) -> Result<String> {
     let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "pushDetached")?;
     let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
-    let mut args = vec!["push"];
+    let mut args = vec!["push", "--progress"];
     if force {
         args.push("--force-with-lease");
     }
@@ -539,7 +647,7 @@ pub fn push(dir: &str, force: bool) -> Result<String> {
         };
         args.extend(["-u", remote.as_str(), branch.as_str()]);
     }
-    git(dir, &args)
+    progress::git(dir, &args)
 }
 
 pub fn add_remote(dir: &str, name: &str, url: &str) -> Result<()> {
@@ -579,10 +687,47 @@ pub fn stash_action(dir: &str, action: &str, index: usize) -> Result<String> {
 // --- New repositories --------------------------------------------------------
 
 pub fn clone(url: &str, dest: &str) -> Result<String> {
-    let parent = std::path::Path::new(dest).parent().ok_or("badDestination")?;
+    let folder = Path::new(dest);
+    let parent = folder.parent().ok_or("badDestination")?;
     std::fs::create_dir_all(parent).map_err(Error::from)?;
-    git(&parent.to_string_lossy(), &["clone", "--", url, dest])?;
-    Ok(dest.to_string())
+    // Made here, not by git, to know for certain whose it is: this fails if it exists.
+    let made = std::fs::create_dir(folder).is_ok();
+    let empty = made || std::fs::read_dir(folder).is_ok_and(|mut d| d.next().is_none());
+
+    let cloned = progress::git(&parent.to_string_lossy(), &["clone", "--progress", "--", url, dest]);
+    // Also if git had just finished when it was cancelled.
+    if let Err(cancelled) = progress::no_way_back() {
+        if empty && !clear(folder, made) {
+            return Err(Error::new("cancelledLeftovers").with("path", dest));
+        }
+        return Err(cancelled);
+    }
+    if cloned.is_err() && made {
+        let _ = std::fs::remove_dir(folder); // Only if empty.
+    }
+    cloned.map(|_| dest.to_string())
+}
+
+/// Delete what a cancelled download left in `folder`, which was empty before, and the
+/// folder too if it didn't exist. False if something couldn't be deleted.
+pub(crate) fn clear(folder: &Path, whole: bool) -> bool {
+    // On Windows, the files of a program that has just ended can still be in use.
+    for _ in 0..20 {
+        let left = match std::fs::read_dir(folder) {
+            Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+            Ok(_) if whole => std::fs::remove_dir_all(folder).is_err(),
+            Ok(entries) => entries
+                .flatten()
+                .filter(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }.is_err())
+                .count()
+                > 0,
+        };
+        if !left {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
 }
 
 pub fn init(dir: &str) -> Result<()> {
@@ -935,5 +1080,104 @@ pub(crate) mod tests {
         assert!(id.local);
         set_identity(&d, "Grace", "grace@example.com", false).unwrap();
         assert_eq!(crate::history::identity(&d).unwrap().email.as_deref(), Some("grace@example.com"));
+    }
+
+    /// `pull` does by parts what `git pull` does at once: same commits, same files,
+    /// same reflog and same errors.
+    #[test]
+    fn pulls_exactly_like_git() {
+        let base = std::env::temp_dir().join(format!("gitopen-ops-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let source = repo("pull-source");
+        let save = |d: &str, file: &str, text: &str| {
+            write(d, file, text);
+            stage_all(d).unwrap();
+            commit(d, &format!("{file} {}", text.trim()), false).unwrap();
+        };
+        save(&source, "a.txt", "one\n");
+        save(&source, "b.txt", "one\n");
+        save(&source, "b.txt", "two\n");
+
+        type Change = fn(&str, &dyn Fn(&str, &str, &str));
+        let news: Change = |d, save| save(d, "a.txt", "two\n");
+        let rewritten: Change = |d, save| {
+            git(d, &["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+            save(d, "c.txt", "new\n");
+        };
+        let gone: Change = |d, _| drop(git(d, &["branch", "-m", "main", "renamed"]).unwrap());
+        let nothing: Change = |_, _| {};
+        let ahead: Change = |d, save| save(d, "mine.txt", "mine\n");
+        let clash: Change = |d, save| save(d, "a.txt", "mine\n");
+        let dirty: Change = |d, _| write(d, "b.txt", "dirty\n");
+        let merging: Change = |d, save| {
+            git(d, &["switch", "-q", "-c", "side"]).unwrap();
+            save(d, "b.txt", "side\n");
+            git(d, &["switch", "-q", "main"]).unwrap();
+            save(d, "b.txt", "main\n");
+            git(d, &["merge", "side"]).unwrap_err();
+        };
+        let cases: [(&str, &str, Change, Change, &[&str]); 14] = [
+            ("behind", "ff merge rebase", news, nothing, &[]),
+            ("behind-dirty", "ff rebase", news, dirty, &[]),
+            ("behind-no-ff", "merge rebase", news, nothing, &["pull.ff=false"]),
+            ("behind-merge-no-ff", "ff merge", news, nothing, &["merge.ff=false"]),
+            ("behind-pull-over-merge", "merge", news, nothing, &["merge.ff=false", "pull.ff=true"]),
+            ("ahead", "ff merge rebase", nothing, ahead, &[]),
+            ("diverged", "ff merge rebase", news, ahead, &[]),
+            ("diverged-only", "merge rebase", news, ahead, &["pull.ff=only"]),
+            ("diverged-rebase", "ff merge", news, ahead, &["pull.rebase=true"]),
+            ("conflict", "merge rebase", news, clash, &[]),
+            ("rewritten", "merge rebase", rewritten, ahead, &[]),
+            ("recurse", "merge", news, ahead, &["submodule.recurse=true"]),
+            ("merging", "merge", news, merging, &[]),
+            ("gone", "ff", gone, nothing, &[]),
+        ];
+        for (name, modes, theirs, ours, config) in cases {
+            for mode in modes.split(' ') {
+                let flag = match mode {
+                    "ff" => "--ff-only",
+                    "merge" => "--no-rebase",
+                    _ => "--rebase",
+                };
+                let dir = base.join(format!("{name}-{mode}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let clone = |from: &str, n: &str, config: &[&str]| {
+                    let d = dir.join(n).to_str().unwrap().to_string();
+                    let mut args = vec!["clone", "-q", "--no-local"];
+                    for c in ["user.name=Ada", "user.email=ada@example.com", "commit.gpgsign=false", "core.autocrlf=false"].iter().chain(config) {
+                        args.extend(["-c", c]);
+                    }
+                    args.extend([from, &d]);
+                    git(&source, &args).unwrap();
+                    d
+                };
+                let remote = clone(".", "remote", &[]);
+                let pulled = ["mine", "git"].map(|n| clone(&remote, n, config));
+                theirs(&remote, &save);
+                for d in &pulled {
+                    ours(d, &save);
+                }
+                let [mine, by_git] = pulled;
+                let out = [pull(&mine, mode), git(&by_git, &["pull", flag, "--autostash"])];
+                assert_eq!(out[0].is_ok(), out[1].is_ok(), "{name} {mode}: {out:?}");
+                if let [Err(a), Err(b)] = &out
+                    && name != "gone"
+                {
+                    assert_eq!(a.code, b.code, "{name} {mode}");
+                }
+                if name == "gone" {
+                    assert_eq!(*out[0].as_ref().unwrap_err(), Error::new("upstreamGone").with("branch", "main"));
+                }
+                let state = |d: &str| {
+                    let st = working_status(d).unwrap();
+                    // Not the SHAs: they include the time.
+                    let history = git(d, &["log", "--graph", "--format=%s|%T", "HEAD"]).unwrap();
+                    let reflog = git(d, &["reflog", "--format=%gs"]).unwrap();
+                    let reflog: Vec<String> = reflog.lines().map(|l| l.split_whitespace().filter(|w| w.len() != 40).collect::<Vec<_>>().join(" ")).collect();
+                    (st.state, st.conflicted.len(), st.unstaged.len(), history, reflog, read(d, "b.txt"))
+                };
+                assert_eq!(state(&mine), state(&by_git), "{name} {mode}");
+            }
+        }
     }
 }

@@ -1,12 +1,14 @@
 import { CSSProperties, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, Task, UndoInfo, WorkingStatus } from "../api";
 import { CompareTarget, branchRef, headRef, olderFirst, tagRef } from "../compare";
 import { CommandError } from "../errors";
 import { commitWebUrl, requestFor } from "../forge";
 import { activeFilter, ALL_BRANCHES, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
 import { HOSTS } from "../hosts";
 import { Key, t, tx } from "../i18n";
+import { notifyAway } from "../notify";
+import { cancelOperation, follow, inBackground, isCancelled, isInBackground, useOperation } from "../operations";
 import { EMPTY_QUERY, useSearch } from "../search";
 import { undoLabel } from "../undo";
 import { isReading, OnScreen, readRepo, RepoData } from "../readRepo";
@@ -98,7 +100,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [wholeFile, setWholeFile] = useState<string | null>(null);
   const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [working, setBusy] = useState<string | null>(null);
+  const operation = useOperation(path);
+  const busy = working ?? operation?.label ?? null;
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
@@ -255,11 +259,11 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     if (!hasRemotes) return;
     const timer = setInterval(async () => {
       const minutes = Number(localStorage.getItem("gitopen.autoFetchMinutes") ?? "10");
-      if (!minutes || busyRef.current || Date.now() - lastFetch.current < minutes * 60_000) return;
+      if (!minutes || busyRef.current || isInBackground(path) || Date.now() - lastFetch.current < minutes * 60_000) return;
       lastFetch.current = Date.now();
       const before = read();
       try {
-        await api.fetch(path);
+        await inBackground(path, (task) => api.fetch(path, task));
         const news = await loadNews(before);
         if (news && mounted.current) ui.toast(news.text, "info", { text: t("repo.byAutoFetch") });
       } catch {
@@ -268,6 +272,24 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     }, 30_000);
     return () => clearInterval(timer);
   }, [hasRemotes, path, loadNews, ui]);
+
+  // One started here before leaving the tab and coming back: who started it can't reload this view.
+  const left = operation !== null && working === null;
+  const wasLeft = useRef(left);
+  useEffect(() => {
+    if (wasLeft.current && !left) load();
+    wasLeft.current = left;
+  }, [left, load]);
+
+  /** How something the user started ended: a toast, and a notification if they are elsewhere. */
+  const tell = useCallback(
+    (title: string, kind: "success" | "error", options?: ToastOptions) => {
+      ui.toast(title, kind, options);
+      const repo = data.current?.info.name;
+      notifyAway(title, [repo, options?.text].filter((x) => typeof x === "string").join("\n"));
+    },
+    [ui],
+  );
 
   /** Say which submodules moved with the repository, and which could not. */
   const noteSubmodules = useCallback(
@@ -294,19 +316,38 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       try {
         const result = await fn();
         const undo = await readUndo();
-        if (success) ui.toast(success, "success", { actions: undoAction(undo) });
+        if (success) tell(success, "success", { actions: undoAction(undo) });
         if (isFollow(result)) noteSubmodules(result);
         return true;
       } catch (e) {
-        ui.toast(failure, "error", errorToast(e));
+        if (isCancelled(e)) ui.toast(t("sync.cancelled"));
+        else tell(failure, "error", errorToast(e));
         return false;
       } finally {
         setBusy(null);
         await load();
       }
     },
-    [ui, load, noteSubmodules, readUndo],
+    [ui, load, noteSubmodules, readUndo, tell],
   );
+
+  /** `run` for what waits for a remote: with its progress, and it can be cancelled. */
+  const runRemote = (work: (task: Task) => Promise<unknown>, success: string, label: string) => run(() => follow(path, label, work), success, { label });
+
+  /** `runRemote` for what changes the remote, which may have received it before it was cancelled. */
+  const runPush = (work: (task: Task) => Promise<unknown>, success: string, label: string) =>
+    runRemote(
+      (task) =>
+        work(task).catch((e) => {
+          if (isCancelled(e)) {
+            ui.toast(t("sync.mayHaveArrived"), "warn");
+            inBackground(path, (task) => api.fetch(path, task)).then(() => load(), () => {});
+          }
+          throw e;
+        }),
+      success,
+      label,
+    );
 
   const undo = async (info: UndoInfo) => {
     if (
@@ -336,13 +377,15 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const doFetch = async () => {
     const before = read();
-    setBusy(t("repo.fetchingFrom", { remote: remoteName }));
+    const label = t("repo.fetchingFrom", { remote: remoteName });
+    setBusy(label);
     try {
-      await api.fetch(path);
+      await follow(path, label, (task) => api.fetch(path, task));
       const news = await loadNews(before);
-      ui.toast(t("repo.fetched"), "success", { text: news ? t("repo.sentence", { text: news.text }) : news === null ? t("repo.noNewCommits") : undefined });
+      tell(t("repo.fetched"), "success", { text: news ? t("repo.sentence", { text: news.text }) : news === null ? t("repo.noNewCommits") : undefined });
     } catch (e) {
-      ui.toast(t("repo.fetchFailed"), "error", errorToast(e));
+      if (isCancelled(e)) ui.toast(t("sync.fetchCancelled"));
+      else tell(t("repo.fetchFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
@@ -351,35 +394,48 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const doPull = async (mode = pullMode) => {
     const before = read();
-    setBusy(t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName }));
+    const label = t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName });
+    setBusy(label);
     try {
-      const follow = await api.pull(path, mode);
+      const moved = await follow(path, label, (task) => api.pull(path, mode, task));
       const undo = await readUndo();
       const news = await loadNews(before);
-      ui.toast(t("repo.pulled"), "success", { text: news ? t("repo.sentence", { text: news.text }) : undefined, actions: undoAction(undo) });
-      if (isFollow(follow)) noteSubmodules(follow);
+      tell(t("repo.pulled"), "success", { text: news ? t("repo.sentence", { text: news.text }) : undefined, actions: undoAction(undo) });
+      if (isFollow(moved)) noteSubmodules(moved);
     } catch (e) {
-      ui.toast(t("repo.pullFailed"), "error", errorToast(e));
+      if (isCancelled(e)) ui.toast(t("sync.pullCancelled"), "info", { text: t("sync.pullCancelledText") });
+      else tell(t("repo.pullFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
     }
   };
 
+  /** After cancelling a push: the remote may have received it before that. */
+  const checkPush = async (sha: string, target: string) => {
+    const label = t("sync.checkingPush");
+    setBusy(label);
+    const checked = await follow(path, label, (task) => api.fetch(path, task)).then(() => load(), () => false);
+    const there = data.current?.info.remoteBranches.find((b) => b.name === target)?.target === sha;
+    ui.toast(t("sync.pushCancelled"), checked && !there ? "info" : "warn", { text: !checked ? t("sync.pushUnknown") : there ? t("sync.pushArrived", { target }) : t("sync.pushNotArrived", { target }) });
+  };
+
   const doPush = async (force: boolean) => {
     const ahead = head?.ahead ?? 0;
     const target = head?.upstream;
-    setBusy(t("repo.pushingTo", { remote: target ?? remoteName }));
+    const label = t("repo.pushingTo", { remote: target ?? remoteName });
+    setBusy(label);
     try {
-      await api.push(path, force);
+      await follow(path, label, (task) => api.push(path, force, task));
       // The first push of a branch is usually to propose it.
       const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => void openUrl(request.url) }] : undefined;
-      ui.toast(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
+      tell(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
       return true;
     } catch (e) {
+      if (isCancelled(e) && head) return void (await checkPush(head.target, target ?? `${info?.remotes.includes("origin") ? "origin" : info?.remotes[0]}/${head.name}`));
       const rejected = e instanceof CommandError && e.code === "pushRejected";
       const canPull = rejected && !force && !!target;
-      ui.toast(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
+      tell(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
         ...errorToast(e),
         actions: !canPull
           ? undefined
@@ -667,7 +723,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   // --- Submodules ----------------------------------------------------------
   const downloadSubmodules = (files: string[]) =>
-    run(() => api.submoduleUpdate(path, files), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), { label: t("repo.downloadingSubmodules") });
+    runRemote((task) => api.submoduleUpdate(path, files, task), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), t("repo.downloadingSubmodules"));
 
   const openSubmodule = (s: SubmoduleInfo) => {
     if (s.state === "missing") downloadSubmodules([s.path]);
@@ -697,7 +753,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     });
     if (!v?.url.trim()) return;
     const dest = v.dest.trim() || repoNameFromUrl(v.url);
-    run(() => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null), t("repo.submoduleAdded", { name: dest }), { label: t("repo.downloadingSubmodule") });
+    runRemote((task) => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null, task), t("repo.submoduleAdded", { name: dest }), t("repo.downloadingSubmodule"));
   };
 
   const removeSubmodule = async (s: SubmoduleInfo) => {
@@ -740,14 +796,14 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         hint: s.recorded?.slice(0, 7),
         disabled: s.state !== "moved" || !s.url,
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleUpdate(path, [s.path]), t("repo.submoduleBack", { name: s.path, sha: s.recorded?.slice(0, 7) ?? "" }), { label: t("repo.updatingSubmodule") });
+          if (await canLeave(s)) runRemote((task) => api.submoduleUpdate(path, [s.path], task), t("repo.submoduleBack", { name: s.path, sha: s.recorded?.slice(0, 7) ?? "" }), t("repo.updatingSubmodule"));
         },
       },
       {
         label: t("repo.updateToLatest"),
         disabled: !s.url || s.state === "conflicted",
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleLatest(path, s.path), t("repo.submoduleLatest", { name: s.path }), { label: t("repo.updatingSubmodule") });
+          if (await canLeave(s)) runRemote((task) => api.submoduleLatest(path, s.path, task), t("repo.submoduleLatest", { name: s.path }), t("repo.updatingSubmodule"));
         },
       },
       "-",
@@ -839,7 +895,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         danger: true,
         onClick: async () => {
           const ok = await ui.confirm({ title: t("repo.deleteRemoteAsk", { name: b.name }), message: t("repo.deleteRemoteText"), confirm: t("repo.delete"), danger: true });
-          if (ok) run(() => api.deleteRemoteBranch(path, b.name), t("repo.remoteDeleted", { name: b.name }), { label: t("repo.deleting") });
+          if (ok) runPush((task) => api.deleteRemoteBranch(path, b.name, task), t("repo.remoteDeleted", { name: b.name }), t("repo.deleting"));
         },
       });
     } else {
@@ -851,7 +907,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const tagMenu = (e: React.MouseEvent, tag: string) => {
     const remote = info?.remotes.includes("origin") ? "origin" : info?.remotes[0];
     ui.menu(e, [
-      { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), t("repo.tagPushed", { name: tag }), { label: t("repo.pushing") }) },
+      { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && runPush((task) => api.pushTag(path, remote, tag, task), t("repo.tagPushed", { name: tag }), t("repo.pushing")) },
       // From the tag, to see what came after it: a tag is usually behind.
       { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: !compareHead, onClick: () => compareHead && compare(tagRef(tag), compareHead, "contribution") },
       { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
@@ -1034,6 +1090,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     <Toolbar
       ready={ready}
       busy={busy}
+      operation={operation}
+      onCancel={() => cancelOperation(path)}
       head={head}
       hasRemote={hasRemotes}
       onBranch={!!info?.head}

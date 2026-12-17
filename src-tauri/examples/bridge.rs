@@ -4,19 +4,32 @@
 //!
 //!     cargo run --example bridge -- 5298 http://localhost:5299
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{LazyLock, Mutex};
 
-use tauri::ipc::{CallbackFn, InvokeBody};
+use serde_json::{Value, json};
+use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets};
 use tauri::webview::InvokeRequest;
+
+/// What commands have sent through each channel, until the page asks for it.
+static MESSAGES: LazyLock<Mutex<HashMap<u64, Vec<Value>>>> = LazyLock::new(Default::default);
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let port: u16 = args.next().and_then(|p| p.parse().ok()).expect("a port");
     let origin = args.next().expect("the address of the page");
 
-    let app = gitopen_lib::with_commands(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    let builder = gitopen_lib::with_commands(mock_builder()).channel_interceptor(|_, channel, index, body| {
+        if let InvokeResponseBody::Json(message) = body {
+            let message = serde_json::from_str::<Value>(message).unwrap_or_default();
+            MESSAGES.lock().unwrap().entry(channel.0.into()).or_default().push(json!({ "index": index, "message": message }));
+        }
+        true
+    });
+    let app = builder.build(mock_context(noop_assets())).unwrap();
     let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     println!("ready");
@@ -58,7 +71,11 @@ fn answer(mut stream: TcpStream, webview: &tauri::WebviewWindow<MockRuntime>, or
 }
 
 fn run(webview: &tauri::WebviewWindow<MockRuntime>, body: &[u8]) -> Option<String> {
-    let request: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let request: Value = serde_json::from_slice(body).ok()?;
+    if request["cmd"] == "bridge|messages" {
+        let messages = MESSAGES.lock().unwrap().remove(&request["args"]["channel"].as_u64()?);
+        return Some(json!({ "ok": messages.unwrap_or_default() }).to_string());
+    }
     let result = get_ipc_response(
         webview,
         InvokeRequest {
@@ -72,8 +89,8 @@ fn run(webview: &tauri::WebviewWindow<MockRuntime>, body: &[u8]) -> Option<Strin
         },
     );
     let answer = match result {
-        Ok(body) => serde_json::json!({ "ok": body.deserialize::<serde_json::Value>().ok()? }),
-        Err(error) => serde_json::json!({ "error": error }),
+        Ok(body) => json!({ "ok": body.deserialize::<Value>().ok()? }),
+        Err(error) => json!({ "error": error }),
     };
     Some(answer.to_string())
 }

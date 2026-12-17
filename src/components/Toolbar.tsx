@@ -2,9 +2,11 @@ import { RefObject, useEffect, useRef } from "react";
 import { BranchInfo, PullMode, UndoInfo } from "../api";
 import { Key, number, t } from "../i18n";
 import { Service } from "../forge";
+import { Operation, progressText } from "../operations";
 import { undoLabel } from "../undo";
 import { Icon, IconName } from "./icons";
-import { below, IconButton, shortcut, Spinner, useUI } from "./ui";
+import { ProgressBar } from "./ProgressBar";
+import { below, Button, IconButton, shortcut, Spinner, useUI } from "./ui";
 
 const PULL: Record<PullMode, { label: Key; title: Key }> = {
   ff: { label: "panels.pullFf", title: "panels.pullTitleFf" },
@@ -45,6 +47,9 @@ interface Props {
   ready: boolean;
   /** What is being done, or null. */
   busy: string | null;
+  /** The one waiting for the remote, if that is what is being done. */
+  operation: Operation | null;
+  onCancel: () => void;
   head: BranchInfo | null;
   hasRemote: boolean;
   /** HEAD is on a branch. */
@@ -89,6 +94,7 @@ export function Toolbar(p: Props) {
   const ahead = head?.ahead ?? 0;
   const noPush = off || !p.hasRemote || !p.onBranch;
   const pushFirst = ahead > 0 && p.ready;
+  const progress = p.operation?.progress ?? null;
 
   // The text stays while it fades out.
   const lastBusy = useRef("");
@@ -155,6 +161,15 @@ export function Toolbar(p: Props) {
         {p.busy && <Spinner />}
         <span>{p.busy ?? lastBusy.current}</span>
       </span>
+      {p.operation && (
+        <>
+          {/* Apart from the status, or screen readers would read out every step. */}
+          {progressText(progress) && <span className="tool-progress" title={progress?.transfer ?? undefined}>{progressText(progress)}</span>}
+          {progress?.cancellable !== false && (
+            <Button small className="tool-cancel" disabled={p.operation.cancelling} onClick={p.onCancel}>{t(p.operation.cancelling ? "sync.cancelling" : "sync.cancel")}</Button>
+          )}
+        </>
+      )}
       <span className="spacer" />
       <div className={p.matches === null ? "search" : "search on"} role="search">
         <Icon name="search" size={14} />
@@ -189,7 +204,7 @@ export function Toolbar(p: Props) {
       <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
         <Icon name="refresh-cw" />
       </button>
-      {p.busy && <div className="progress" />}
+      {p.busy && <ProgressBar progress={progress} label={p.busy} />}
     </div>
   );
 }

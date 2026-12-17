@@ -10,6 +10,7 @@ import { below, IconButton, shortcut, splitError, useStored, useUI } from "./com
 import { UpdateButton, useUpdates } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
 import { Key, t, useLanguage } from "./i18n";
+import { notifyAway } from "./notify";
 import { pickDirectory } from "./pick";
 import "./App.css";
 
@@ -222,6 +223,7 @@ export default function App() {
             setCloning(false);
             openPath(p);
             ui.toast(t("app.repoCloned"), "success");
+            notifyAway(t("app.repoCloned"), baseName(p));
             if (submoduleError) {
               const { note, detail } = splitError(submoduleError);
               ui.toast(t("app.submodulesNotDownloaded"), "warn", { text: note ?? undefined, detail: detail ?? undefined });

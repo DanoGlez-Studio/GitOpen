@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { CommandError, Failure } from "./errors";
 import { language, t } from "./i18n";
 
@@ -401,6 +401,25 @@ export type PullMode = "ff" | "merge" | "rebase";
 /** "keep" moves the branch and the files, but stops if local changes are in the way. */
 export type ResetMode = "soft" | "mixed" | "hard" | "keep";
 
+/** How far along a git command is, at most ten times a second. */
+export interface Progress {
+  /** Git's own name for what it is doing, such as "Receiving objects"; empty if it hasn't said. */
+  phase: string;
+  /** Null while git doesn't know how much there is. */
+  percent: number | null;
+  count: number;
+  /** Size and speed: "1.20 MiB | 3.00 MiB/s". */
+  transfer: string | null;
+  /** False during a step that can't be left halfway. */
+  cancellable: boolean;
+}
+
+/** What a command needs to report its progress and be cancelled: see `follow` in operations.ts. */
+export interface Task {
+  id: string;
+  onProgress: (p: Progress) => void;
+}
+
 let running = 0;
 let idle: (() => void)[] = [];
 
@@ -429,6 +448,10 @@ async function call<T = void>(cmd: string, args?: Record<string, unknown>): Prom
       idle = [];
     }
   }
+}
+
+function tracked<T = void>(cmd: string, args: Record<string, unknown>, { id, onProgress }: Task): Promise<T> {
+  return call<T>(cmd, { ...args, id, channel: new Channel<Progress>(onProgress) });
 }
 
 /** Resolves once no command is running, so restarting the app can't cut a Git operation short. */
@@ -479,7 +502,7 @@ export const api = {
   createBranch: (path: string, name: string, start: string | null, switchTo: boolean) =>
     call<SubmoduleFollow>("create_branch", { path, name, start, switch: switchTo }),
   deleteBranch: (path: string, name: string, force: boolean) => call("delete_branch", { path, name, force }),
-  deleteRemoteBranch: (path: string, name: string) => call("delete_remote_branch", { path, name }),
+  deleteRemoteBranch: (path: string, name: string, task: Task) => tracked("delete_remote_branch", { path, name }, task),
   renameBranch: (path: string, old: string, name: string) => call("rename_branch", { path, old, new: name }),
   merge: (path: string, target: string, noFf: boolean) => call<SubmoduleFollow>("merge", { path, target, noFf }),
   rebase: (path: string, onto: string) => call<SubmoduleFollow>("rebase", { path, onto }),
@@ -495,11 +518,13 @@ export const api = {
   createTag: (path: string, name: string, sha: string, message: string | null) =>
     call("create_tag", { path, name, sha, message }),
   deleteTag: (path: string, name: string) => call("delete_tag", { path, name }),
-  pushTag: (path: string, remote: string, name: string) => call<string>("push_tag", { path, remote, name }),
+  pushTag: (path: string, remote: string, name: string, task: Task) => tracked<string>("push_tag", { path, remote, name }, task),
 
-  fetch: (path: string) => call<string>("fetch", { path }),
-  pull: (path: string, mode: PullMode) => call<SubmoduleFollow>("pull", { path, mode }),
-  push: (path: string, force: boolean) => call<string>("push", { path, force }),
+  fetch: (path: string, task: Task) => tracked<string>("fetch", { path }, task),
+  pull: (path: string, mode: PullMode, task: Task) => tracked<SubmoduleFollow>("pull", { path, mode }, task),
+  push: (path: string, force: boolean, task: Task) => tracked<string>("push", { path, force }, task),
+  /** Stop a task and everything it started. False if it has ended or can't be left halfway. */
+  cancel: (id: string) => call<boolean>("cancel", { id }),
   addRemote: (path: string, name: string, url: string) => call("add_remote", { path, name, url }),
   removeRemote: (path: string, name: string) => call("remove_remote", { path, name }),
 
@@ -519,12 +544,12 @@ export const api = {
   reflog: (path: string, limit?: number) => call<ReflogEntry[]>("reflog", { path, limit }),
 
   submodules: (path: string) => call<SubmoduleInfo[]>("submodules", { path }),
-  submoduleAdd: (path: string, url: string, dest: string, branch: string | null) =>
-    call("submodule_add", { path, url, dest, branch }),
-  /** Download the submodules and check out the commits this repository records. No `files` means all of them. */
-  submoduleUpdate: (path: string, files: string[] = []) => call("submodule_update", { path, files }),
+  submoduleAdd: (path: string, url: string, dest: string, branch: string | null, task: Task) =>
+    tracked("submodule_add", { path, url, dest, branch }, task),
+  /** Download the submodules and check out the commits this repository records. Empty `files` means all of them. */
+  submoduleUpdate: (path: string, files: string[], task: Task) => tracked("submodule_update", { path, files }, task),
   /** Move a submodule to the latest commit of its remote branch. */
-  submoduleLatest: (path: string, file: string) => call("submodule_latest", { path, file }),
+  submoduleLatest: (path: string, file: string, task: Task) => tracked("submodule_latest", { path, file }, task),
   /** `force` also throws away changes inside it. */
   submoduleRemove: (path: string, file: string, force: boolean) => call("submodule_remove", { path, file, force }),
 
@@ -537,7 +562,7 @@ export const api = {
   setIdentity: (path: string, name: string, email: string, global: boolean) =>
     call("set_identity", { path, name, email, global }),
 
-  cloneRepo: (url: string, dest: string) => call<string>("clone_repo", { url, dest }),
+  cloneRepo: (url: string, dest: string, task: Task) => tracked<string>("clone_repo", { url, dest }, task),
   initRepo: (path: string) => call("init_repo", { path }),
 };
 

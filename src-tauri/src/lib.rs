@@ -9,6 +9,7 @@ mod images;
 mod log;
 mod ops;
 mod patch;
+mod progress;
 mod search;
 mod stash;
 mod submodules;
@@ -17,7 +18,9 @@ mod worktree;
 
 use error::{Error, Result};
 use ops::{HunkAction, LinePick};
+use progress::Progress;
 use submodules::{Follow, following};
+use tauri::ipc::Channel;
 use undo::{Action, recorded};
 use worktree::{DiffOpts, DiffSource};
 
@@ -31,9 +34,23 @@ use worktree::{DiffOpts, DiffSource};
 // The ones that move HEAD go through `following`, so submodules move with it.
 //
 // The ones that can be undone go through `recorded`, inside `following`.
+//
+// The ones that wait for the network go through `tracked`, around all of that: they
+// report their progress, and `cancel` stops them.
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| Error::from(e.to_string()))?
+}
+
+async fn tracked<T: Send + 'static>(id: String, channel: Channel<Progress>, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    let send = move |progress| drop(channel.send(progress));
+    blocking(move || progress::tracked(&id, send, work)).await
+}
+
+/// Stop the operation that the interface started as `id`. False if it is too late.
+#[tauri::command(async)]
+fn cancel(id: String) -> bool {
+    progress::cancel(&id)
 }
 
 #[tauri::command]
@@ -187,8 +204,8 @@ fn delete_branch(path: String, name: String, force: bool) -> Result<()> {
 }
 
 #[tauri::command]
-async fn delete_remote_branch(path: String, name: String) -> Result<()> {
-    blocking(move || ops::delete_remote_branch(&path, &name)).await
+async fn delete_remote_branch(path: String, name: String, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || ops::delete_remote_branch(&path, &name)).await
 }
 
 #[tauri::command(async)]
@@ -262,23 +279,23 @@ fn delete_tag(path: String, name: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn push_tag(path: String, remote: String, name: String) -> Result<String> {
-    blocking(move || ops::push_tag(&path, &remote, &name)).await
+async fn push_tag(path: String, remote: String, name: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::push_tag(&path, &remote, &name)).await
 }
 
 #[tauri::command]
-async fn fetch(path: String) -> Result<String> {
-    blocking(move || ops::fetch(&path)).await
+async fn fetch(path: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::fetch(&path)).await
 }
 
 #[tauri::command]
-async fn pull(path: String, mode: String) -> Result<Follow> {
-    blocking(move || following(&path, || recorded(&path, Action::Pull, || ops::pull(&path, &mode)))).await
+async fn pull(path: String, mode: String, id: String, channel: Channel<Progress>) -> Result<Follow> {
+    tracked(id, channel, move || following(&path, || recorded(&path, Action::Pull, || ops::pull(&path, &mode)))).await
 }
 
 #[tauri::command]
-async fn push(path: String, force: bool) -> Result<String> {
-    blocking(move || ops::push(&path, force)).await
+async fn push(path: String, force: bool, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::push(&path, force)).await
 }
 
 #[tauri::command(async)]
@@ -318,8 +335,8 @@ fn file_changed(path: String, file: String) -> Result<bool> {
 }
 
 #[tauri::command]
-async fn clone_repo(url: String, dest: String) -> Result<String> {
-    blocking(move || ops::clone(&url, &dest)).await
+async fn clone_repo(url: String, dest: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::clone(&url, &dest)).await
 }
 
 #[tauri::command(async)]
@@ -363,18 +380,18 @@ async fn submodules(path: String) -> Result<Vec<submodules::SubmoduleInfo>> {
 }
 
 #[tauri::command]
-async fn submodule_add(path: String, url: String, dest: String, branch: Option<String>) -> Result<()> {
-    blocking(move || submodules::add(&path, &url, &dest, branch.as_deref())).await
+async fn submodule_add(path: String, url: String, dest: String, branch: Option<String>, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::add(&path, &url, &dest, branch.as_deref())).await
 }
 
 #[tauri::command]
-async fn submodule_update(path: String, files: Vec<String>) -> Result<()> {
-    blocking(move || submodules::update(&path, &files)).await
+async fn submodule_update(path: String, files: Vec<String>, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::update(&path, &files)).await
 }
 
 #[tauri::command]
-async fn submodule_latest(path: String, file: String) -> Result<()> {
-    blocking(move || submodules::latest(&path, &file)).await
+async fn submodule_latest(path: String, file: String, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::latest(&path, &file)).await
 }
 
 #[tauri::command(async)]
@@ -432,6 +449,7 @@ fn initial_path() -> Option<String> {
 #[doc(hidden)]
 pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
+        cancel,
         repo_info,
         commit_log,
         commit_places,
@@ -508,6 +526,7 @@ pub fn run() {
     env::warm_up();
     with_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
