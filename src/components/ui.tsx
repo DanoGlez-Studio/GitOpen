@@ -104,6 +104,10 @@ const isMac = /mac/i.test(navigator.platform);
 /** How this system writes ⌘/Ctrl + a key. */
 export const shortcut = (key: string) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
 
+/** The key that adds a second thing to what is chosen. On a Mac, Ctrl + click is the right button. */
+export const modKey = isMac ? "⌘" : "Ctrl";
+export const isModClick = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey);
+
 /** Errors come as a plain explanation, a blank line and git's own message; or just git's message. */
 export function splitError(message: string): { note: string | null; detail: string | null } {
   const i = message.indexOf("\n\n");
@@ -120,13 +124,14 @@ let ghosts = 0;
  * Play an exit animation without holding anything up: when the element leaves
  * the page, a copy that can't be clicked fades out in its place.
  * `within`: only if this ancestor stays, so closing a whole panel doesn't send off each row.
+ * `skip`: not while this is true.
  */
-export function useExit(ref: RefObject<HTMLElement | null>, within?: string) {
+export function useExit(ref: RefObject<HTMLElement | null>, within?: string, skip?: RefObject<boolean>) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     return () => {
-      if (ghosts > 12) return;
+      if (ghosts > 12 || skip?.current) return;
       const r = el.getBoundingClientRect();
       const host = within ? el.closest(within) : document.body;
       const ghost = el.cloneNode(true) as HTMLElement;
@@ -154,7 +159,7 @@ export function useExit(ref: RefObject<HTMLElement | null>, within?: string) {
         }, GHOST_MS);
       });
     };
-  }, [ref, within]);
+  }, [ref, within, skip]);
 }
 
 /** Run `onEscape` before any other Escape handler, and instead of them. */

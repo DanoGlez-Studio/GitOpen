@@ -2,6 +2,7 @@ import { CSSProperties, ReactNode, useState } from "react";
 import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo } from "../api";
 import { number, t } from "../i18n";
 import { laneColor } from "../lanes";
+import { stashName } from "../stash";
 import { Icon } from "./icons";
 import { IconButton, Pill, Skeleton, useStored } from "./ui";
 
@@ -86,6 +87,8 @@ interface Props {
   onCheckout: (branch: string, remote: boolean) => void;
   onBranchMenu: (e: React.MouseEvent, b: BranchInfo, remote: boolean) => void;
   onTagMenu: (e: React.MouseEvent, tag: string) => void;
+  /** The stash on show in the panel, if any. */
+  stash: string | null;
   onStashMenu: (e: React.MouseEvent, s: StashEntry) => void;
   onRemoteMenu: (e: React.MouseEvent, remote: string) => void;
   onAddRemote: () => void;
@@ -179,9 +182,9 @@ export function Sidebar(p: Props) {
 
         <Section id="stashes" title={t("panels.stashes")} count={p.stashes.length}>
           {p.stashes.map((s) => (
-            <button key={s.id} className="side-item" onClick={() => p.onPick(s.id)} onContextMenu={(e) => p.onStashMenu(e, s)} title={s.message}>
+            <button key={s.id} className="side-item" aria-current={p.stash === s.id || undefined} onClick={() => p.onPick(s.id)} onContextMenu={(e) => p.onStashMenu(e, s)} title={s.message}>
               <Icon name="archive" size={14} />
-              <span className="side-name">{s.message.replace(/^On [^:]+: /, "").replace(/^WIP on [^:]+: /, "WIP: ")}</span>
+              <span className="side-name">{stashName(s.message).title}</span>
             </button>
           ))}
           {p.stashes.length === 0 && <div className="side-empty">{t("panels.noStashes")}</div>}

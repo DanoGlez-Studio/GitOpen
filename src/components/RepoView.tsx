@@ -1,6 +1,7 @@
 import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { CompareTarget, branchRef, headRef, olderFirst, tagRef } from "../compare";
 import { CommandError } from "../errors";
 import { commitWebUrl, requestFor } from "../forge";
 import { HOSTS } from "../hosts";
@@ -11,13 +12,15 @@ import { ActivityView } from "./ActivityView";
 import { CommitGraph, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel, PanelSkeleton } from "./CommitPanel";
-import { DiffTarget, DiffView } from "./DiffView";
+import { ComparePanel, CompareView, useComparison } from "./CompareView";
+import { DiffTarget, DiffView, inHistory } from "./DiffView";
 import { FileTab, FileView } from "./FileView";
 import { RebaseDialog } from "./RebaseDialog";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
+import { restoreLabel, StashPanel } from "./StashPanel";
 import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
-import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
+import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, modKey, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
 
 // CodeMirror is only loaded when there is a conflict to resolve.
@@ -85,6 +88,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [diff, setDiff] = useState<DiffTarget | null>(null);
   const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
   const [activity, setActivity] = useState(false);
+  const [comparing, setComparing] = useState<CompareTarget | null>(null);
+  const comparison = useComparison(path, comparing, info);
   const [undoInfo, setUndoInfo] = useState<UndoInfo | null>(null);
   /** The conflicted file where whole versions are chosen, instead of going conflict by conflict. */
   const [wholeFile, setWholeFile] = useState<string | null>(null);
@@ -393,7 +398,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   // A working-copy diff whose file no longer has changes there closes itself.
   useEffect(() => {
-    if (!diff || diff.source === "commit" || !status) return;
+    if (!diff || inHistory(diff.source) || !status) return;
     const list = diff.source === "staged" ? status.staged : [...status.unstaged, ...status.conflicted];
     if (!list.some((e) => e.path === diff.file)) setDiff(null);
   }, [status, diff]);
@@ -402,9 +407,30 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const conflictCount = status?.conflicted.length ?? 0;
   const lastConflicts = useRef(0);
   useEffect(() => {
-    if (conflictCount > 0 && lastConflicts.current === 0) setSelected(WIP);
+    if (conflictCount > 0 && lastConflicts.current === 0) {
+      setSelected(WIP);
+      setComparing(null);
+    }
     lastConflicts.current = conflictCount;
   }, [conflictCount]);
+
+  // A stash that is gone (popped, dropped) takes its panel and its diff with it.
+  const stashOnShow = !comparing && stashes.some((s) => s.id === selected) ? selected : null;
+  const lastStash = useRef<string | null>(null);
+  useEffect(() => {
+    const id = lastStash.current;
+    lastStash.current = stashOnShow;
+    if (!id || id !== selected || stashes.some((s) => s.id === id)) return;
+    setSelected(null);
+    setDiff((d) => (d?.source === "commit" ? null : d));
+  }, [stashes, stashOnShow, selected]);
+
+  // A branch moved while one of its files is open: show what it is now.
+  useEffect(() => {
+    const now = comparison.data;
+    if (!now) return;
+    setDiff((d) => (d?.source === "compare" && (d.base !== now.base || d.commit !== now.to.id) ? { ...d, base: now.base, commit: now.to.id } : d));
+  }, [comparison.data]);
 
   // --- Search --------------------------------------------------------------
   const matches = useMemo(() => {
@@ -430,12 +456,34 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     }
     setSelected(id);
     setReveal({ id });
-    if (diff?.source === "commit" && diff.commit !== id) setDiff(null);
+    setComparing(null);
+    if (diff && inHistory(diff.source) && diff.commit !== id) setDiff(null);
   };
 
   const select = (id: string) => {
     setSelected(id);
-    if (diff && (id === WIP ? diff.source === "commit" : diff.commit !== id)) setDiff(null);
+    if (diff && (id === WIP ? inHistory(diff.source) : diff.commit !== id)) setDiff(null);
+  };
+
+  // --- Comparing -----------------------------------------------------------
+  const compareHead = info && headRef(info);
+  const compare = (from: string, to: string, mode: CompareTarget["mode"]) => {
+    setDiff(null);
+    setFileView(null);
+    setActivity(false);
+    setComparing({ from, to, mode });
+  };
+
+  /** Two commits, with the oldest first; the current one goes by the name of its branch. */
+  const compareCommits = (a: string, b: string) => {
+    const name = (id: string) => (id === info?.headTarget && compareHead ? compareHead : id);
+    const [from, to] = olderFirst(log?.commits ?? [], a, b);
+    compare(name(from), name(to), "direct");
+  };
+
+  const compareClick = (id: string) => {
+    if (selected && selected !== id && log?.commits.some((c) => c.id === selected)) compareCommits(selected, id);
+    else select(id);
   };
 
   const jumpMatch = (dir: 1 | -1) => {
@@ -542,6 +590,22 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     return ok && run(() => api.discard(path, entries.map((e) => e.path)), t("repo.discarded"));
   };
 
+  /** Bring one file back from a stash, after asking if that writes over something. */
+  const restoreFile = async (f: StashFile) => {
+    const changed = await api.fileChanged(path, f.path).catch(() => true);
+    if (changed) {
+      const back = await api.canRestore(path, [f.path]).catch(() => false);
+      const ok = await ui.confirm({
+        title: t("inspect.overwriteAsk"),
+        message: <>{tx("inspect.overwriteText", { path: <code>{f.path}</code> })} {back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}</>,
+        confirm: t("inspect.overwrite"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    run(() => api.restoreFile(path, f.commit, f.path), t(f.status === "deleted" ? "inspect.restoredDeleted" : "inspect.restored", { name: f.path.split("/").pop()! }));
+  };
+
   // --- Submodules ----------------------------------------------------------
   const downloadSubmodules = (files: string[]) =>
     run(() => api.submoduleUpdate(path, files), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), { label: t("repo.downloadingSubmodules") });
@@ -606,6 +670,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         label: t("repo.viewChanges"),
         disabled: !changed,
         onClick: () => {
+          setComparing(null);
           setSelected(WIP);
           setDiff({ source: "unstaged", file: s.path });
         },
@@ -666,6 +731,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       { label: t("repo.mergeInto", { from: b.name, into: headName }), icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), t("repo.merged"), { label: t("repo.merging") }) },
       { label: t("repo.rebaseOnto", { branch: headName, onto: b.name }), icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), t("repo.rebased"), { label: t("repo.rebasing") }) },
       "-",
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: isHead || !compareHead, onClick: () => compareHead && compare(compareHead, branchRef(b.name, remote), "contribution") },
       { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(b.name, b.name) },
     ];
     if (!remote) {
@@ -710,6 +776,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     const remote = info?.remotes.includes("origin") ? "origin" : info?.remotes[0];
     ui.menu(e, [
       { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), t("repo.tagPushed", { name: tag }), { label: t("repo.pushing") }) },
+      // From the tag, to see what came after it: a tag is usually behind.
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: !compareHead, onClick: () => compareHead && compare(tagRef(tag), compareHead, "contribution") },
       { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
       { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(tag) },
       "-",
@@ -725,20 +793,18 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     ]);
   };
 
+  const stashAction = async (s: StashEntry, action: "apply" | "pop" | "drop") => {
+    if (action === "drop" && !(await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true }))) return;
+    const done = { apply: "repo.stashApplied", pop: "repo.stashPopped", drop: "repo.stashDropped" } as const;
+    run(() => api.stashAction(path, action, s.index), t(done[action]));
+  };
+
   const stashMenu = (e: React.MouseEvent, s: StashEntry) =>
     ui.menu(e, [
-      { label: t("repo.apply"), icon: "archive-restore", onClick: () => run(() => api.stashAction(path, "apply", s.index), t("repo.stashApplied")) },
-      { label: t("repo.pop"), onClick: () => run(() => api.stashAction(path, "pop", s.index), t("repo.stashPopped")) },
+      { label: t("repo.apply"), icon: "archive-restore", onClick: () => stashAction(s, "apply") },
+      { label: t("repo.pop"), onClick: () => stashAction(s, "pop") },
       "-",
-      {
-        label: t("repo.dropMenu"),
-        icon: "trash-2",
-        danger: true,
-        onClick: async () => {
-          const ok = await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true });
-          if (ok) run(() => api.stashAction(path, "drop", s.index), t("repo.stashDropped"));
-        },
-      },
+      { label: t("repo.dropMenu"), icon: "trash-2", danger: true, onClick: () => stashAction(s, "drop") },
     ]);
 
   const addRemote = async () => {
@@ -785,6 +851,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       { label: t("repo.checkoutCommit"), icon: "square-check", hint: t("repo.detached"), disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), t("repo.headAt", { sha: short }), { label: t("repo.switchingShort") }) },
       { label: t("repo.branchHere"), icon: "git-branch", onClick: () => newBranch(c.id, short) },
       { label: t("repo.tagHere"), icon: "tag", onClick: () => newTag(c.id) },
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", hint: t("inspect.compareClick", { key: modKey }), disabled: isHead || !info?.headTarget, onClick: () => info?.headTarget && compareCommits(c.id, info.headTarget) },
       "-",
       ...(isHead
         ? [
@@ -913,6 +980,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onActivity={() => {
         setDiff(null);
         setFileView(null);
+        setComparing(null);
         setActivity(true);
       }}
       onRefresh={() => run(async () => {}, undefined, { label: t("repo.refreshing") })}
@@ -974,7 +1042,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   // Uncommitted changes are what you most likely came for, until you choose a commit.
   const showChanges = empty || (wipFiles > 0 && (selected === null || selected === WIP));
   const editable = ({ source, file }: DiffTarget) =>
-    source !== "commit" && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
+    !inHistory(source) && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
   const openNextConflict = (after: string) => {
     const rest = status.conflicted.filter((e) => e.path !== after);
     const next = rest.find((e) => e.path > after) ?? rest[0];
@@ -1028,6 +1096,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           onCheckout={checkout}
           onBranchMenu={branchMenu}
           onTagMenu={tagMenu}
+          stash={stashOnShow}
           onStashMenu={stashMenu}
           onRemoteMenu={remoteMenu}
           onAddRemote={addRemote}
@@ -1080,6 +1149,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               onTab={(tab) => setFileView({ ...fileView, tab })}
               onClose={() => setFileView(null)}
               onOpenCommit={(c) => {
+                setComparing(null);
                 setSelected(c.id);
                 setDiff({ source: "commit", file: fileView.file, commit: c.id });
               }}
@@ -1107,6 +1177,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 if (ok) run(() => api.reset(path, e.id, "keep"), t("repo.returned", { branch: headName, sha: e.shortId }));
               }}
             />
+          ) : comparing ? (
+            <CompareView target={comparing} info={info} state={comparison} onChange={setComparing} onClose={() => setComparing(null)} onPick={pick} />
           ) : empty && wipFiles === 0 ? (
             <EmptyState
               title={t("repo.noCommits")}
@@ -1129,8 +1201,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 headName={info.head}
                 fresh={fresh}
                 wip={wipFiles > 0 ? { files: wipFiles, conflicts: status.conflicted.length } : null}
-                selected={selected ?? (showChanges ? WIP : null)}
+                selected={selected ?? (showChanges && !comparing && !stashOnShow ? WIP : null)}
                 onSelect={select}
+                onCompare={compareClick}
                 reveal={reveal}
                 matches={matchSet}
                 onCommitMenu={commitMenu}
@@ -1144,7 +1217,30 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           )}
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
-        {showChanges ? (
+        {comparing ? (
+          <ComparePanel
+            target={comparing}
+            state={comparison}
+            activeFile={diff?.source === "compare" ? diff.file : null}
+            onOpenFile={(f, { base, to }) => setDiff({ source: "compare", file: f.path, base, commit: to.id })}
+            onFileMenu={(e, f, { base, to }) => fileMenu(e, f.path, f.submodule, [{ label: t("repo.viewChanges"), onClick: () => setDiff({ source: "compare", file: f.path, base, commit: to.id }) }, "-"])}
+          />
+        ) : stashOnShow ? (
+          <StashPanel
+            key={stashOnShow}
+            repo={info.path}
+            id={stashOnShow}
+            isActive={(f) => diff?.source === "commit" && diff.file === f.path && diff.commit === f.commit}
+            onOpenFile={(f) => setDiff({ source: "commit", file: f.path, commit: f.commit, label: t("inspect.stash") })}
+            onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: restoreLabel(f), icon: "archive-restore", disabled: f.submodule, onClick: () => restoreFile(f) }, "-"])}
+            onRestore={restoreFile}
+            onAction={(action) => {
+              const s = stashes.find((s) => s.id === stashOnShow);
+              if (s) stashAction(s, action);
+            }}
+            onPick={pick}
+          />
+        ) : showChanges ? (
           <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
         ) : selected && selected !== WIP ? (
           <CommitPanel

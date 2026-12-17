@@ -61,4 +61,5 @@ export const errors = {
   conflictSubmodule: "Es un submódulo: ábrelo y deja puesto el commit que quieras.",
   conflictTooLarge: "El archivo es demasiado grande para editarlo aquí.",
   conflictChangedOnDisk: "El archivo ha cambiado en el disco desde que lo abriste. No se ha sobrescrito.",
+  imageTooLarge: "La imagen pesa más de {limit} MB, así que no se muestra.",
 } as const;

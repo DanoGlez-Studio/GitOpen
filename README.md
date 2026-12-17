@@ -22,7 +22,9 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. Large histories scroll smoothly. Search commits by message, author, SHA or branch.
 - **Stage and commit**: stage, unstage or discard whole files, single hunks or just the lines you choose, with the mouse or the keyboard; commit or amend. If nothing is staged, one click stages everything and commits.
-- **Diffs**: syntax colours for more than 50 languages, the changed words of each line, one column or side by side, and the unchanged lines around a block when you ask for them. Ignore whitespace, wrap long lines and jump from change to change. For working changes, staged changes and any commit's files; conflicted files show each side in its own colour.
+- **Diffs**: syntax colours for more than 50 languages, the changed words of each line, one column or side by side, and the unchanged lines around a block when you ask for them. Ignore whitespace, wrap long lines and jump from change to change. For working changes, staged changes and any commit's files; conflicted files show each side in its own colour. Changed files are listed flat or as a tree of folders.
+- **Images**: the old and new version of a PNG, JPEG, GIF, WebP, SVG, ICO, BMP or AVIF, with their size, side by side or overlaid with a slider.
+- **Compare**: the commits and files that differ between two branches, tags or commits, from where they split or as they are now. From the menu of a branch or tag, or with ⌘/Ctrl+click on a second commit.
 - **Branches**: create, check out (double-click), rename, delete, merge, rebase, and bring remote branches in as local ones.
 - **Commit actions**: cherry-pick, revert, reset (soft, mixed, hard), undo the last commit, check out a commit, tag it, open it on GitHub, GitLab or Bitbucket.
 - **Undo**: ⌘Z / Ctrl+Z takes back the last commit, merge, rebase, pull, reset, checkout, deleted branch, tag or stash, and even discarded changes, for as long as GitOpen stays open. It never touches a repository that has changed since. The activity view lists everywhere your branch has been, to go back to any point.
@@ -31,7 +33,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; an editor shows both sides of each conflict, named after where each one comes from, with the result below: take one, both, or write your own. One click also keeps a whole version. If one side deleted the file, you choose whether to keep it.
 - **Submodules**: see which are missing, at another commit or changed inside; download, update, add, remove, and open them in their own tab. They follow when you switch branches or pull, unless that would lose work inside them, and their diff lists the commits that come in and out. Cloning can download them too.
 - **Pull requests**: one click opens GitHub, GitLab, Bitbucket, Codeberg or your own server with the branch ready to propose, pushing it first if needed. From a fork, it goes to the original repository.
-- **Stashes, tags and remotes**: save, apply, pop and drop stashes; create, push and delete tags; add and remove remotes.
+- **Stashes, tags and remotes**: save, apply, pop and drop stashes, see what each one holds and bring back a single file; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
 - **Updates**: GitOpen looks for new versions, shows what they bring, and installs them when you say so. Every update is signed, and one with another signature is refused.

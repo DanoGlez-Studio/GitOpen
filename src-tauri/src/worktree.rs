@@ -190,6 +190,15 @@ pub enum DiffSource {
     Staged,
     /// A commit against its first parent.
     Commit,
+    /// Any commit against another, the `base`.
+    Compare,
+}
+
+impl DiffSource {
+    /// Between commits: nothing in it depends on the index or the working directory.
+    pub fn in_history(self) -> bool {
+        matches!(self, DiffSource::Commit | DiffSource::Compare)
+    }
 }
 
 /// How to compare them.
@@ -271,13 +280,17 @@ pub fn build_diff<'r>(
     source: DiffSource,
     file: &str,
     commit: Option<&str>,
+    base: Option<&str>,
     opts: DiffOpts,
 ) -> Result<Diff<'r>> {
-    if source == DiffSource::Commit {
-        let id = commit.ok_or("badCommit")?;
-        let commit = repo.find_commit(Oid::from_str(id).map_err(err)?).map_err(err)?;
+    if source.in_history() {
+        let find = |id: Option<&str>| repo.find_commit(Oid::from_str(id.ok_or("badCommit")?).map_err(err)?).map_err(err);
+        let commit = find(commit)?;
         let tree = commit.tree().map_err(err)?;
-        let parent = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        let parent = match source {
+            DiffSource::Compare => Some(find(base)?.tree().map_err(err)?),
+            _ => commit.parent(0).ok().and_then(|p| p.tree().ok()),
+        };
         // A rename has two paths: diff the whole commit and find the file in it.
         let mut d = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut diff_options(opts))).map_err(err)?;
         d.find_similar(None).map_err(err)?;
@@ -323,8 +336,20 @@ pub fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
     new.or_else(|| diff.deltas().position(|d| d.old_file().path() == file))
 }
 
-fn in_conflict(repo: &Repository, file: &str) -> bool {
+pub fn in_conflict(repo: &Repository, file: &str) -> bool {
     repo.status_file(Path::new(file)).is_ok_and(|s| s.contains(Status::CONFLICTED))
+}
+
+/// Whether the file on disk is not the one of the last commit, so writing over it
+/// may lose something. Also true if git ignores it.
+pub fn file_changed(path: &str, file: &str) -> Result<bool> {
+    let repo = open(path)?;
+    let workdir = repo.workdir().ok_or("noWorkdir")?;
+    if std::fs::symlink_metadata(workdir.join(file)).is_err() {
+        return Ok(false);
+    }
+    // It fails for a folder, which is certainly not the file of the commit.
+    Ok(repo.status_file(Path::new(file)).map_or(true, |s| !s.is_empty()))
 }
 
 /// The working copy of a conflicted file, with the conflict sections marked.
@@ -371,15 +396,22 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
     })
 }
 
-pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str>, opts: DiffOpts) -> Result<FileDiff> {
+pub fn file_diff(
+    path: &str,
+    source: DiffSource,
+    file: &str,
+    commit: Option<&str>,
+    base: Option<&str>,
+    opts: DiffOpts,
+) -> Result<FileDiff> {
     let repo = open(path)?;
-    if source != DiffSource::Commit && submodules::in_conflict(&repo, file) {
+    if !source.in_history() && submodules::in_conflict(&repo, file) {
         return Err(submodules::CONFLICT_HELP.into());
     }
-    if source != DiffSource::Commit && in_conflict(&repo, file) {
+    if !source.in_history() && in_conflict(&repo, file) {
         return conflict_view(&repo, file);
     }
-    let diff = build_diff(&repo, source, file, commit, opts)?;
+    let diff = build_diff(&repo, source, file, commit, base, opts)?;
     let Some(i) = delta_index(&diff, file) else {
         return Ok(FileDiff { path: file.into(), ..Default::default() });
     };
@@ -420,7 +452,7 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
         }
     }
     // If this fails the diff is still worth showing: applying part of it asks again.
-    let filtered = source != DiffSource::Commit && !hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
+    let filtered = !source.in_history() && !hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
     Ok(FileDiff { path: file.into(), old_path, binary, too_large, filtered, hunks, additions, deletions, ..Default::default() })
 }
 
@@ -475,14 +507,14 @@ fn worktree_text(repo: &Repository, file: &str, indexed: &Option<String>) -> Res
     Ok(side_text(bytes))
 }
 
-pub fn file_sides(path: &str, source: DiffSource, file: &str, commit: Option<&str>) -> Result<FileSides> {
+pub fn file_sides(path: &str, source: DiffSource, file: &str, commit: Option<&str>, base: Option<&str>) -> Result<FileSides> {
     let repo = open(path)?;
-    if source != DiffSource::Commit && in_conflict(&repo, file) {
+    if !source.in_history() && in_conflict(&repo, file) {
         // `conflict_view` shows the file on disk as it is.
         let disk = repo.workdir().and_then(|w| std::fs::read(w.join(file)).ok());
         return Ok(FileSides { old: None, new: disk.and_then(side_text) });
     }
-    let diff = build_diff(&repo, source, file, commit, DiffOpts::default())?;
+    let diff = build_diff(&repo, source, file, commit, base, DiffOpts::default())?;
     let Some(delta) = delta_index(&diff, file).and_then(|i| diff.get_delta(i)) else {
         return Ok(FileSides::default());
     };

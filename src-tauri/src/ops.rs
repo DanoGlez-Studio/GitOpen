@@ -114,12 +114,24 @@ pub(crate) fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String
 
 /// Run git on some files. Their names are taken literally: "[id].tsx" is a common
 /// name, and as a pattern it would also match, and discard, "i.tsx".
-fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<String> {
+///
+/// A folder can have thousands of them, and Windows allows 32K characters per
+/// command, so they may go in several. With no files, git doesn't run: it would
+/// take it as all of them.
+fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<()> {
     let literal: Vec<String> = paths.iter().map(|p| format!(":(top,literal){p}")).collect();
-    let mut all = args.to_vec();
-    all.push("--");
-    all.extend(literal.iter().map(String::as_str));
-    git(dir, &all)
+    let mut rest = literal.as_slice();
+    while !rest.is_empty() {
+        let mut length = 0;
+        let fit = rest.iter().take_while(|p| { length += p.len() + 3; length < 16_000 }).count().max(1);
+        let (chunk, left) = rest.split_at(fit);
+        let mut all = args.to_vec();
+        all.push("--");
+        all.extend(chunk.iter().map(String::as_str));
+        git(dir, &all)?;
+        rest = left;
+    }
+    Ok(())
 }
 
 fn check_ref_name(name: &str) -> Result<()> {
@@ -132,7 +144,7 @@ fn check_ref_name(name: &str) -> Result<()> {
 // --- Working directory -------------------------------------------------------
 
 pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
-    git_on(dir, &["add", "-A"], paths).map(drop)
+    git_on(dir, &["add", "-A"], paths)
 }
 
 /// Stage everything except other repositories that happen to be inside this one:
@@ -154,9 +166,9 @@ pub fn stage_all(dir: &str) -> Result<()> {
 
 pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
     if worktree::working_status(dir)?.unborn {
-        return git_on(dir, &["rm", "--cached", "-r", "-q"], paths).map(drop);
+        return git_on(dir, &["rm", "--cached", "-r", "-q"], paths);
     }
-    git_on(dir, &["restore", "--staged"], paths).map(drop)
+    git_on(dir, &["restore", "--staged"], paths)
 }
 
 pub fn unstage_all(dir: &str) -> Result<()> {
@@ -191,6 +203,13 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
         submodules::discard(dir, path)?;
     }
     Ok(())
+}
+
+/// Write a file as it is in `commit`, such as a stash. The index stays as it is. If
+/// the commit doesn't have the file, git deletes it.
+pub fn restore_file(dir: &str, commit: &str, file: &str) -> Result<()> {
+    git2::Oid::from_str(commit).map_err(|_| "badCommit")?;
+    git_on(dir, &["restore", "--worktree", &format!("--source={commit}")], &[file.to_string()])
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -627,7 +646,7 @@ pub(crate) mod tests {
 
     fn apply_hunk(dir: &str, file: &str, hunk: usize, action: HunkAction) {
         let source = if matches!(action, HunkAction::Unstage) { DiffSource::Staged } else { DiffSource::Unstaged };
-        let fingerprint = file_diff(dir, source, file, None, DiffOpts::default()).unwrap().hunks[hunk].fingerprint.clone();
+        let fingerprint = file_diff(dir, source, file, None, None, DiffOpts::default()).unwrap().hunks[hunk].fingerprint.clone();
         apply_lines(dir, file, &[LinePick { hunk, fingerprint, lines: None }], action, DiffOpts::default()).unwrap();
     }
 
@@ -663,6 +682,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_folder_with_more_files_than_fit_in_a_command() {
+        let d = repo("many");
+        let files: Vec<String> = (0..1200).map(|i| format!("a file with quite a long name, number {i}.txt")).collect();
+        files.iter().for_each(|f| write(&d, f, "x\n"));
+        write(&d, "other.txt", "x\n");
+        stage(&d, &[]).unwrap();
+        assert!(working_status(&d).unwrap().staged.is_empty());
+        stage(&d, &files).unwrap();
+        assert_eq!(working_status(&d).unwrap().staged.len(), files.len());
+        unstage(&d, &files).unwrap();
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        files.iter().for_each(|f| write(&d, f, "y\n"));
+        discard(&d, &files).unwrap();
+        assert!(working_status(&d).unwrap().unstaged.is_empty());
+    }
+
+    #[test]
     fn stages_a_single_hunk() {
         let d = repo("hunk");
         let base: String = (1..=30).map(|n| format!("line {n}\n")).collect();
@@ -672,20 +709,20 @@ pub(crate) mod tests {
 
         // Two changes far apart make two hunks.
         write(&d, "f.txt", base.replace("line 2\n", "line 2 changed\n").replace("line 28\n", "line 28 changed\n"));
-        let diff = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
+        let diff = file_diff(&d, DiffSource::Unstaged, "f.txt", None, None, DiffOpts::default()).unwrap();
         assert_eq!(diff.hunks.len(), 2);
 
         apply_hunk(&d, "f.txt", 1, HunkAction::Stage);
-        let staged = file_diff(&d, DiffSource::Staged, "f.txt", None, DiffOpts::default()).unwrap();
+        let staged = file_diff(&d, DiffSource::Staged, "f.txt", None, None, DiffOpts::default()).unwrap();
         assert_eq!(staged.hunks.len(), 1);
         assert!(staged.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
-        assert_eq!(file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap().hunks.len(), 1);
+        assert_eq!(file_diff(&d, DiffSource::Unstaged, "f.txt", None, None, DiffOpts::default()).unwrap().hunks.len(), 1);
 
         apply_hunk(&d, "f.txt", 0, HunkAction::Unstage);
         assert!(working_status(&d).unwrap().staged.is_empty());
 
         apply_hunk(&d, "f.txt", 0, HunkAction::Discard);
-        let left = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
+        let left = file_diff(&d, DiffSource::Unstaged, "f.txt", None, None, DiffOpts::default()).unwrap();
         assert_eq!(left.hunks.len(), 1);
         assert!(left.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
     }
@@ -714,7 +751,7 @@ pub(crate) mod tests {
         assert_eq!(st.conflicted[0].path, "f.txt");
         assert!(st.prepared_message.unwrap().contains("feature"));
 
-        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
+        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None, None, DiffOpts::default()).unwrap();
         assert!(view.conflict);
         let kinds: String = view.hunks[0].lines.iter().map(|l| l.kind.as_str()).collect();
         assert_eq!(kinds, "=<=>=");
@@ -823,7 +860,7 @@ pub(crate) mod tests {
                 let stopped = if op == "merge" { merge(&d, "main", false) } else { rebase(&d, "main") };
                 assert!(stopped.is_err());
                 assert_eq!(working_status(&d).unwrap().conflicted[0].gone, Some(gone));
-                assert_eq!(file_diff(&d, DiffSource::Unstaged, "[a].txt", None, DiffOpts::default()).unwrap().gone, Some(gone));
+                assert_eq!(file_diff(&d, DiffSource::Unstaged, "[a].txt", None, None, DiffOpts::default()).unwrap().gone, Some(gone));
                 resolve(&d, "[a].txt", side).unwrap();
                 assert_eq!(std::path::Path::new(&d).join("[a].txt").exists(), side == keep, "{op} {side}");
                 if side == keep {
@@ -852,7 +889,7 @@ pub(crate) mod tests {
         let st = working_status(&d).unwrap();
         let old = st.conflicted.iter().find(|e| e.path == "old.txt").unwrap();
         assert_eq!(old.gone, Some(Gone::Both));
-        assert!(file_diff(&d, DiffSource::Unstaged, "old.txt", None, DiffOpts::default()).unwrap().conflict);
+        assert!(file_diff(&d, DiffSource::Unstaged, "old.txt", None, None, DiffOpts::default()).unwrap().conflict);
         for e in &st.conflicted {
             resolve(&d, &e.path, "ours").unwrap();
         }

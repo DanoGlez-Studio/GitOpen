@@ -3,7 +3,8 @@ import { api, canStage, StatusEntry, SubmoduleInfo, WorkingStatus } from "../api
 import { conflictChoices } from "../conflict";
 import { number, t } from "../i18n";
 import { DiffTarget } from "./DiffView";
-import { Button, Checkbox, FilePath, IconButton, Pill, shortcut, StatusDot, useExit, useUI } from "./ui";
+import { FileRow, FileRows, FileViewSwitch } from "./FileRows";
+import { Button, Checkbox, IconButton, Pill, shortcut, useUI } from "./ui";
 
 interface Props {
   repo: string;
@@ -25,45 +26,6 @@ function submoduleNote(e: StatusEntry): string | null {
   if (s.foreign) return t("panels.foreignRepo");
   if (s.from === s.to) return t("panels.submoduleInside");
   return t("panels.submodule");
-}
-
-function FileRow({
-  e,
-  note = submoduleNote(e),
-  active,
-  arriving,
-  onOpen,
-  actions,
-  onMenu,
-}: {
-  e: StatusEntry;
-  note?: string | null;
-  active: boolean;
-  /** The panel was already there: the row slides in, as if it came from the other list. */
-  arriving: React.RefObject<boolean>;
-  onOpen: () => void;
-  actions: React.ReactNode;
-  onMenu: (ev: React.MouseEvent) => void;
-}) {
-  const ref = useRef<HTMLLIElement>(null);
-  const [enter] = useState(() => arriving.current);
-  useExit(ref, ".wlists");
-  return (
-    <li
-      ref={ref}
-      className={`file-row${active ? " active" : ""}${enter ? " enter" : ""}`}
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(ev) => ev.key === "Enter" && ev.target === ev.currentTarget && onOpen()}
-      onContextMenu={onMenu}
-      title={e.oldPath ? `${e.oldPath} → ${e.path}` : e.path}
-    >
-      <StatusDot status={e.status} />
-      <FilePath path={e.path} />
-      {note && <Pill tone="accent">{note}</Pill>}
-      <span className="file-actions" onClick={(ev) => ev.stopPropagation()}>{actions}</span>
-    </li>
-  );
 }
 
 export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, run, onFileView, onDiscard }: Props) {
@@ -124,6 +86,18 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
       ...(staged || entry.submodule?.foreign ? [] : ["-" as const, { label: t("panels.discardMenu"), icon: "undo-2" as const, danger: true, onClick: () => onDiscard([entry]) }]),
     ]);
 
+  const stage = (entries: StatusEntry[]) => run(() => api.stage(repo, entries.filter((e) => canStage(e.submodule)).map((e) => e.path)));
+  const unstage = (entries: StatusEntry[]) => run(() => api.unstage(repo, entries.map((e) => e.path)));
+  const discard = (entries: StatusEntry[]) => onDiscard(entries.filter((e) => !e.submodule?.foreign));
+
+  /** For one file, or for all the ones in a folder. */
+  const unstagedActions = (entries: StatusEntry[], discardLabel: string, stageLabel: string) => (
+    <>
+      {entries.some((e) => !e.submodule?.foreign) && <IconButton icon="undo-2" tone="danger" size={24} iconSize={14} label={discardLabel} onClick={() => discard(entries)} />}
+      {entries.some((e) => canStage(e.submodule)) && <IconButton icon="plus" tone="ok" size={24} iconSize={14} label={stageLabel} onClick={() => stage(entries)} />}
+    </>
+  );
+
   const total = status.staged.length + status.unstaged.length + status.conflicted.length;
   // Changes inside a submodule, or in a repository that isn't one, can't go in this commit.
   const stageable = status.unstaged.filter((e) => canStage(e.submodule)).length;
@@ -156,6 +130,7 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
       <div className="panel-head">
         <div className="panel-titles panel-title">{t("panels.uncommittedChanges")}</div>
         <Pill>{t("panels.files", { n: total })}</Pill>
+        <FileViewSwitch />
       </div>
 
       <div className="wlists">
@@ -203,24 +178,21 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
           {status.unstaged.length === 0 ? (
             <p className="wempty">{t("panels.nothingToStage")}</p>
           ) : (
-            <ul className="files">
-              {status.unstaged.map((e) => (
-                <FileRow
-                  key={e.path}
-                  e={e}
-                  active={isOpen("unstaged", e.path)}
-                  arriving={shown}
-                  onOpen={() => onOpenFile({ source: "unstaged", file: e.path })}
-                  onMenu={(ev) => fileMenu(ev, e, false)}
-                  actions={
-                    <>
-                      {!e.submodule?.foreign && <IconButton icon="undo-2" tone="danger" size={24} iconSize={14} label={t("panels.discard")} onClick={() => onDiscard([e])} />}
-                      {canStage(e.submodule) && <IconButton icon="plus" tone="ok" size={24} iconSize={14} label={t("panels.stage")} onClick={() => run(() => api.stage(repo, [e.path]))} />}
-                    </>
-                  }
-                />
-              ))}
-            </ul>
+            <FileRows
+              files={status.unstaged}
+              note={submoduleNote}
+              isActive={(e) => isOpen("unstaged", e.path)}
+              arriving={shown}
+              onOpen={(e) => onOpenFile({ source: "unstaged", file: e.path })}
+              onMenu={(ev, e) => fileMenu(ev, e, false)}
+              actions={(e) => unstagedActions([e], t("panels.discard"), t("panels.stage"))}
+              folderActions={(inside) => unstagedActions(inside, t("inspect.discardFolder"), t("inspect.stageFolder"))}
+              folderMenu={(inside) => [
+                { label: t("inspect.stageFolder"), icon: "plus", disabled: !inside.some((e) => canStage(e.submodule)), onClick: () => stage(inside) },
+                { label: t("inspect.discardFolderMenu"), icon: "undo-2", danger: true, disabled: inside.every((e) => e.submodule?.foreign), onClick: () => discard(inside) },
+                "-",
+              ]}
+            />
           )}
         </section>
 
@@ -233,19 +205,17 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
           {status.staged.length === 0 ? (
             <p className="wempty">{t("panels.nothingStaged")}</p>
           ) : (
-            <ul className="files">
-              {status.staged.map((e) => (
-                <FileRow
-                  key={e.path}
-                  e={e}
-                  active={isOpen("staged", e.path)}
-                  arriving={shown}
-                  onOpen={() => onOpenFile({ source: "staged", file: e.path })}
-                  onMenu={(ev) => fileMenu(ev, e, true)}
-                  actions={<IconButton icon="minus" size={24} iconSize={14} label={t("panels.unstage")} onClick={() => run(() => api.unstage(repo, [e.path]))} />}
-                />
-              ))}
-            </ul>
+            <FileRows
+              files={status.staged}
+              note={submoduleNote}
+              isActive={(e) => isOpen("staged", e.path)}
+              arriving={shown}
+              onOpen={(e) => onOpenFile({ source: "staged", file: e.path })}
+              onMenu={(ev, e) => fileMenu(ev, e, true)}
+              actions={(e) => <IconButton icon="minus" size={24} iconSize={14} label={t("panels.unstage")} onClick={() => unstage([e])} />}
+              folderActions={(inside) => <IconButton icon="minus" size={24} iconSize={14} label={t("inspect.unstageFolder")} onClick={() => unstage(inside)} />}
+              folderMenu={(inside) => [{ label: t("inspect.unstageFolder"), icon: "minus", onClick: () => unstage(inside) }, "-"]}
+            />
           )}
         </section>
       </div>

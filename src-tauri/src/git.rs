@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort};
+use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort, Tree};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -325,16 +325,11 @@ fn status_name(d: Delta) -> &'static str {
     }
 }
 
-pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
-    let repo = open(path)?;
-    let oid = Oid::from_str(id).map_err(err)?;
-    let commit = repo.find_commit(oid).map_err(err)?;
-    let tree = commit.tree().map_err(err)?;
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
-
+/// The files that change from one tree to another, with their renames.
+pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Result<Vec<FileChange>> {
     let mut opts = DiffOptions::new();
     let mut diff = repo
-        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))
+        .diff_tree_to_tree(from, Some(to), Some(&mut opts))
         .map_err(err)?;
     diff.find_similar(None).map_err(err)?;
 
@@ -345,7 +340,7 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
         let path = new_path.clone().or(old_path.clone()).unwrap_or_default().into_owned();
         let renamed = matches!(delta.status(), Delta::Renamed | Delta::Copied);
 
-        let submodule = submodules::change(&repo, &delta, false).is_some();
+        let submodule = submodules::change(repo, &delta, false).is_some();
         let (mut additions, mut deletions) = (0, 0);
         // A submodule's patch is a made-up line with its commit: not worth counting.
         if !submodule {
@@ -365,6 +360,16 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
             submodule,
         });
     }
+    Ok(files)
+}
+
+pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
+    let repo = open(path)?;
+    let oid = Oid::from_str(id).map_err(err)?;
+    let commit = repo.find_commit(oid).map_err(err)?;
+    let tree = commit.tree().map_err(err)?;
+    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+    let files = changed_files(&repo, parent_tree.as_ref(), &tree)?;
 
     let author = commit.author();
     let committer = commit.committer();

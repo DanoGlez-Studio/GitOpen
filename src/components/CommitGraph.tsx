@@ -3,7 +3,7 @@ import { CommitRow, GraphRow, RefLabel, fullDate, relativeTime } from "../api";
 import { Key, t, useLanguage } from "../i18n";
 import { laneColor, laneText } from "../lanes";
 import { Icon } from "./icons";
-import { Avatar, Pill } from "./ui";
+import { Avatar, isModClick, Pill } from "./ui";
 
 export const ROW_HEIGHT = 34;
 const LANE = 22;
@@ -92,6 +92,8 @@ export interface WipSummary {
 
 interface Handlers {
   onSelect: (id: string) => void;
+  /** ⌘ or Ctrl + click: compare it with the selected one. */
+  onCompare: (id: string) => void;
   onCommitMenu: (e: React.MouseEvent, c: CommitRow) => void;
   onRefMenu: (e: React.MouseEvent, r: RefLabel, c: CommitRow) => void;
   onWipMenu: (e: React.MouseEvent) => void;
@@ -141,7 +143,7 @@ const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, is
       aria-selected={selected}
       className={`commit-row${match === false ? " dim" : ""}${match ? " hit" : ""}${fresh >= 0 ? " fresh" : ""}`}
       style={{ top, height: ROW_HEIGHT, animationDelay: fresh > 0 ? `${Math.min(fresh, STAGGERED) * 30}ms` : undefined }}
-      onClick={() => handlers.current.onSelect(c.id)}
+      onClick={(e) => (isModClick(e) ? handlers.current.onCompare(c.id) : handlers.current.onSelect(c.id))}
       onDoubleClick={() => handlers.current.onActivate(c)}
       onContextMenu={(e) => handlers.current.onCommitMenu(e, c)}
     >

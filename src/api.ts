@@ -151,7 +151,16 @@ export interface WorkingStatus {
   unborn: boolean;
 }
 
-export type DiffSource = "unstaged" | "staged" | "commit";
+/** "commit": against its first parent. "compare": against another commit, the `base`. */
+export type DiffSource = "unstaged" | "staged" | "commit" | "compare";
+
+/** A file, and which two versions of it to compare. */
+export interface FileVersions {
+  source: DiffSource;
+  file: string;
+  commit?: string;
+  base?: string;
+}
 
 export interface DiffOpts {
   /** Unchanged lines around each change, 3 by default. A large number gives the whole file. */
@@ -207,6 +216,45 @@ export interface FileSides {
   new: string | null;
 }
 
+/** One version of a file that may be an image. */
+export interface ImageVersion {
+  /** Null if its content isn't an image; then `data` is empty. */
+  mime: string | null;
+  size: number;
+  /** In base64. */
+  data: string;
+}
+
+/** A side is null when the file doesn't exist there. */
+export interface ImageSides {
+  old: ImageVersion | null;
+  new: ImageVersion | null;
+}
+
+/** "contribution": what `to` brings since it left `from`. "direct": both as they are now. */
+export type CompareMode = "contribution" | "direct";
+
+/** Newest first, up to 500. */
+export interface CommitList {
+  list: CommitBrief[];
+  truncated: boolean;
+}
+
+export interface Comparison {
+  /** "direct" if there is no common ancestor, whatever was asked for. */
+  mode: CompareMode;
+  from: CommitBrief;
+  to: CommitBrief;
+  ancestor: string | null;
+  /** The commit the files are compared against: `from`, or the common ancestor. */
+  base: string;
+  /** Commits that `to` has and `from` doesn't. */
+  added: CommitList;
+  /** The other way round; only in "direct". */
+  removed: CommitList;
+  files: FileChange[];
+}
+
 /** What to apply of one hunk. */
 export interface LinePick {
   hunk: number;
@@ -219,6 +267,20 @@ export interface StashEntry {
   index: number;
   message: string;
   id: string;
+}
+
+export interface StashFile extends FileChange {
+  /** Its diff is the one of this commit: the stash, or the one that keeps its untracked files. */
+  commit: string;
+}
+
+export interface StashDetail {
+  id: string;
+  message: string;
+  time: number;
+  /** The commit it was made on. */
+  base: string | null;
+  files: StashFile[];
 }
 
 /**
@@ -353,11 +415,16 @@ export const api = {
   initialPath: () => call<string | null>("initial_path"),
 
   workingStatus: (path: string) => call<WorkingStatus>("working_status", { path }),
-  fileDiff: (path: string, source: DiffSource, file: string, commit?: string, opts?: DiffOpts) =>
-    call<FileDiff>("file_diff", { path, source, file, commit, opts }),
-  fileSides: (path: string, source: DiffSource, file: string, commit?: string) =>
-    call<FileSides>("file_sides", { path, source, file, commit }),
+  fileDiff: (path: string, { source, file, commit, base }: FileVersions, opts?: DiffOpts) =>
+    call<FileDiff>("file_diff", { path, source, file, commit, base, opts }),
+  fileSides: (path: string, { source, file, commit, base }: FileVersions) =>
+    call<FileSides>("file_sides", { path, source, file, commit, base }),
+  fileImage: (path: string, { source, file, commit, base }: FileVersions) =>
+    call<ImageSides>("file_image", { path, source, file, commit, base }),
+  /** `from` and `to` are commits or full ref names, such as "refs/heads/main". */
+  compare: (path: string, from: string, to: string, mode: CompareMode) => call<Comparison>("compare", { path, from, to, mode }),
   stashList: (path: string) => call<StashEntry[]>("stash_list", { path }),
+  stashDetail: (path: string, id: string) => call<StashDetail>("stash_detail", { path, id }),
   headMessage: (path: string) => call<string>("head_message", { path }),
 
   stage: (path: string, files: string[]) => call("stage", { path, files }),
@@ -403,6 +470,10 @@ export const api = {
     call("stash_save", { path, message, includeUntracked }),
   stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
     call<string>("stash_action", { path, action, index }),
+  /** Write a file as it is in a commit, with the index left alone. Deletes it if the commit doesn't have it. */
+  restoreFile: (path: string, commit: string, file: string) => call("restore_file", { path, commit, file }),
+  /** Whether writing over this file may lose something. */
+  fileChanged: (path: string, file: string) => call<boolean>("file_changed", { path, file }),
 
   undoLast: (path: string) => call<UndoInfo | null>("undo_last", { path }),
   undoRun: (path: string, id: number) => call<SubmoduleFollow>("undo_run", { path, id }),

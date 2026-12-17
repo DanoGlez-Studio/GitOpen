@@ -1,11 +1,14 @@
+mod compare;
 mod conflicts;
 mod env;
 mod error;
 mod git;
 mod graph;
 mod history;
+mod images;
 mod ops;
 mod patch;
+mod stash;
 mod submodules;
 mod undo;
 mod worktree;
@@ -57,19 +60,49 @@ async fn file_diff(
     source: DiffSource,
     file: String,
     commit: Option<String>,
+    base: Option<String>,
     opts: Option<DiffOpts>,
 ) -> Result<worktree::FileDiff> {
-    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), opts.unwrap_or_default())).await
+    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), base.as_deref(), opts.unwrap_or_default())).await
 }
 
 #[tauri::command]
-async fn file_sides(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileSides> {
-    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref())).await
+async fn file_sides(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    base: Option<String>,
+) -> Result<worktree::FileSides> {
+    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref(), base.as_deref())).await
+}
+
+/// The two versions of a file whose diff is better seen than read.
+#[tauri::command]
+async fn file_image(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    base: Option<String>,
+) -> Result<images::ImageSides> {
+    blocking(move || images::sides(&path, source, &file, commit.as_deref(), base.as_deref())).await
+}
+
+/// The commits and files that differ between two branches, tags or commits.
+#[tauri::command]
+async fn compare(path: String, from: String, to: String, mode: compare::Mode) -> Result<compare::Comparison> {
+    blocking(move || compare::compare(&path, &from, &to, mode)).await
 }
 
 #[tauri::command]
 async fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
     blocking(move || worktree::stash_list(&path)).await
+}
+
+#[tauri::command]
+async fn stash_detail(path: String, id: String) -> Result<stash::StashDetail> {
+    blocking(move || stash::detail(&path, &id)).await
 }
 
 #[tauri::command(async)]
@@ -255,6 +288,21 @@ fn stash_action(path: String, action: String, index: usize) -> Result<String> {
     if action == "drop" { recorded(&path, Action::DropStash { index }, run) } else { run() }
 }
 
+/// Bring one file back from a stash. What it overwrites is protected as in a discard.
+#[tauri::command]
+async fn restore_file(path: String, commit: String, file: String) -> Result<()> {
+    blocking(move || {
+        recorded(&path, Action::Discard { files: vec![file.clone()] }, || ops::restore_file(&path, &commit, &file))
+    })
+    .await
+}
+
+/// Whether writing over this file may lose something.
+#[tauri::command(async)]
+fn file_changed(path: String, file: String) -> Result<bool> {
+    worktree::file_changed(&path, &file)
+}
+
 #[tauri::command]
 async fn clone_repo(url: String, dest: String) -> Result<String> {
     blocking(move || ops::clone(&url, &dest)).await
@@ -360,7 +408,12 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         working_status,
         file_diff,
         file_sides,
+        file_image,
+        compare,
         stash_list,
+        stash_detail,
+        restore_file,
+        file_changed,
         head_message,
         stage,
         stage_all,

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, CommitDetail, FileChange, fullDate } from "../api";
-import { number, t } from "../i18n";
-import { Avatar, CopyButton, ErrorState, FilePath, IconButton, Pill, SkeletonLines, StatusDot } from "./ui";
+import { t } from "../i18n";
+import { FileList } from "./FileList";
+import { Avatar, CopyButton, ErrorState, IconButton, SkeletonLines } from "./ui";
 
 interface Props {
   repo: string;
@@ -11,18 +12,6 @@ interface Props {
   onOpenFile: (file: string) => void;
   onMenu: (e: React.MouseEvent) => void;
   onFileMenu: (e: React.MouseEvent, file: FileChange) => void;
-}
-
-/** Five blocks that show how much of a change adds and how much removes. */
-function ChangeBar({ additions, deletions }: { additions: number; deletions: number }) {
-  const total = additions + deletions;
-  // A side with any change gets at least one block.
-  const plus = total === 0 ? 0 : Math.max(additions > 0 ? 1 : 0, Math.min(deletions > 0 ? 4 : 5, Math.round((additions / total) * 5)));
-  return (
-    <span className="change-bar" aria-hidden="true">
-      {[0, 1, 2, 3, 4].map((i) => <i key={i} className={total === 0 ? undefined : i < plus ? "plus" : "minus"} />)}
-    </span>
-  );
 }
 
 export function PanelSkeleton() {
@@ -69,8 +58,6 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
 
   const [title, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
-  const adds = detail.files.reduce((n, f) => n + f.additions, 0);
-  const dels = detail.files.reduce((n, f) => n + f.deletions, 0);
 
   return (
     <aside className="panel">
@@ -121,32 +108,13 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
           )}
         </dl>
 
-        <div className="files-head">
-          {t("panels.files", { n: detail.files.length })}
-          <span className="add">+{number(adds)}</span>
-          <span className="del">−{number(dels)}</span>
-          {detail.parents.length > 1 && <span className="muted small">{t("panels.firstParent")}</span>}
-        </div>
-        <ul className="files">
-          {detail.files.map((f) => (
-            <li
-              key={f.path}
-              className={`file-row${activeFile === f.path ? " active" : ""}`}
-              tabIndex={0}
-              onClick={() => onOpenFile(f.path)}
-              onKeyDown={(e) => e.key === "Enter" && onOpenFile(f.path)}
-              onContextMenu={(e) => onFileMenu(e, f)}
-              title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
-            >
-              <StatusDot status={f.status} />
-              <FilePath path={f.path} />
-              {f.submodule && <Pill tone="accent">{t("panels.submodule")}</Pill>}
-              {f.additions > 0 && <span className="add">+{number(f.additions)}</span>}
-              {f.deletions > 0 && <span className="del">−{number(f.deletions)}</span>}
-              <ChangeBar additions={f.additions} deletions={f.deletions} />
-            </li>
-          ))}
-        </ul>
+        <FileList
+          files={detail.files}
+          note={detail.parents.length > 1 && <span className="muted small">{t("panels.firstParent")}</span>}
+          isActive={(f) => f.path === activeFile}
+          onOpen={(f) => onOpenFile(f.path)}
+          onMenu={onFileMenu}
+        />
       </div>
     </aside>
   );

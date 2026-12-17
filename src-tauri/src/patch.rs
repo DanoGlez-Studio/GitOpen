@@ -186,7 +186,7 @@ fn quoted(side: &str, path: &[u8]) -> String {
 /// The patch with the chosen lines of a file, to apply forward or with `-R`.
 pub fn build(dir: &str, source: DiffSource, file: &str, picks: &[LinePick], reverse: bool, opts: DiffOpts) -> Result<Vec<u8>> {
     let repo = open(dir)?;
-    let diff = build_diff(&repo, source, file, None, opts)?;
+    let diff = build_diff(&repo, source, file, None, None, opts)?;
     let i = delta_index(&diff, file).ok_or(STALE)?;
     let delta = diff.get_delta(i).ok_or(STALE)?;
     if delta.status() == Delta::Conflicted {
@@ -289,7 +289,7 @@ mod tests {
     }
 
     fn diff(d: &str, file: &str, action: HunkAction, opts: DiffOpts) -> FileDiff {
-        file_diff(d, source(action), file, None, opts).unwrap()
+        file_diff(d, source(action), file, None, None, opts).unwrap()
     }
 
     /// Picks every line written here as "+text" or "-text".
@@ -563,7 +563,7 @@ mod tests {
 
         // Staged: it is still renamed after unstaging some of its lines.
         stage_all(&d).unwrap();
-        let sides = file_sides(&d, DiffSource::Staged, "new.txt", None).unwrap();
+        let sides = file_sides(&d, DiffSource::Staged, "new.txt", None, None).unwrap();
         assert_eq!((sides.old.unwrap(), sides.new.unwrap()), (old.clone(), new.clone()));
         apply(&d, "new.txt", Unstage, &["-line 18"]);
         same(index(&d, "new.txt"), old.replace("line 2\n", "line 2\nextra\n").as_bytes());
@@ -571,13 +571,13 @@ mod tests {
         assert!(renamed(&working_status(&d).unwrap().staged[0]));
         stage_all(&d).unwrap();
         commit(&d, "rename", false).unwrap();
-        let sides = file_sides(&d, DiffSource::Commit, "new.txt", Some(&git(&d, &["rev-parse", "HEAD"]).unwrap())).unwrap();
+        let sides = file_sides(&d, DiffSource::Commit, "new.txt", Some(&git(&d, &["rev-parse", "HEAD"]).unwrap()), None).unwrap();
         assert_eq!((sides.old.unwrap(), sides.new.unwrap()), (old.clone(), new.clone()));
 
         // Discarding works on the name it has on disk.
         std::fs::rename(Path::new(&d).join("new.txt"), Path::new(&d).join("again.txt")).unwrap();
         write(&d, "again.txt", new.clone() + "more\nless\n");
-        let sides = file_sides(&d, DiffSource::Unstaged, "again.txt", None).unwrap();
+        let sides = file_sides(&d, DiffSource::Unstaged, "again.txt", None, None).unwrap();
         assert_eq!((sides.old.unwrap(), sides.new.unwrap()), (new.clone(), new.clone() + "more\nless\n"));
         apply(&d, "again.txt", Discard, &["+more"]);
         same(disk(&d, "again.txt"), (new + "less\n").as_bytes());
@@ -601,12 +601,12 @@ mod tests {
         write(&d, "f.txt", "a\r\nB\r\nc\r\n");
         apply(&d, "f.txt", Stage, &["+c"]);
         same(index(&d, "f.txt"), b"a\nb\nc\n");
-        let sides = file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        let sides = file_sides(&d, DiffSource::Unstaged, "f.txt", None, None).unwrap();
         assert_eq!((sides.old.unwrap().as_str(), sides.new.unwrap().as_str()), ("a\nb\nc\n", "a\nB\nc\n"));
         apply(&d, "f.txt", Discard, &["-b", "+B"]);
         same(disk(&d, "f.txt"), b"a\r\nb\r\nc\r\n");
         write(&d, "n.txt", "1\r\n2\r\n");
-        assert_eq!(file_sides(&d, DiffSource::Unstaged, "n.txt", None).unwrap().new.unwrap(), "1\n2\n");
+        assert_eq!(file_sides(&d, DiffSource::Unstaged, "n.txt", None, None).unwrap().new.unwrap(), "1\n2\n");
         apply(&d, "n.txt", Stage, &["+2"]);
         same(index(&d, "n.txt"), b"2\n");
 
@@ -615,7 +615,7 @@ mod tests {
         let d = committed("autocrlf", "f.txt", b"a\nb\n");
         git(&d, &["config", "core.autocrlf", "true"]).unwrap();
         write(&d, "f.txt", "a\r\nB\r\n");
-        assert_eq!(file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap().new.unwrap(), "a\nB\n");
+        assert_eq!(file_sides(&d, DiffSource::Unstaged, "f.txt", None, None).unwrap().new.unwrap(), "a\nB\n");
         apply(&d, "f.txt", Stage, &["-b", "+B"]);
         same(index(&d, "f.txt"), b"a\nB\n");
     }
@@ -637,7 +637,7 @@ mod tests {
             let last = hunk.lines.len() - 1;
             apply_lines(&d, "f.txt", &[LinePick { hunk: 0, fingerprint: hunk.fingerprint, lines: Some(vec![last]) }], action, OPTS).unwrap();
             same(if matches!(action, Discard) { disk(&d, "f.txt") } else { index(&d, "f.txt") }, want);
-            assert!(file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap().new.is_none());
+            assert!(file_sides(&d, DiffSource::Unstaged, "f.txt", None, None).unwrap().new.is_none());
         }
     }
 
@@ -747,7 +747,7 @@ mod tests {
         all(&d, "f.txt", Stage);
         assert!(git(&d, &["ls-files", "-s", "f.txt"]).unwrap().starts_with("100644"));
         // With only the permissions left, both sides are the same text.
-        let sides = file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        let sides = file_sides(&d, DiffSource::Unstaged, "f.txt", None, None).unwrap();
         assert_eq!((sides.old.as_deref(), sides.new.as_deref()), (Some("A\nb\nc\n"), Some("A\nb\nc\n")));
         // A new file keeps its own.
         write(&d, "run.sh", "one\ntwo\n");
@@ -802,7 +802,7 @@ mod tests {
         stage_all(&d).unwrap();
         commit(&d, "second", false).unwrap();
         let head = git(&d, &["rev-parse", "HEAD"]).unwrap();
-        let in_commit = |opts| shape(file_diff(&d, DiffSource::Commit, "f.txt", Some(&head), opts).unwrap());
+        let in_commit = |opts| shape(file_diff(&d, DiffSource::Commit, "f.txt", Some(&head), None, opts).unwrap());
         assert_eq!(in_commit(DiffOpts::default()), [8, 8]);
         assert_eq!(in_commit(DiffOpts { context: 1000, ignore_whitespace: true }), [51]);
 
@@ -817,7 +817,7 @@ mod tests {
         stage_all(&d).unwrap();
         write(&d, "f.txt", "worktree\n");
         let sides = |source, file: &str, commit: Option<&str>| {
-            let s = file_sides(&d, source, file, commit).unwrap();
+            let s = file_sides(&d, source, file, commit, None).unwrap();
             (s.old, s.new)
         };
         let text = |t: &str| Some(t.to_string());
@@ -863,6 +863,6 @@ mod tests {
         }
         same(disk(&d, "f.txt"), &before);
         assert!(working_status(&d).unwrap().conflicted.len() == 1);
-        assert_eq!(file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap().new.unwrap().as_bytes(), before);
+        assert_eq!(file_sides(&d, DiffSource::Unstaged, "f.txt", None, None).unwrap().new.unwrap().as_bytes(), before);
     }
 }
