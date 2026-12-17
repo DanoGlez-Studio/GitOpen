@@ -16,7 +16,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.1.1 | Dos fallos: lados cambiados en el rebase y `PATH` de la app | Pequeño | Hecha en la 0.2.1 |
 | 0.2.0 | Submódulos | Grande | Hecha |
 | 0.3.0 | Actualizaciones automáticas, CSP y tests de interfaz | Medio | Hecha |
-| 0.4.0 | Diff con sintaxis, palabras cambiadas y lado a lado | Grande | Pendiente |
+| 0.4.0 | Diff con sintaxis, palabras cambiadas y lado a lado | Grande | Hecha |
 | 0.5.0 | Preparar y descartar líneas sueltas | Medio | Pendiente |
 | 0.6.0 | Deshacer la última acción y ver el reflog | Grande | Pendiente |
 | 0.7.0 | Interfaz en inglés y español | Grande | Pendiente |

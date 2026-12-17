@@ -15,6 +15,8 @@ export default defineConfig(() => ({
   // The WebView of older systems (macOS 11, Linux) doesn't read newer CSS syntax,
   // such as ranges in media queries.
   build: { cssTarget: ["safari14", "chrome100"] },
+  // Keeps each language in a file of its own, loaded when it is needed.
+  worker: { format: "es" },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

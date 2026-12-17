@@ -3,13 +3,14 @@ mod git;
 mod graph;
 mod history;
 mod ops;
+mod patch;
 mod submodules;
 mod worktree;
 
 use git::Result;
-use ops::HunkAction;
+use ops::{HunkAction, LinePick};
 use submodules::{Follow, following};
-use worktree::DiffSource;
+use worktree::{DiffOpts, DiffSource};
 
 // Commands run off the main thread (`async`), so a large repo or a slow
 // network never freezes the window.
@@ -45,8 +46,19 @@ async fn working_status(path: String) -> Result<worktree::WorkingStatus> {
 }
 
 #[tauri::command]
-async fn file_diff(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileDiff> {
-    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref())).await
+async fn file_diff(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    opts: Option<DiffOpts>,
+) -> Result<worktree::FileDiff> {
+    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), opts.unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn file_sides(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileSides> {
+    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref())).await
 }
 
 #[tauri::command]
@@ -84,9 +96,9 @@ fn discard(path: String, files: Vec<String>) -> Result<()> {
     ops::discard(&path, &files)
 }
 
-#[tauri::command(async)]
-fn apply_hunk(path: String, file: String, hunk: usize, action: HunkAction) -> Result<()> {
-    ops::apply_hunk(&path, &file, hunk, action)
+#[tauri::command]
+async fn apply_lines(path: String, file: String, picks: Vec<LinePick>, action: HunkAction, opts: Option<DiffOpts>) -> Result<()> {
+    blocking(move || ops::apply_lines(&path, &file, &picks, action, opts.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -298,6 +310,7 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         commit_detail,
         working_status,
         file_diff,
+        file_sides,
         stash_list,
         head_message,
         stage,
@@ -305,7 +318,7 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         unstage,
         unstage_all,
         discard,
-        apply_hunk,
+        apply_lines,
         commit,
         checkout,
         checkout_commit,

@@ -131,6 +131,13 @@ export interface WorkingStatus {
 
 export type DiffSource = "unstaged" | "staged" | "commit";
 
+export interface DiffOpts {
+  /** Unchanged lines around each change, 3 by default. A large number gives the whole file. */
+  context?: number;
+  /** Such a diff is only for reading: `applyLines` refuses it. */
+  ignoreWhitespace?: boolean;
+}
+
 export interface DiffLine {
   /** Conflict views also use "<" (ours), ">" (theirs), "|" (base) and "=" (marker lines). */
   kind: "+" | "-" | " " | "\\" | "<" | ">" | "|" | "=";
@@ -141,6 +148,8 @@ export interface DiffLine {
 
 export interface DiffHunk {
   header: string;
+  /** Changes when the hunk does; `applyLines` needs the one of the diff on screen. */
+  fingerprint: string;
   lines: DiffLine[];
 }
 
@@ -166,6 +175,20 @@ export interface FileDiff {
   hunks: DiffHunk[];
   additions: number;
   deletions: number;
+}
+
+/** Full text of each version a diff compares; null if it doesn't exist or isn't text that can be shown. */
+export interface FileSides {
+  old: string | null;
+  new: string | null;
+}
+
+/** What to apply of one hunk. */
+export interface LinePick {
+  hunk: number;
+  fingerprint: string;
+  /** Positions in the hunk's `lines`; leave it out for the whole hunk. */
+  lines?: number[];
 }
 
 export interface StashEntry {
@@ -274,8 +297,10 @@ export const api = {
   initialPath: () => call<string | null>("initial_path"),
 
   workingStatus: (path: string) => call<WorkingStatus>("working_status", { path }),
-  fileDiff: (path: string, source: DiffSource, file: string, commit?: string) =>
-    call<FileDiff>("file_diff", { path, source, file, commit }),
+  fileDiff: (path: string, source: DiffSource, file: string, commit?: string, opts?: DiffOpts) =>
+    call<FileDiff>("file_diff", { path, source, file, commit, opts }),
+  fileSides: (path: string, source: DiffSource, file: string, commit?: string) =>
+    call<FileSides>("file_sides", { path, source, file, commit }),
   stashList: (path: string) => call<StashEntry[]>("stash_list", { path }),
   headMessage: (path: string) => call<string>("head_message", { path }),
 
@@ -284,8 +309,9 @@ export const api = {
   unstage: (path: string, files: string[]) => call("unstage", { path, files }),
   unstageAll: (path: string) => call("unstage_all", { path }),
   discard: (path: string, files: string[]) => call("discard", { path, files }),
-  applyHunk: (path: string, file: string, hunk: number, action: HunkAction) =>
-    call("apply_hunk", { path, file, hunk, action }),
+  /** `opts` must be the ones of the diff the picks come from. */
+  applyLines: (path: string, file: string, picks: LinePick[], action: HunkAction, opts?: DiffOpts) =>
+    call("apply_lines", { path, file, picks, action, opts }),
   commit: (path: string, message: string, amend: boolean) => call<string>("commit", { path, message, amend }),
 
   checkout: (path: string, branch: string, remote: boolean) => call<SubmoduleFollow>("checkout", { path, branch, remote }),

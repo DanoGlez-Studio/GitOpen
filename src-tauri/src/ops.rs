@@ -7,8 +7,9 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use crate::git::Result;
+use crate::patch;
 use crate::submodules;
-use crate::worktree::{self, DiffSource, Gone};
+use crate::worktree::{self, DiffOpts, DiffSource, Gone};
 
 fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
@@ -101,13 +102,13 @@ pub fn git(dir: &str, args: &[&str]) -> Result<String> {
     finish(out)
 }
 
-fn git_stdin(dir: &str, args: &[&str], input: &str) -> Result<String> {
+fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String> {
     let mut child = git_command(dir)
         .args(args)
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("No se pudo ejecutar git ({e})"))?;
-    child.stdin.take().unwrap().write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+    child.stdin.take().unwrap().write_all(input).map_err(|e| e.to_string())?;
     finish(child.wait_with_output().map_err(|e| e.to_string())?)
 }
 
@@ -200,18 +201,36 @@ pub enum HunkAction {
     Discard,
 }
 
-pub fn apply_hunk(dir: &str, file: &str, hunk: usize, action: HunkAction) -> Result<()> {
-    let source = match action {
-        HunkAction::Stage | HunkAction::Discard => DiffSource::Unstaged,
-        HunkAction::Unstage => DiffSource::Staged,
+/// What to apply of one hunk of the diff on screen.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinePick {
+    pub hunk: usize,
+    /// The hunk's `fingerprint` when the user saw it.
+    pub fingerprint: String,
+    /// Positions in the hunk's `lines`; `None` is the whole hunk.
+    pub lines: Option<Vec<usize>>,
+}
+
+/// Stage, unstage or discard some lines of a file. `opts` must be the ones of the
+/// diff on screen: they decide what each hunk is.
+pub fn apply_lines(dir: &str, file: &str, picks: &[LinePick], action: HunkAction, opts: DiffOpts) -> Result<()> {
+    if opts.ignore_whitespace {
+        return Err("Con los espacios ignorados, el diff no se puede aplicar por partes. Vuelve a mostrarlos e inténtalo de nuevo.".into());
+    }
+    let (source, mut args) = match action {
+        HunkAction::Stage => (DiffSource::Unstaged, vec!["apply", "--cached"]),
+        HunkAction::Unstage => (DiffSource::Staged, vec!["apply", "--cached", "-R"]),
+        HunkAction::Discard => (DiffSource::Unstaged, vec!["apply", "-R"]),
     };
-    let patch = worktree::hunk_patch(dir, source, file, hunk)?;
-    let args: &[&str] = match action {
-        HunkAction::Stage => &["apply", "--cached", "--whitespace=nowarn", "-"],
-        HunkAction::Unstage => &["apply", "--cached", "-R", "--whitespace=nowarn", "-"],
-        HunkAction::Discard => &["apply", "-R", "--whitespace=nowarn", "-"],
-    };
-    git_stdin(dir, args, &patch).map(drop)
+    let patch = patch::build(dir, source, file, picks, !matches!(action, HunkAction::Stage), opts)?;
+    args.push("--whitespace=nowarn");
+    if opts.context == 0 {
+        // git refuses changes without lines around them unless told they are on purpose.
+        args.push("--unidiff-zero");
+    }
+    args.push("-");
+    git_stdin(dir, &args, &patch).map(drop)
 }
 
 pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
@@ -222,7 +241,7 @@ pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
     if amend {
         args.push("--amend");
     }
-    git_stdin(dir, &args, message)?;
+    git_stdin(dir, &args, message.as_bytes())?;
     git(dir, &["rev-parse", "HEAD"])
 }
 
@@ -518,11 +537,11 @@ pub fn init(dir: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::worktree::{file_diff, working_status};
 
-    fn repo(name: &str) -> String {
+    pub(crate) fn repo(name: &str) -> String {
         let dir = std::env::temp_dir().join(format!("gitopen-ops-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -536,7 +555,7 @@ mod tests {
         d
     }
 
-    fn write(dir: &str, file: &str, text: &str) {
+    pub(crate) fn write(dir: &str, file: &str, text: impl AsRef<[u8]>) {
         std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
     }
 
@@ -569,6 +588,12 @@ mod tests {
 
         commit(&d, "First, amended", true).unwrap();
         assert_eq!(crate::worktree::head_message(&d).unwrap(), "First, amended");
+    }
+
+    fn apply_hunk(dir: &str, file: &str, hunk: usize, action: HunkAction) {
+        let source = if matches!(action, HunkAction::Unstage) { DiffSource::Staged } else { DiffSource::Unstaged };
+        let fingerprint = file_diff(dir, source, file, None, DiffOpts::default()).unwrap().hunks[hunk].fingerprint.clone();
+        apply_lines(dir, file, &[LinePick { hunk, fingerprint, lines: None }], action, DiffOpts::default()).unwrap();
     }
 
     #[test]
@@ -611,21 +636,21 @@ mod tests {
         commit(&d, "base", false).unwrap();
 
         // Two changes far apart make two hunks.
-        write(&d, "f.txt", &base.replace("line 2\n", "line 2 changed\n").replace("line 28\n", "line 28 changed\n"));
-        let diff = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        write(&d, "f.txt", base.replace("line 2\n", "line 2 changed\n").replace("line 28\n", "line 28 changed\n"));
+        let diff = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
         assert_eq!(diff.hunks.len(), 2);
 
-        apply_hunk(&d, "f.txt", 1, HunkAction::Stage).unwrap();
-        let staged = file_diff(&d, DiffSource::Staged, "f.txt", None).unwrap();
+        apply_hunk(&d, "f.txt", 1, HunkAction::Stage);
+        let staged = file_diff(&d, DiffSource::Staged, "f.txt", None, DiffOpts::default()).unwrap();
         assert_eq!(staged.hunks.len(), 1);
         assert!(staged.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
-        assert_eq!(file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap().hunks.len(), 1);
+        assert_eq!(file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap().hunks.len(), 1);
 
-        apply_hunk(&d, "f.txt", 0, HunkAction::Unstage).unwrap();
+        apply_hunk(&d, "f.txt", 0, HunkAction::Unstage);
         assert!(working_status(&d).unwrap().staged.is_empty());
 
-        apply_hunk(&d, "f.txt", 0, HunkAction::Discard).unwrap();
-        let left = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        apply_hunk(&d, "f.txt", 0, HunkAction::Discard);
+        let left = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
         assert_eq!(left.hunks.len(), 1);
         assert!(left.hunks[0].lines.iter().any(|l| l.text == "line 28 changed"));
     }
@@ -654,7 +679,7 @@ mod tests {
         assert_eq!(st.conflicted[0].path, "f.txt");
         assert!(st.prepared_message.unwrap().contains("feature"));
 
-        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None).unwrap();
+        let view = file_diff(&d, DiffSource::Unstaged, "f.txt", None, DiffOpts::default()).unwrap();
         assert!(view.conflict);
         let kinds: String = view.hunks[0].lines.iter().map(|l| l.kind.as_str()).collect();
         assert_eq!(kinds, "=<=>=");
@@ -763,7 +788,7 @@ mod tests {
                 let stopped = if op == "merge" { merge(&d, "main", false) } else { rebase(&d, "main") };
                 assert!(stopped.is_err());
                 assert_eq!(working_status(&d).unwrap().conflicted[0].gone, Some(gone));
-                assert_eq!(file_diff(&d, DiffSource::Unstaged, "[a].txt", None).unwrap().gone, Some(gone));
+                assert_eq!(file_diff(&d, DiffSource::Unstaged, "[a].txt", None, DiffOpts::default()).unwrap().gone, Some(gone));
                 resolve(&d, "[a].txt", side).unwrap();
                 assert_eq!(std::path::Path::new(&d).join("[a].txt").exists(), side == keep, "{op} {side}");
                 if side == keep {
@@ -792,7 +817,7 @@ mod tests {
         let st = working_status(&d).unwrap();
         let old = st.conflicted.iter().find(|e| e.path == "old.txt").unwrap();
         assert_eq!(old.gone, Some(Gone::Both));
-        assert!(file_diff(&d, DiffSource::Unstaged, "old.txt", None).unwrap().conflict);
+        assert!(file_diff(&d, DiffSource::Unstaged, "old.txt", None, DiffOpts::default()).unwrap().conflict);
         for e in &st.conflicted {
             resolve(&d, &e.path, "ours").unwrap();
         }

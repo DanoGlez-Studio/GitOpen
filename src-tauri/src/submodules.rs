@@ -450,7 +450,7 @@ fn remove_folder(root: &Path, folder: &Path) {
 mod tests {
     use super::*;
     use crate::ops;
-    use crate::worktree::{DiffSource, file_diff, working_status};
+    use crate::worktree::{DiffOpts, DiffSource, file_diff, working_status};
 
     fn identity(d: &str) {
         for (key, value) in [
@@ -643,17 +643,17 @@ mod tests {
         assert_eq!(st.unstaged.len(), 1);
         assert_eq!(st.unstaged[0].submodule, Some(change));
 
-        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert!(d.known && d.change.dirty && d.removed.is_empty());
         assert_eq!(d.added.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["a.txt: two"]);
 
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.to.as_ref(), d.change.dirty), (Some(&s.v2), false));
         ops::unstage(&s.app, &["vendor/my lib".into()]).unwrap();
 
         let next = git(&s.app, &["rev-parse", "next"]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next)).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next), DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.from, d.change.to), (Some(s.v1.clone()), Some(s.v2.clone())));
         let files = crate::git::commit_detail(&s.app, &next).unwrap().files;
         assert!(files[0].submodule && files[0].additions == 0);
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!((info.state, info.checked_out), (State::Conflicted, Some(v3.clone())));
         let conflicted: Vec<_> = working_status(&s.app).unwrap().conflicted.into_iter().map(|e| e.path).collect();
         assert_eq!(conflicted, ["readme.txt", "vendor/my lib"]);
-        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None).err().unwrap(), CONFLICT_HELP);
+        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).err().unwrap(), CONFLICT_HELP);
         assert_eq!(ops::resolve(&s.app, "vendor/my lib", "ours").unwrap_err(), CONFLICT_HELP);
         ops::resolve(&s.app, "readme.txt", "ours").unwrap();
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();

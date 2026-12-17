@@ -921,14 +921,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               state={status.state}
               version={version}
               onClose={() => setDiff(null)}
-              onHunk={(i, action) => {
-                if (action === "discard") {
-                  ui.confirm({ title: "¿Descartar este bloque?", message: "Los cambios de este bloque se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }).then(
-                    (ok) => {
-                      if (ok) run(() => api.applyHunk(path, diff.file, i, action));
-                    },
-                  );
-                } else run(() => api.applyHunk(path, diff.file, i, action));
+              onApply={async (picks, action) => {
+                if (action === "discard" && !(await ui.confirm({ title: "¿Descartar este bloque?", message: "Los cambios de este bloque se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }))) return;
+                run(() => api.applyLines(path, diff.file, picks, action));
               }}
               onFileView={(tab) => openFileView(diff.file, tab)}
               onReveal={() => revealFile(diff.file)}
