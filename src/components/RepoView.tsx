@@ -1,21 +1,25 @@
-import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
 import { CompareTarget, branchRef, headRef, olderFirst, tagRef } from "../compare";
 import { CommandError } from "../errors";
 import { commitWebUrl, requestFor } from "../forge";
+import { activeFilter, ALL_BRANCHES, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
 import { HOSTS } from "../hosts";
 import { Key, t, tx } from "../i18n";
+import { EMPTY_QUERY, useSearch } from "../search";
 import { undoLabel } from "../undo";
-import { isReading, readRepo } from "../readRepo";
+import { isReading, OnScreen, readRepo, RepoData } from "../readRepo";
 import { ActivityView } from "./ActivityView";
-import { CommitGraph, WIP } from "./CommitGraph";
+import { CommitGraph, GraphView, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel, PanelSkeleton } from "./CommitPanel";
 import { ComparePanel, CompareView, useComparison } from "./CompareView";
 import { DiffTarget, DiffView, inHistory } from "./DiffView";
 import { FileTab, FileView } from "./FileView";
+import { GraphFilter } from "./GraphFilter";
 import { RebaseDialog } from "./RebaseDialog";
+import { SearchView } from "./SearchView";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
 import { restoreLabel, StashPanel } from "./StashPanel";
 import { Icon } from "./icons";
@@ -60,7 +64,7 @@ interface News {
 
 interface RepoRead {
   info: RepoInfo;
-  log: CommitLog;
+  log: History;
 }
 
 // Toasts outlive the view that showed them, since each tab mounts its own: they
@@ -78,7 +82,6 @@ interface Props {
 export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const ui = useUI();
   const [info, setInfo] = useState<RepoInfo | null>(null);
-  const [log, setLog] = useState<CommitLog | null>(null);
   const [status, setStatus] = useState<WorkingStatus | null>(null);
   const [stashes, setStashes] = useState<StashEntry[]>([]);
   const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
@@ -108,7 +111,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   onLoadedRef.current = onLoaded;
   const statusKey = useRef("");
   const [fresh, setFresh] = useState<string[]>([]);
-  const last = useRef<RepoRead | null>(null);
+  const [log, reader] = useHistory(path, () => load());
+  const data = useRef<RepoData | null>(null);
+  const read = (): RepoRead | null => data.current && reader.current && { info: data.current.info, log: reader.current };
+  const [refFilter, setRefFilter] = useStored<RefFilter>(`gitopen.graph.${path}`, ALL_BRANCHES);
+  const graphView = useRef<GraphView>({ row: 0, id: null, shift: 0, revealed: null });
+  const search = useSearch(path);
+  const [searching, setSearching] = useState(false);
 
   const mounted = useRef(false);
   useEffect(() => {
@@ -128,58 +137,77 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     return isNew ? info : null;
   }, [path]);
 
+  const onScreen = useRef<() => OnScreen>(null!);
+  onScreen.current = () => ({
+    last: data.current,
+    filter: refFilter,
+    // What is on screen and selected; while searching, everything that was being searched.
+    keep: [graphView.current.id, selected, query && lastOf(reader.current)?.id].filter((id): id is string => !!id && !!commitOf(reader.current, id)),
+  });
+
   const load = useCallback(async (fresh = true) => {
     readUndo();
     try {
-      const [i, l, s, st, subs] = await readRepo(path, fresh);
+      const now = await readRepo(path, fresh, () => onScreen.current());
       // The tab was closed while reading: don't bring it back.
       if (!mounted.current) return false;
-      setInfo(i);
-      setLog(l);
-      setStatus(s);
-      statusKey.current = JSON.stringify(s);
-      setStashes(st);
-      setSubmodules(subs);
+      data.current = now;
+      setInfo(now.info);
+      reader.show(now.history);
+      setStatus(now.status);
+      statusKey.current = JSON.stringify(now.status);
+      setStashes(now.stashes);
+      setSubmodules(now.submodules);
       setError(null);
       setVersion((v) => v + 1);
-      last.current = { info: i, log: l };
-      onLoadedRef.current(i, l.commits.find((c) => c.id === i.headTarget)?.graph.color);
+      onLoadedRef.current(now.info, commitOf(now.history, now.info.headTarget)?.graph.color);
       return true;
     } catch (e) {
       if (mounted.current) setError(String(e));
       return false;
     }
-  }, [path, readUndo]);
+  }, [path, readUndo, reader]);
 
   useEffect(() => {
     load(false);
   }, [load]);
+
+  // Another filter is another graph. `afterFilter` goes to the commit that the one before was hiding.
+  const afterFilter = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data.current) return;
+    load().then(() => {
+      if (afterFilter.current && mounted.current) pickRef.current(afterFilter.current);
+      afterFilter.current = null;
+    });
+  }, [refFilter, load]);
 
   /**
    * Reload, and find out which commits the remote branches have that they didn't in `before`.
    * Null if there are none; undefined if there is no telling (the reload failed, or the tab was closed).
    */
   const loadNews = useCallback(async (before: RepoRead | null): Promise<News | null | undefined> => {
-    const read = await load();
-    const after = last.current;
-    if (!read || !before || !after) return undefined;
+    const done = await load();
+    const after = read();
+    if (!done || !before || !after) return undefined;
     const heads = new Map(before.info.remoteBranches.map((b) => [b.name, b.target]));
     const moved = after.info.remoteBranches.filter((b) => heads.get(b.name) !== b.target);
     // From the new heads back to what was there. A merge or a rebase made by the pull stays out: it is ours.
-    const known = new Set(before.log.commits.map((c) => c.id));
-    const oldest = before.log.truncated ? before.log.commits[before.log.commits.length - 1]?.time ?? 0 : 0;
-    const byId = new Map(after.log.commits.map((c) => [c.id, c]));
+    const known = before.log.index;
+    const oldest = before.log.commits.length < before.log.total ? lastOf(before.log)?.time ?? 0 : 0;
     const found = new Set<string>();
     const queue = moved.map((b) => b.target);
     for (let id = queue.pop(); id; id = queue.pop()) {
-      const c = byId.get(id);
+      const c = commitOf(after.log, id);
       // Older than anything read before: it was beyond the limit of the history, not new.
       if (!c || known.has(id) || found.has(id) || c.time < oldest) continue;
       found.add(id);
       queue.push(...c.parents);
     }
-    if (found.size === 0) return null;
-    const ids = after.log.commits.filter((c) => found.has(c.id)).map((c) => c.id);
+    // They may be in a branch that the graph doesn't show.
+    if (found.size === 0) return moved.length > 0 && isFiltering(after.log.filter) ? undefined : null;
+    const place = after.log.index;
+    const ids = [...found].sort((a, b) => place.get(a)! - place.get(b)!);
     setFresh(ids);
     return { ids, text: t("repo.newCommits", { n: ids.length, where: moved.length === 1 ? moved[0].name : t("repo.severalBranches", { count: moved.length }) }) };
   }, [load]);
@@ -229,7 +257,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       const minutes = Number(localStorage.getItem("gitopen.autoFetchMinutes") ?? "10");
       if (!minutes || busyRef.current || Date.now() - lastFetch.current < minutes * 60_000) return;
       lastFetch.current = Date.now();
-      const before = last.current;
+      const before = read();
       try {
         await api.fetch(path);
         const news = await loadNews(before);
@@ -307,7 +335,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const remoteName = info?.remotes.length === 1 ? info.remotes[0] : t("repo.theRemotes");
 
   const doFetch = async () => {
-    const before = last.current;
+    const before = read();
     setBusy(t("repo.fetchingFrom", { remote: remoteName }));
     try {
       await api.fetch(path);
@@ -322,7 +350,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   };
 
   const doPull = async (mode = pullMode) => {
-    const before = last.current;
+    const before = read();
     setBusy(t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName }));
     try {
       const follow = await api.pull(path, mode);
@@ -433,8 +461,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   }, [comparison.data]);
 
   // --- Search --------------------------------------------------------------
+  const typed = useDeferredValue(query);
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = typed.trim().toLowerCase();
     if (!q || !log) return null;
     return log.commits.filter(
       (c) =>
@@ -444,23 +473,53 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         c.id.startsWith(q) ||
         c.refs.some((r) => r.name.toLowerCase().includes(q)),
     );
-  }, [query, log]);
+  }, [typed, log]);
   const matchSet = useMemo(() => (matches ? new Set(matches.map((c) => c.id)) : null), [matches]);
 
-  const pick = (id: string) => {
-    if (id.startsWith("tag:")) {
-      const tag = id.slice(4);
-      const c = log?.commits.find((c) => c.refs.some((r) => r.kind === "tag" && r.name === tag));
-      if (!c) return;
-      id = c.id;
+  const picks = useRef(0);
+  const [reaching, setReaching] = useState(false);
+  /** Select a commit, or a tag as `tag:name`, and go to it in the graph. What isn't loaded yet is loaded up to there. */
+  const pick = async (target: string) => {
+    const turn = ++picks.current;
+    const latest = () => turn === picks.current && mounted.current;
+    const tag = target.startsWith("tag:") ? `refs/tags/${target.slice(4)}` : null;
+    const choose = (id: string) => {
+      setSelected(id);
+      setComparing(null);
+      if (diff && inHistory(diff.source) && diff.commit !== id) setDiff(null);
+    };
+    if (!tag) choose(target);
+    setReaching(false);
+    if (commitOf(reader.current, target)) return setReveal({ id: target });
+    const slow = setTimeout(() => latest() && setReaching(true), 150);
+    try {
+      const place = await reader.reach(tag ?? target);
+      if (!place || !latest()) return;
+      if (tag) choose(place.id);
+      if (place.shown) setReveal({ id: place.id });
+      else if (isFiltering(filter) && !stashes.some((s) => s.id === place.id))
+        ui.toast(t("history.notShown"), "info", {
+          actions: [{
+            label: t("history.showAll"),
+            onClick: () => {
+              afterFilter.current = place.id;
+              setRefFilter(ALL_BRANCHES);
+            },
+          }],
+        });
+    } catch (e) {
+      if (latest()) ui.toast(t("history.jumpFailed"), "error", errorToast(e));
+    } finally {
+      clearTimeout(slow);
+      if (latest()) setReaching(false);
     }
-    setSelected(id);
-    setReveal({ id });
-    setComparing(null);
-    if (diff && inHistory(diff.source) && diff.commit !== id) setDiff(null);
   };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
 
   const select = (id: string) => {
+    picks.current++;
+    setReaching(false);
     setSelected(id);
     if (diff && (id === WIP ? inHistory(diff.source) : diff.commit !== id)) setDiff(null);
   };
@@ -723,6 +782,23 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     load();
   };
 
+  const filter = info ? activeFilter(refFilter, info) : ALL_BRANCHES;
+
+  /** What the branch's menu says about the graph. */
+  const graphMenu = (b: BranchInfo, remote: boolean): MenuEntry[] => {
+    const ref = refName(b.name, remote);
+    // Its own remote branch would keep the same commits in the graph.
+    const refs = !remote && b.upstream?.endsWith(`/${b.name}`) ? [ref, refName(b.upstream, true)] : [ref];
+    const only = filter.only.length > 0;
+    return [
+      isShown(filter, ref)
+        ? { label: t("history.hide"), icon: "filter", disabled: !remote && b.isHead && !only, onClick: () => setRefFilter(hideRefs(filter, refs)) }
+        : { label: t("history.show"), icon: "filter", onClick: () => setRefFilter(showRefs(filter, only ? [ref] : refs)) },
+      { label: t("history.onlyThis"), disabled: only && filter.only.length === 1 && filter.only[0] === ref, onClick: () => setRefFilter({ only: [ref], hidden: [] }) },
+      ...(isFiltering(filter) ? [{ label: t("history.showAll"), onClick: () => setRefFilter(ALL_BRANCHES) }] : []),
+    ];
+  };
+
   const branchMenu = (e: React.MouseEvent, b: BranchInfo, remote: boolean): void => {
     const isHead = !remote && b.isHead;
     const items: MenuEntry[] = [
@@ -755,7 +831,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         onClick: () => createRequest(b),
       });
     }
-    items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
+    items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-", ...graphMenu(b, remote), "-");
     if (remote) {
       items.push({
         label: t("repo.deleteFromRemote"),
@@ -844,7 +920,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const commitMenu = (e: MenuPoint, c: { id: string; summary: string; parents?: string[] }) => {
     const short = c.id.slice(0, 7);
     const isHead = c.id === info?.headTarget;
-    const parents = c.parents ?? log?.commits.find((x) => x.id === c.id)?.parents ?? [];
+    const parents = c.parents ?? commitOf(log, c.id)?.parents ?? [];
     const url = webUrl(c.id);
     const host = url ? new URL(url).hostname.replace(/^www\./, "") : "";
     ui.menu(e, [
@@ -952,7 +1028,6 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     doPush(force);
   };
 
-  const lanes = useMemo(() => new Map(log?.commits.map((c) => [c.id, c.graph.color])), [log]);
   const ready = info !== null && log !== null && status !== null;
 
   const toolbar = (
@@ -981,6 +1056,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         setDiff(null);
         setFileView(null);
         setComparing(null);
+        setSearching(false);
         setActivity(true);
       }}
       onRefresh={() => run(async () => {}, undefined, { label: t("repo.refreshing") })}
@@ -990,6 +1066,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       matches={matches && matches.length}
       matchIndex={matchIndex}
       onJump={jumpMatch}
+      loaded={log && log.commits.length < log.total ? log.commits.length : null}
+      searching={searching && !diff && !fileView}
+      onSearchAll={() => {
+        // What was typed in the quick search is a good start.
+        if (search.phase === "idle" && query.trim()) search.setQuery({ ...EMPTY_QUERY, ...search.query, message: query.trim() });
+        setDiff(null);
+        setFileView(null);
+        setActivity(false);
+        setSearching(!searching || !!diff || !!fileView);
+      }}
     />
   );
 
@@ -1091,7 +1177,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           stashes={stashes}
           submodules={submodules}
           conflicts={status.conflicted.length}
-          laneOf={(id) => lanes.get(id)}
+          laneOf={(id) => commitOf(log, id)?.graph.color}
+          inGraph={(branch, remote) => isShown(filter, refName(branch, remote))}
           onPick={pick}
           onCheckout={checkout}
           onBranchMenu={branchMenu}
@@ -1179,6 +1266,17 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             />
           ) : comparing ? (
             <CompareView target={comparing} info={info} state={comparison} onChange={setComparing} onClose={() => setComparing(null)} onPick={pick} />
+          ) : searching ? (
+            <SearchView
+              search={search}
+              selected={selected}
+              onClose={() => setSearching(false)}
+              onOpen={select}
+              onPick={(id) => {
+                setSearching(false);
+                pick(id);
+              }}
+            />
           ) : empty && wipFiles === 0 ? (
             <EmptyState
               title={t("repo.noCommits")}
@@ -1194,9 +1292,12 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             </EmptyState>
           ) : (
             <>
+              <GraphFilter filter={filter} onShowAll={() => setRefFilter(ALL_BRANCHES)} />
               {columns}
               <CommitGraph
-                commits={log.commits}
+                log={log}
+                view={graphView}
+                onNeed={(index) => reader.need(index, (e, retry) => ui.toast(t("history.loadFailed"), "error", { ...errorToast(e), actions: [{ label: t("history.retry"), onClick: retry }] }))}
                 headTarget={info.headTarget}
                 headName={info.head}
                 fresh={fresh}
@@ -1212,7 +1313,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 onActivate={activate}
                 key={path}
               />
-              {log.truncated && <div className="history-foot">{t("repo.truncated", { count: log.commits.length })}</div>}
+              {reaching && <div className="history-foot" role="status">{t("history.loading")}</div>}
             </>
           )}
         </main>
@@ -1251,7 +1352,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
             onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: t("repo.viewChanges"), onClick: () => setDiff({ source: "commit", file: f.path, commit: selected }) }, "-"])}
             onMenu={(e) => {
-              const c = log.commits.find((x) => x.id === selected);
+              const c = commitOf(log, selected);
               commitMenu(below(e.currentTarget, "right"), c ?? { id: selected, summary: "" });
             }}
           />

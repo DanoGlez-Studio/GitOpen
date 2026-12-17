@@ -62,4 +62,8 @@ export const errors = {
   conflictTooLarge: "El archivo es demasiado grande para editarlo aquí.",
   conflictChangedOnDisk: "El archivo ha cambiado en el disco desde que lo abriste. No se ha sobrescrito.",
   imageTooLarge: "La imagen pesa más de {limit} MB, así que no se muestra.",
+  historyChanged: "El historial ha cambiado mientras se leía.",
+  searchEmpty: "Rellena al menos un campo para buscar.",
+  searchBadDate: "Esa fecha no es válida.",
+  searchBadRegex: "La expresión regular no es válida.",
 } as const;

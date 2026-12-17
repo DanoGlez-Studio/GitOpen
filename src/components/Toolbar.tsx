@@ -76,6 +76,10 @@ interface Props {
   /** Position among the matches, from 0; -1 before jumping to one. */
   matchIndex: number;
   onJump: (dir: 1 | -1) => void;
+  /** The quick search only goes through this many commits, if there are more. */
+  loaded: number | null;
+  searching: boolean;
+  onSearchAll: () => void;
 }
 
 export function Toolbar(p: Props) {
@@ -172,13 +176,16 @@ export function Toolbar(p: Props) {
             <kbd>{shortcut("F")}</kbd>
           ) : (
             <>
-              <span role="status">{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
+              <span role="status" title={p.loaded === null ? undefined : t("history.loadedOnly", { count: p.loaded })}>{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
               <IconButton icon="chevron-up" label={t("panels.previousMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(-1)} />
               <IconButton icon="chevron-down" label={t("panels.nextMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(1)} />
             </>
           )}
         </div>
       </div>
+      <button className="tool icon-only" onClick={p.onSearchAll} disabled={!p.ready} title={t("history.searchAll")} aria-label={t("history.searchAll")} aria-pressed={p.searching}>
+        <Icon name="filter" />
+      </button>
       <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
         <Icon name="refresh-cw" />
       </button>

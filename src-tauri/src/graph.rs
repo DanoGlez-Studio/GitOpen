@@ -6,10 +6,10 @@
 //! frontend only has to draw them.
 
 use git2::Oid;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 /// Vertical anchor inside a row: 0 = top edge, 1 = middle (the dot), 2 = bottom edge.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
     pub from_col: usize,
     pub from_y: u8,
@@ -18,7 +18,15 @@ pub struct Segment {
     pub color: usize,
 }
 
-#[derive(Serialize, Clone, Debug)]
+/// As a list, without names: there are thousands of them in a long history, and
+/// the names alone were most of what the interface had to read.
+impl Serialize for Segment {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (self.from_col, self.from_y, self.to_col, self.to_y, self.color).serialize(s)
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct GraphRow {
     pub column: usize,
     pub color: usize,

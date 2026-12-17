@@ -64,4 +64,8 @@ export const errors: Same<typeof spanish> = {
   conflictTooLarge: "The file is too big to edit here.",
   conflictChangedOnDisk: "The file has changed on disk since you opened it. It was not overwritten.",
   imageTooLarge: "The image is over {limit} MB, so it isn't shown.",
+  historyChanged: "The history changed while it was being read.",
+  searchEmpty: "Fill in at least one field to search.",
+  searchBadDate: "That date is not valid.",
+  searchBadRegex: "The regular expression is not valid.",
 };

@@ -6,8 +6,10 @@ mod git;
 mod graph;
 mod history;
 mod images;
+mod log;
 mod ops;
 mod patch;
+mod search;
 mod stash;
 mod submodules;
 mod undo;
@@ -40,8 +42,20 @@ async fn repo_info(path: String) -> Result<git::RepoInfo> {
 }
 
 #[tauri::command]
-async fn commit_log(path: String, limit: Option<usize>) -> Result<git::CommitLog> {
-    blocking(move || git::commit_log(&path, limit.unwrap_or(5000))).await
+async fn commit_log(path: String, filter: Option<log::RefFilter>, refs: Option<String>, from: Option<usize>, count: Option<usize>) -> Result<log::CommitLog> {
+    blocking(move || log::commit_log(&path, &filter.unwrap_or_default(), refs.as_deref(), from.unwrap_or(0), count.unwrap_or(5000))).await
+}
+
+/// Where these commits are in the history, loaded or not.
+#[tauri::command]
+async fn commit_places(path: String, filter: Option<log::RefFilter>, refs: String, targets: Vec<String>) -> Result<Vec<Option<log::Place>>> {
+    blocking(move || log::commit_places(&path, &filter.unwrap_or_default(), &refs, &targets)).await
+}
+
+/// While it is the same, the history and the branches don't need to be read again.
+#[tauri::command]
+async fn refs_state(path: String) -> Result<String> {
+    blocking(move || log::refs_state(&path)).await
 }
 
 #[tauri::command]
@@ -390,6 +404,22 @@ async fn reflog(path: String, limit: Option<usize>) -> Result<Vec<undo::ReflogEn
     blocking(move || undo::reflog(&path, limit.unwrap_or(500))).await
 }
 
+/// Look for commits in the whole history. The results come with `search_next`.
+#[tauri::command]
+async fn search_start(path: String, query: search::Query) -> Result<u64> {
+    blocking(move || search::start(&path, &query)).await
+}
+
+#[tauri::command]
+async fn search_next(id: u64) -> Result<search::Found> {
+    blocking(move || search::next(id)).await
+}
+
+#[tauri::command(async)]
+fn search_cancel(id: u64) {
+    search::cancel(id)
+}
+
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -404,6 +434,8 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
     builder.invoke_handler(tauri::generate_handler![
         repo_info,
         commit_log,
+        commit_places,
+        refs_state,
         commit_detail,
         working_status,
         file_diff,
@@ -465,6 +497,9 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         undo_run,
         can_restore,
         reflog,
+        search_start,
+        search_next,
+        search_cancel,
     ])
 }
 

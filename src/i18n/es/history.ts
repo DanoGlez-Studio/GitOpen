@@ -1,0 +1,43 @@
+export const history = {
+  // Graph
+  loading: "Buscando el commit en el historial…",
+  loadFailed: "No se ha podido leer más historial",
+  retry: "Reintentar",
+  jumpFailed: "No se ha podido ir al commit",
+  notShown: "Ese commit no está en las ramas que se ven",
+
+  // Filter by branch
+  hide: "Ocultar del grafo",
+  show: "Mostrar en el grafo",
+  onlyThis: "Ver solo esta rama",
+  showAll: "Mostrar todas",
+  onlyShown: { one: "Solo se ve la rama {names}", other: "Solo se ven las ramas {names}" },
+  hiddenNow: { one: "Rama oculta: {names}", other: "Ramas ocultas: {names}" },
+
+  // Search
+  searchAll: "Buscar en todo el historial",
+  loadedOnly: "Entre los {count} commits cargados. Para buscar en todos, usa el botón de filtros.",
+  message: "Mensaje",
+  author: "Autor",
+  authorHint: "Nombre o correo",
+  since: "Desde",
+  until: "Hasta",
+  file: "Archivo o carpeta",
+  fileHint: "src/app.ts o *.css",
+  text: "Texto añadido o quitado",
+  regex: "Expresión regular",
+  search: "Buscar",
+  cancel: "Cancelar",
+  clear: "Limpiar",
+  start: "Busca en todos los commits",
+  startHint: "Rellena uno o varios campos: salen los commits que cumplen todos.",
+  searching: "Buscando…",
+  found: { one: "{n} commit", other: "{n} commits" },
+  foundSoFar: { one: "{n} commit por ahora…", other: "{n} commits por ahora…" },
+  stopped: { one: "Búsqueda cancelada con {n} commit", other: "Búsqueda cancelada con {n} commits" },
+  nothing: "Ningún commit coincide",
+  nothingHint: "Prueba con menos campos o con un texto más corto.",
+  failed: "No se ha podido buscar",
+  results: "Resultados de la búsqueda",
+  openHint: "Doble clic o Intro para verlo en el grafo",
+} as const;

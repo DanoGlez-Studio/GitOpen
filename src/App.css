@@ -355,7 +355,7 @@ body.resizing * { pointer-events: none; }
 .tool:active:not(:disabled) { transform: scale(.97); }
 .tool:disabled { opacity: .42; }
 .tool > .icon { color: var(--mut); }
-.tool[data-menu-open] { background: var(--bg3); }
+.tool[data-menu-open], .tool[aria-pressed="true"] { background: var(--bg3); }
 .tool.primary { --hl: rgba(255, 255, 255, .12); background: var(--acc); color: var(--acctx); }
 .tool.primary > .icon { color: inherit; }
 .split { display: flex; }

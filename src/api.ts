@@ -29,13 +29,8 @@ export interface RepoInfo {
 }
 
 /** Vertical anchor in a row: 0 top edge, 1 middle (the dot), 2 bottom edge. */
-export interface Segment {
-  from_col: number;
-  from_y: 0 | 1 | 2;
-  to_col: number;
-  to_y: 0 | 1 | 2;
-  color: number;
-}
+type Anchor = 0 | 1 | 2;
+export type Segment = [fromCol: number, fromY: Anchor, toCol: number, toY: Anchor, color: number];
 
 export interface GraphRow {
   column: number;
@@ -62,9 +57,40 @@ export interface CommitRow {
   graph: GraphRow;
 }
 
+/** A page of the history; `history.ts` joins them. */
 export interface CommitLog {
   commits: CommitRow[];
-  truncated: boolean;
+  /** How many commits there are, loaded or not. */
+  total: number;
+  /** State of the references the pages belong to. The next ones have to ask for the same. */
+  refs: string;
+}
+
+/** Which branches the graph shows, by their full name (`refs/heads/main`). */
+export interface RefFilter {
+  /** Only these, if there are any. */
+  only: string[];
+  hidden: string[];
+}
+
+/** A commit, and its position in the graph or null if it isn't there. */
+export interface Place {
+  id: string;
+  index: number | null;
+}
+
+/** What to look for. Empty fields don't count, and the rest have to match all at once. */
+export interface SearchQuery {
+  message: string;
+  author: string;
+  /** Days as `2026-12-31`, both included. */
+  since: string;
+  until: string;
+  /** A path, or a pattern if it has `*` or `?`. */
+  file: string;
+  /** Text that a commit adds or removes, or a regular expression for the lines it changes. */
+  text: string;
+  regex: boolean;
 }
 
 export type FileStatus = "added" | "deleted" | "modified" | "renamed" | "copied" | "typechange";
@@ -410,7 +436,18 @@ export const whenIdle = () => (running === 0 ? Promise.resolve() : new Promise<v
 
 export const api = {
   repoInfo: (path: string) => call<RepoInfo>("repo_info", { path }),
-  commitLog: (path: string, limit?: number) => call<CommitLog>("commit_log", { path, limit }),
+  /** A page that starts at `from`. Without `refs` the history is read as it is now; with them, it fails if it has moved. */
+  commitLog: (path: string, filter: RefFilter, refs: string | null = null, from = 0) => call<CommitLog>("commit_log", { path, filter, refs, from }),
+  /** Where some commits are in the whole history, by id or name. Null for the ones that don't exist. */
+  commitPlaces: (path: string, filter: RefFilter, refs: string, targets: string[]) =>
+    call<(Place | null)[]>("commit_places", { path, filter, refs, targets }),
+  /** While it is the same, the history, the branches and the stashes are too. */
+  refsState: (path: string) => call<string>("refs_state", { path }),
+  /** Starts a search and stops the one this repository had. */
+  searchStart: (path: string, query: SearchQuery) => call<number>("search_start", { path, query }),
+  /** The next results: it waits for them a moment, and there may be none yet. */
+  searchNext: (id: number) => call<{ commits: CommitBrief[]; done: boolean }>("search_next", { id }),
+  searchCancel: (id: number) => call("search_cancel", { id }),
   commitDetail: (path: string, id: string) => call<CommitDetail>("commit_detail", { path, id }),
   initialPath: () => call<string | null>("initial_path"),
 

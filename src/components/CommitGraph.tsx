@@ -1,5 +1,6 @@
-import { CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CommitRow, GraphRow, RefLabel, fullDate, relativeTime } from "../api";
+import { commitOf, History } from "../history";
 import { Key, t, useLanguage } from "../i18n";
 import { laneColor, laneText } from "../lanes";
 import { Icon } from "./icons";
@@ -13,6 +14,8 @@ const STROKE = 3;
 const MIN_LANES = 3;
 const MAX_LANES = 10;
 const OVERSCAN = 12;
+/** Rows left to load below the screen before asking for more. */
+const AHEAD = 1500;
 /** New rows come in one after another, up to this many. */
 const STAGGERED = 8;
 
@@ -39,13 +42,13 @@ function GraphCell({ row, width, isHead, isMerge, belowWip, pop }: CellProps) {
   return (
     <svg className="graph-cell" width={width} height={ROW_HEIGHT} aria-hidden="true">
       {belowWip && <path d={`M${cx} 0V${cy}`} stroke="var(--mut)" strokeWidth={1.6} strokeDasharray="3 3" />}
-      {row.segments.map((s, i) => {
-        const x1 = laneX(s.from_col), y1 = anchorY(s.from_y);
-        const x2 = laneX(s.to_col), y2 = anchorY(s.to_y);
+      {row.segments.map(([fromCol, fromY, toCol, toY, lane], i) => {
+        const x1 = laneX(fromCol), y1 = anchorY(fromY);
+        const x2 = laneX(toCol), y2 = anchorY(toY);
         const d = x1 === x2
           ? `M${x1} ${y1}L${x2} ${y2}`
           : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2},${x2} ${(y1 + y2) / 2},${x2} ${y2}`;
-        return <path key={i} d={d} stroke={laneColor(s.color)} strokeWidth={STROKE} strokeLinecap="round" fill="none" />;
+        return <path key={i} d={d} stroke={laneColor(lane)} strokeWidth={STROKE} strokeLinecap="round" fill="none" />;
       })}
       {isHead && <circle cx={cx} cy={cy} r={11.5} fill="none" stroke={color} strokeOpacity={0.35} strokeWidth={STROKE} />}
       {pop && <circle className="halo" cx={cx} cy={cy} r={8} fill="none" stroke={color} strokeWidth={STROKE} />}
@@ -90,6 +93,17 @@ export interface WipSummary {
   conflicts: number;
 }
 
+/** Where the graph was, for when it comes back from a diff or the history is read again. */
+export interface GraphView {
+  /** The first row on screen, and the commit it has; null if it wasn't loaded or it isn't one. */
+  row: number;
+  id: string | null;
+  /** How much of that row is out of sight. */
+  shift: number;
+  /** The last `reveal` it has gone to. */
+  revealed: { id: string } | null;
+}
+
 interface Handlers {
   onSelect: (id: string) => void;
   /** ⌘ or Ctrl + click: compare it with the selected one. */
@@ -102,7 +116,11 @@ interface Handlers {
 }
 
 interface Props extends Handlers {
-  commits: CommitRow[];
+  log: History;
+  /** Kept by whoever draws the graph, which comes and goes. */
+  view: React.RefObject<GraphView>;
+  /** The commits up to this position are about to be needed. */
+  onNeed: (index: number) => void;
   headTarget: string | null;
   /** The current branch: switching to another one makes its node bounce. */
   headName: string | null;
@@ -189,7 +207,8 @@ function usePop(name: string | null): boolean {
 }
 
 export function CommitGraph(p: Props) {
-  const { commits, headTarget, wip, selected } = p;
+  const { log, headTarget, wip, selected, view } = p;
+  const { commits } = log;
   const scroller = useRef<HTMLDivElement>(null);
   const [firstVisible, setFirstVisible] = useState(0);
   const [viewport, setViewport] = useState({ width: 800, height: 800 });
@@ -198,17 +217,18 @@ export function CommitGraph(p: Props) {
   handlers.current = p;
 
   const offset = wip ? 1 : 0;
-  const total = commits.length + offset;
+  // The ones not loaded yet have their place too, so loading them moves nothing.
+  const total = log.total + offset;
   const hasWip = wip !== null;
 
-  const indexById = useMemo(() => {
-    const m = new Map(commits.map((c, i) => [c.id, i + offset]));
-    if (hasWip) m.set(WIP, 0);
-    return m;
-  }, [commits, offset, hasWip]);
+  const rowOf = (id: string): number | undefined => {
+    if (id === WIP) return wip ? 0 : undefined;
+    return commitOf(log, id) && log.index.get(id)! + offset;
+  };
 
-  const headIndex = useMemo(() => (headTarget ? commits.findIndex((c) => c.id === headTarget) : -1), [commits, headTarget]);
-  const headColumn = headIndex >= 0 ? commits[headIndex].graph.column : 0;
+  const head = commitOf(log, headTarget);
+  const headFirst = !!head && head === commits[0];
+  const headColumn = head?.graph.column ?? 0;
 
   useEffect(() => {
     const el = scroller.current;
@@ -218,17 +238,46 @@ export function CommitGraph(p: Props) {
     return () => ro.disconnect();
   }, []);
 
+  const remember = (el: HTMLElement) => {
+    const row = Math.floor(el.scrollTop / ROW_HEIGHT);
+    Object.assign(view.current, { row, id: commits[row - offset]?.id ?? null, shift: el.scrollTop - row * ROW_HEIGHT });
+    setFirstVisible(row);
+  };
+
+  // Back to where it was: the same commit in the same place, even if others have
+  // come in above it. Only at the very top new commits push the rest down.
+  const drawn = useRef<{ log: History; offset: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const before = drawn.current;
+    drawn.current = { log, offset };
+    if (!el) return;
+    if (before && before.log.index === log.index && before.offset === offset) {
+      // The rows on screen may have just been loaded.
+      if (!view.current.id) remember(el);
+      return;
+    }
+    const { row, id, shift } = view.current;
+    el.scrollTop = (row === 0 ? 0 : ((id ? rowOf(id) : undefined) ?? row)) * ROW_HEIGHT + shift;
+    remember(el);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [log, offset]);
+
   const scrollToIndex = (i: number, center = false) => {
     const el = scroller.current;
     if (!el) return;
     const top = i * ROW_HEIGHT;
     if (top < el.scrollTop || top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
       el.scrollTop = center ? top - el.clientHeight / 3 : top < el.scrollTop ? top : top + ROW_HEIGHT - el.clientHeight;
+      // Without waiting for the browser to say so, which it does late, or never in the background.
+      remember(el);
     }
   };
 
   useEffect(() => {
-    const i = p.reveal ? indexById.get(p.reveal.id) : undefined;
+    if (!p.reveal || p.reveal === view.current.revealed) return;
+    view.current.revealed = p.reveal;
+    const i = rowOf(p.reveal.id);
     if (i !== undefined) scrollToIndex(i, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.reveal]);
@@ -239,7 +288,7 @@ export function CommitGraph(p: Props) {
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const cur = selected ? indexById.get(selected) ?? -1 : -1;
+    const cur = selected ? rowOf(selected) ?? -1 : -1;
     const next = Math.max(0, Math.min(total - 1, cur + (e.key === "ArrowDown" ? 1 : -1)));
     const id = idAt(next);
     if (!id) return;
@@ -251,20 +300,28 @@ export function CommitGraph(p: Props) {
   const first = Math.max(0, firstVisible - OVERSCAN);
   const last = Math.min(total, firstVisible + Math.ceil(viewport.height / ROW_HEIGHT) + 1 + OVERSCAN);
 
+  const { onNeed } = p;
+  const needed = Math.min(last + AHEAD, total) - offset - 1;
+  useEffect(() => {
+    if (needed >= commits.length) onNeed(needed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needed, log]);
+
   // Size the graph to the lanes on screen, so one wide stretch of old history
   // doesn't squeeze every message, and never let it take most of the width.
   let maxLane = wip ? headColumn : 0;
   for (let i = Math.max(first, offset); i < last; i++) {
-    const g = commits[i - offset].graph;
+    const g = commits[i - offset]?.graph;
+    if (!g) break;
     maxLane = Math.max(maxLane, g.column);
-    for (const s of g.segments) maxLane = Math.max(maxLane, s.from_col, s.to_col);
+    for (const [fromCol, , toCol] of g.segments) maxLane = Math.max(maxLane, fromCol, toCol);
   }
   const room = Math.max(MIN_LANES, Math.min(MAX_LANES, Math.floor((viewport.width * 0.4) / LANE)));
   const graphWidth = PAD * 2 + Math.min(maxLane + 1, room) * LANE;
 
   // One highlight that slides to the row just picked. It jumps instead when an
   // arrow key is held down, and when the rows move under the same selection.
-  const selIndex = selected ? indexById.get(selected) ?? -1 : -1;
+  const selIndex = selected ? rowOf(selected) ?? -1 : -1;
   const mark = useRef({ id: selected, index: selIndex, slide: false });
   if (mark.current.id !== selected) mark.current = { id: selected, index: selIndex, slide: mark.current.index >= 0 && !held.current };
   else if (mark.current.index !== selIndex) mark.current = { id: selected, index: selIndex, slide: false };
@@ -285,7 +342,7 @@ export function CommitGraph(p: Props) {
           onClick={() => p.onSelect(WIP)}
           onContextMenu={p.onWipMenu}
         >
-          <WipCell width={graphWidth} column={headColumn} connect={headIndex === 0} conflicts={wip.conflicts > 0} />
+          <WipCell width={graphWidth} column={headColumn} connect={headFirst} conflicts={wip.conflicts > 0} />
           <div className="commit-main">
             <span className="wip-label">{t("panels.uncommittedChanges")}</span>
             <Pill>{t("panels.files", { n: wip.files })}</Pill>
@@ -296,6 +353,15 @@ export function CommitGraph(p: Props) {
       continue;
     }
     const c = commits[i - offset];
+    if (!c) {
+      rows.push(
+        <div key={i} className="commit-row loading" style={{ top: i * ROW_HEIGHT, height: ROW_HEIGHT }} aria-hidden="true">
+          <i style={{ width: 12 }} />
+          <i style={{ width: [240, 300, 200, 340, 260, 220][i % 6] }} />
+        </div>,
+      );
+      continue;
+    }
     const isHead = c.id === headTarget;
     rows.push(
       <Row
@@ -307,7 +373,7 @@ export function CommitGraph(p: Props) {
         selected={c.id === selected}
         match={p.matches && p.matches.has(c.id)}
         isHead={isHead}
-        belowWip={hasWip && isHead && headIndex === 0}
+        belowWip={hasWip && isHead && headFirst}
         pop={pop && isHead}
         fresh={freshAt.get(c.id) ?? -1}
         handlers={handlers}
@@ -325,7 +391,7 @@ export function CommitGraph(p: Props) {
       tabIndex={0}
       onKeyDown={onKeyDown}
       onKeyUp={() => (held.current = false)}
-      onScroll={(e) => setFirstVisible(Math.floor(e.currentTarget.scrollTop / ROW_HEIGHT))}
+      onScroll={(e) => remember(e.currentTarget)}
     >
       <div className="commit-rows" style={{ height: total * ROW_HEIGHT }}>
         {selIndex >= 0 && (
