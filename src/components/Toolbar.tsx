@@ -51,6 +51,8 @@ interface Props {
   operation: Operation | null;
   onCancel: () => void;
   head: BranchInfo | null;
+  /** Where it pushes to, as text. Null if it has never been pushed. */
+  target: string | null;
   hasRemote: boolean;
   /** HEAD is on a branch. */
   onBranch: boolean;
@@ -92,7 +94,7 @@ export function Toolbar(p: Props) {
   const { head } = p;
   const off = !p.ready || !!p.busy;
   const ahead = head?.ahead ?? 0;
-  const noPush = off || !p.hasRemote || !p.onBranch;
+  const noPush = off || !p.hasRemote || !p.onBranch || !!head?.link?.readOnly;
   const pushFirst = ahead > 0 && p.ready;
   const progress = p.operation?.progress ?? null;
 
@@ -111,8 +113,8 @@ export function Toolbar(p: Props) {
             icon="arrow-down-to-line"
             label={t("panels.pull")}
             count={head?.behind}
-            title={head?.upstream ? t(PULL[p.pullMode].title) : t("panels.noUpstream")}
-            disabled={off || !head?.upstream}
+            title={p.target ? t(PULL[p.pullMode].title) : t("panels.noUpstream")}
+            disabled={off || !p.target}
             onClick={p.onPull}
           />
           <Caret
@@ -132,7 +134,7 @@ export function Toolbar(p: Props) {
             label={t("panels.push")}
             count={ahead}
             primary={pushFirst}
-            title={head?.upstream ? t("panels.pushTo", { upstream: head.upstream }) : t("panels.pushNew")}
+            title={head?.link?.readOnly ? t("panels.pushReadOnly") : p.target ? t("panels.pushTo", { upstream: p.target }) : t("panels.pushNew")}
             disabled={noPush}
             onClick={() => p.onPush(false)}
           />

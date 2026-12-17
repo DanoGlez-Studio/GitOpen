@@ -62,6 +62,7 @@ export const panels: Same<typeof spanish> = {
   pullRebase: "Rebase",
   push: "Push",
   pushTo: "Push to {upstream}",
+  pushReadOnly: "Can't push: it is the branch of a pull request from another repository, which doesn't let you write to it",
   pushNew: "Push (creates the branch on the remote)",
   pushOptions: "Push options",
   forcePush: "Force push (with lease)…",
@@ -158,7 +159,7 @@ export const panels: Same<typeof spanish> = {
   rebaseDone: "Interactive rebase done",
   newPullRequest: "Create PR",
   newMergeRequest: "Create MR",
-  newRequestTitle: "Propose this branch on the website",
+  newRequestTitle: "Propose merging this branch",
   activityTitle: "See everything that has moved your repository",
   activity: "Activity",
 };

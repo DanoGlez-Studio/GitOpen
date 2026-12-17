@@ -59,6 +59,7 @@ export const panels = {
   pullRebase: "Con rebase",
   push: "Push",
   pushTo: "Push a {upstream}",
+  pushReadOnly: "No se puede hacer push: es la rama de una pull request de otro repositorio, y no te deja escribir en ella",
   pushNew: "Push (crea la rama en el remoto)",
   pushOptions: "Opciones de push",
   forcePush: "Push forzado (with lease)…",
@@ -155,7 +156,7 @@ export const panels = {
   rebaseDone: "Rebase interactivo hecho",
   newPullRequest: "Crear PR",
   newMergeRequest: "Crear MR",
-  newRequestTitle: "Proponer esta rama en la web",
+  newRequestTitle: "Proponer que esta rama se una a otra",
   activityTitle: "Ver todo lo que ha movido tu repositorio",
   activity: "Actividad",
 } as const;

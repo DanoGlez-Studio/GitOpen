@@ -25,6 +25,100 @@ pub fn path() -> Option<&'static OsString> {
     None
 }
 
+/// The address with its real host, if it is one that the user's SSH settings call
+/// another way, as "git@github.com-work:me/engine" does to use another key.
+///
+/// Only for the services on the web: for a server of one's own, the name that SSH uses
+/// may not be the one of its website.
+pub fn real_host(url: String) -> String {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static KNOWN: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+
+    let Some(alias) = ssh_host(&url).filter(|host| !is_service(host)).map(str::to_string) else { return url };
+    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let real = known.get_or_insert_default().entry(alias.clone()).or_insert_with(|| ask_ssh(&alias, &[]).filter(|host| is_service(host)));
+    match real {
+        // The first time it is there: it comes before the path.
+        Some(real) => url.replacen(&alias, real, 1),
+        None => url,
+    }
+}
+
+fn is_service(host: &str) -> bool {
+    ["github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com", "bitbucket.org", "altssh.bitbucket.org", "codeberg.org"].contains(&host) || host.ends_with(".ghe.com")
+}
+
+/// The host of an SSH address, if it can be one and nothing else, such as an option.
+fn ssh_host(url: &str) -> Option<&str> {
+    let rest = match url.split_once("://") {
+        Some(("ssh", rest)) => rest.split('/').next()?,
+        Some(_) => return None,
+        // host:path, but not a folder: "C:\code", "./a:b".
+        None => url.split_once(':').map(|(host, _)| host)?,
+    };
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let host = host.split(':').next()?;
+    let ok = host.len() > 1 && host.starts_with(|c: char| c.is_ascii_alphanumeric()) && host.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    // `replacen` must find it there, and not in the user's name before it.
+    (ok && url.find(host) == Some(host.as_ptr() as usize - url.as_ptr() as usize)).then_some(host)
+}
+
+/// What SSH would connect to. `-G` only reads the settings and prints them.
+fn ask_ssh(alias: &str, options: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new("ssh");
+    if let Some(path) = path() {
+        cmd.env("PATH", path);
+    }
+    cmd.arg("-G").args(options).args(["--", alias]);
+    let out = crate::forge::output(cmd, None, std::time::Duration::from_secs(2)).ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix("hostname ")).map(|host| host.trim().to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_host_of_an_ssh_address() {
+        for (url, host) in [
+            ("git@github.com-work:me/engine.git", Some("github.com-work")),
+            ("work:me/engine", Some("work")),
+            ("ssh://git@work:2222/me/engine", Some("work")),
+            ("https://work/me/engine", None),
+            ("C:\\code\\engine", None),
+            ("./a:b", None),
+            ("/srv/a:b", None),
+            ("-oProxyCommand=x:me/engine", None),
+            ("git@-oProxyCommand=x:me/engine", None),
+            ("ssh://-oProxyCommand=x/me/engine", None),
+            ("work@work:me/engine", None),
+        ] {
+            assert_eq!(ssh_host(url), host, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_changes_a_nickname() {
+        for url in ["git@github.com:me/engine", "https://example.com/me/engine", "git@no-such-nickname.invalid:me/engine"] {
+            assert_eq!(real_host(url.into()), url);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_ssh_who_a_nickname_is() {
+        if std::process::Command::new("ssh").arg("-V").output().is_err() {
+            return; // Nothing to ask.
+        }
+        let file = std::env::temp_dir().join(format!("gitopen-ssh-config-{}", std::process::id()));
+        std::fs::write(&file, "Host github.com-work\n  HostName GitHub.com\n  User git\n").unwrap();
+        let options = ["-F", file.to_str().unwrap()];
+        assert_eq!(ask_ssh("github.com-work", &options).as_deref(), Some("github.com"));
+        assert_eq!(ask_ssh("other", &options).as_deref(), Some("other"));
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use std::ffi::{OsStr, OsString};

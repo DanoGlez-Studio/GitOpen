@@ -95,6 +95,6 @@ export const app: Same<typeof spanish> = {
   statusUntracked: "Untracked",
   statusConflicted: "Conflicted",
   services: "Service of your remotes",
-  servicesHint: "GitOpen uses it to open commits and create pull requests on the website. It only matters if you use a server of your own.",
+  servicesHint: "GitOpen uses it to open commits on the website, and to show and create pull requests. It only matters if you use a server of your own.",
   updateInTitleBar: "There is a new version: it is in the title bar",
 };

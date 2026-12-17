@@ -869,7 +869,14 @@ mod tests {
         git(&d, &["switch", "-q", "main"]).unwrap();
         git(&d, &["config", "merge.conflictStyle", "zdiff3"]).unwrap();
         // The exact reason: failing for another one would look like a merge without conflicts.
-        assert_eq!(ops::merge(&d, "feature", false).unwrap_err(), "conflicts");
+        let mut error = ops::merge(&d, "feature", false).unwrap_err();
+        // With the computer very busy, git itself sometimes can't write one of the many
+        // objects ("Invalid argument", seen on macOS) and gives up before merging.
+        if error.text().contains("unable to create temporary file") {
+            git(&d, &["reset", "-q", "--hard"]).unwrap();
+            error = ops::merge(&d, "feature", false).unwrap_err();
+        }
+        assert_eq!(error, "conflicts");
 
         let in_conflict = list(&d).unwrap();
         assert!(in_conflict.len() > 120, "{}", in_conflict.len());

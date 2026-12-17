@@ -25,10 +25,10 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.10.0 | Historial completo y búsqueda avanzada | Medio | Hecha, sale en la 0.11.0 |
 | 0.11.0 | Progreso y cancelar | Medio | Hecha |
 | 0.12.0 | Crear pull requests | Pequeño | Hecha, sale en la 0.8.0 |
-| 0.13.0 | Ver pull requests y su CI | Grande | Pendiente |
+| 0.13.0 | Ver pull requests y su CI | Grande | Hecha |
 | 0.14.0 | Paleta de comandos y atajos | Medio | Pendiente |
 | 0.15.0 | Arrastrar ramas en el grafo | Medio | Pendiente |
-| 0.16.0 | Worktrees | Medio | Pendiente |
+| 0.16.0 | Worktrees | Medio | Hecha, sale en la 0.13.0 |
 | 0.17.0 | Git LFS | Medio | Pendiente |
 | 0.18.0 | Chino, portugués y japonés | Medio | Pendiente |
 | 1.0.0 | Estabilizar | Medio | Pendiente |

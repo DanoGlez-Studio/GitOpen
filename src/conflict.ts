@@ -1,5 +1,5 @@
 import { ConflictSide, GoneSide, RepoState } from "./api";
-import { t } from "./i18n";
+import { Key, t } from "./i18n";
 
 type Ours = "current" | "target";
 type Theirs = "merged" | "yourCommit" | "picked" | "reverted" | "incoming";
@@ -58,3 +58,13 @@ export function conflictChoices(state: RepoState, gone: GoneSide | null): Confli
     { side: gone, ...remove, title: t(`diff.${s[gone]}Delete`) },
   ];
 }
+
+/** What a repository is in the middle of. */
+export const STATE_TEXT: Record<string, Key> = {
+  merge: "repo.stateMerge",
+  rebase: "repo.stateRebase",
+  "cherry-pick": "repo.stateCherryPick",
+  revert: "repo.stateRevert",
+  bisect: "repo.stateBisect",
+  apply: "repo.stateApply",
+};

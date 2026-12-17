@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::patch;
 use crate::progress;
 use crate::submodules::{self, Follow, following};
+use crate::trees;
 use crate::undo::{self, Action};
 use crate::worktree::{self, DiffOpts, DiffSource, Gone, StatusEntry};
 
@@ -60,16 +61,22 @@ pub(crate) fn finish(out: std::process::Output) -> Result<String> {
         .into_iter()
         .flat_map(|s| s.lines().map(str::to_string).collect::<Vec<_>>())
         // git's "hint:" lines explain terminal commands; the app offers its own way out.
-        .filter(|l| !l.starts_with("hint:") && !l.trim().is_empty())
+        // `git worktree add` announces itself before failing.
+        .filter(|l| !l.starts_with("hint:") && !l.starts_with("Preparing worktree") && !l.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     Err(explain(&msg))
 }
 
 /// A code for the failures people hit most, which the interface explains before git's own message.
-fn explain(msg: &str) -> Error {
+pub(crate) fn explain(msg: &str) -> Error {
     if msg.is_empty() {
         return Error::new("gitFailed");
+    }
+    // A fetch set up to write local branches names the worktree too, but it may be this very one.
+    if let Some(in_use) = trees::in_use(msg).filter(|_| !msg.contains("refusing to fetch into")) {
+        // Its text says the same as that line of git.
+        return if msg.lines().count() > 1 { in_use.detail(msg) } else { in_use };
     }
     let lower = msg.to_lowercase();
     let has = |texts: &[&str]| texts.iter().any(|t| lower.contains(t));
@@ -91,6 +98,10 @@ fn explain(msg: &str) -> Error {
         "submoduleCommitMissing"
     } else if has(&["not a git repository"]) {
         "notARepo"
+    } else if has(&["is a missing but"]) {
+        "worktreeStillListed"
+    } else if has(&["working trees containing submodules"]) {
+        "worktreeHasSubmodules"
     } else {
         ""
     };
@@ -138,7 +149,7 @@ fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn check_ref_name(name: &str) -> Result<()> {
+pub(crate) fn check_ref_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.starts_with('-') {
         return Err("badName".into());
     }
@@ -357,7 +368,8 @@ pub fn checkout(dir: &str, branch: &str, remote: bool) -> Result<()> {
     if exists {
         git(dir, &["switch", local]).map(drop)
     } else {
-        git(dir, &["switch", "--track", branch]).map(drop)
+        // The whole name: a local "alice/fix" would win over the "fix" of the remote "alice".
+        git(dir, &["switch", "--track", &format!("refs/remotes/{branch}")]).map(drop)
     }
 }
 
@@ -365,14 +377,22 @@ pub fn checkout_commit(dir: &str, sha: &str) -> Result<()> {
     git(dir, &["switch", "--detach", sha]).map(drop)
 }
 
+/// From a remote branch, git would make the new one follow it, also under another
+/// name: "fix", started on origin/main, would pull from main and be meant for it.
+pub(crate) fn follows_another(dir: &str, name: &str, start: &str) -> bool {
+    let whole = git(dir, &["rev-parse", "--symbolic-full-name", "--verify", "-q", start]).unwrap_or_default();
+    whole.strip_prefix("refs/remotes/").is_some_and(|from| !git(dir, &["remote"]).is_ok_and(|all| all.lines().any(|r| from == format!("{r}/{name}"))))
+}
+
 pub fn create_branch(dir: &str, name: &str, start: Option<&str>, switch: bool) -> Result<()> {
     check_ref_name(name)?;
     let start = start.unwrap_or("HEAD");
-    if switch {
-        git(dir, &["switch", "-c", name, start]).map(drop)
-    } else {
-        git(dir, &["branch", name, start]).map(drop)
+    let mut args = if switch { vec!["switch", "-c", name] } else { vec!["branch", name] };
+    if follows_another(dir, name, start) {
+        args.push("--no-track");
     }
+    args.push(start);
+    git(dir, &args).map(drop)
 }
 
 pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
@@ -381,12 +401,22 @@ pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
 
 pub fn delete_remote_branch(dir: &str, remote_branch: &str) -> Result<()> {
     let (remote, branch) = remote_branch.split_once('/').ok_or("badRemoteBranch")?;
-    progress::git(dir, &["push", "--progress", remote, "--delete", branch]).map(drop)
+    progress::git(dir, &["push", "--progress", remote, "--delete", &format!("refs/heads/{branch}")]).map(drop)
 }
 
 pub fn rename_branch(dir: &str, old: &str, new: &str) -> Result<()> {
     check_ref_name(new)?;
     git(dir, &["branch", "-m", old, new]).map(drop)
+}
+
+/// The shortest name that can only be this branch, as git writes it in the message of
+/// a merge: "fix", or "heads/fix" if a tag or a remote branch could be meant too.
+/// `name` is a full ref; anything else stays as it is.
+pub fn short_name(dir: &str, name: &str) -> String {
+    if !name.starts_with("refs/") {
+        return name.to_string();
+    }
+    git(dir, &["rev-parse", "--abbrev-ref=strict", name]).ok().filter(|short| !short.is_empty()).unwrap_or_else(|| name.to_string())
 }
 
 pub fn merge(dir: &str, target: &str, no_ff: bool) -> Result<String> {
@@ -739,8 +769,54 @@ fn pull_ff(dir: &str) -> Option<&'static str> {
     Some(if off { "--no-ff" } else { "--ff" })
 }
 
+/// The setting that tells the branches GitOpen brought from a pull request, with the
+/// place they came from. It goes along when the branch is renamed, and away with it.
+const PULL_MARK: &str = "gitopenPull";
+
+/// Remember that the current branch is the one of a pull request, as `gh` or `glab` left
+/// it. One that `existed` and is called something else there may hold the user's own work,
+/// which is not for that branch.
+pub fn mark_pull(dir: &str, existed: bool) -> Result<()> {
+    let name = git(dir, &["symbolic-ref", "-q", "HEAD"])?;
+    let branch = name.strip_prefix("refs/heads/").unwrap_or(&name);
+    let own = |key: &str| git(dir, &["config", "--get", &format!("branch.{branch}.{key}")]);
+    if let (Ok(remote), Ok(merge)) = (own("remote"), own("merge"))
+        && (!existed || !merge.starts_with("refs/heads/") || merge == name)
+    {
+        git(dir, &["config", &format!("branch.{branch}.{PULL_MARK}"), &format!("{merge} {remote}")])?;
+    }
+    Ok(())
+}
+
+/// The branch of somebody else's that a pull request is made of.
+pub struct PullEnd {
+    /// A remote, or the address of a repository.
+    pub remote: String,
+    /// "refs/heads/fix", or one that only the server writes, such as "refs/pull/7/head".
+    pub merge: String,
+}
+
+impl PullEnd {
+    pub fn read_only(&self) -> bool {
+        !self.merge.starts_with("refs/heads/")
+    }
+}
+
+/// Where a branch brought from a pull request is pushed to. None for every other one,
+/// and for those whose settings have changed since: git decides about them. It is the
+/// only place that answers this, for `push` and for what the interface says.
+pub fn pull_end(config: &git2::Config, branch: &str) -> Option<PullEnd> {
+    let own = |key: &str| config.get_string(&format!("branch.{branch}.{key}")).ok();
+    let (remote, merge) = (own("remote")?, own("merge")?);
+    let same = own(PULL_MARK)? == format!("{merge} {remote}") && own("pushRemote").is_none_or(|to| to == remote);
+    same.then_some(PullEnd { remote, merge })
+}
+
 /// Push the current branch, setting its upstream on the first push.
 pub fn push(dir: &str, force: bool) -> Result<String> {
+    if let Some(done) = push_pull(dir, force) {
+        return done;
+    }
     let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "pushDetached")?;
     let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
     let mut args = vec!["push", "--progress"];
@@ -749,6 +825,11 @@ pub fn push(dir: &str, force: bool) -> Result<String> {
     }
     let remote;
     if !has_upstream {
+        let own = |key: &str| git(dir, &["config", "--get", &format!("branch.{branch}.{key}")]).is_ok();
+        if own(PULL_MARK) && !own("pushRemote") {
+            // Its remote was renamed or removed. It must not end up published in another one.
+            return Err(Error::new("pushPullLost").with("branch", branch));
+        }
         let remotes = git(dir, &["remote"])?;
         remote = if remotes.lines().any(|r| r == "origin") {
             "origin".to_string()
@@ -758,6 +839,45 @@ pub fn push(dir: &str, force: bool) -> Result<String> {
         args.extend(["-u", remote.as_str(), branch.as_str()]);
     }
     progress::git(dir, &args)
+}
+
+/// Push the branch of a pull request to where it is. Plain `git push` would refuse, as
+/// its name there is another one, or not know where to go. None if it isn't one of those.
+fn push_pull(dir: &str, force: bool) -> Option<Result<String>> {
+    let name = git(dir, &["symbolic-ref", "-q", "HEAD"]).ok()?;
+    let branch = name.strip_prefix("refs/heads/")?;
+    let end = pull_end(&git2::Repository::open(dir).ok()?.config().ok()?, branch)?;
+    if end.read_only() {
+        return Some(Err(Error::new("pushReadOnly").with("branch", branch)));
+    }
+    let PullEnd { remote, merge } = end;
+    let mut args = vec!["push".to_string(), "--progress".into()];
+    if force {
+        let named = git(dir, &["remote"]).is_ok_and(|all| all.lines().any(|r| r == remote));
+        match if named { Ok("--force-with-lease".into()) } else { lease_of(dir, branch, &remote, &merge) } {
+            Ok(lease) => args.push(lease),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    args.extend(["--".into(), remote, format!("HEAD:{merge}")]);
+    Some(progress::git(dir, &args.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
+/// `--force-with-lease` for a remote without a name, of which git remembers nothing.
+/// What is there now has to be something this branch has had, or it would be lost
+/// without the user having seen it.
+fn lease_of(dir: &str, branch: &str, remote: &str, target: &str) -> Result<String> {
+    let there = progress::git(dir, &["ls-remote", "--", remote, target])?;
+    let there = there.lines().filter_map(|l| l.split_once('\t')).find(|(_, name)| *name == target).map_or("", |(sha, _)| sha);
+    if !there.is_empty() {
+        let repo = git2::Repository::open(dir)?;
+        let reflog = repo.reflog(&format!("refs/heads/{branch}"))?;
+        let seen = |there| reflog.iter().any(|e| e.id_new() == there || repo.graph_descendant_of(e.id_new(), there).unwrap_or(false));
+        if !git2::Oid::from_str(there).is_ok_and(seen) {
+            return Err("pushRejected".into());
+        }
+    }
+    Ok(format!("--force-with-lease={target}:{there}"))
 }
 
 pub fn add_remote(dir: &str, name: &str, url: &str) -> Result<()> {
@@ -861,9 +981,6 @@ pub(crate) mod tests {
         git(&d, &["config", "commit.gpgsign", "false"]).unwrap();
         // Windows runners convert line endings on checkout; the tests compare bytes.
         git(&d, &["config", "core.autocrlf", "false"]).unwrap();
-        // Git's own cleaning goes on in the background after a command, and now and
-        // then the next one can't write an object because of it.
-        git(&d, &["config", "maintenance.auto", "false"]).unwrap();
         d
     }
 
@@ -1514,5 +1631,312 @@ pub(crate) mod tests {
             assert_eq!(read(&d, "a.txt"), "one\n");
             assert!(git(&d, &["log", "--format=%s", "HEAD"]).unwrap().lines().all(|l| l != "two"));
         }
+    }
+
+    fn save(d: &str, file: &str, text: &str) -> String {
+        write(d, file, text);
+        stage_all(d).unwrap();
+        commit(d, text.trim(), false).unwrap()
+    }
+
+    /// A repository with `origin`, and another one, "fork", that isn't one of its remotes.
+    fn with_fork(name: &str) -> (String, String, String) {
+        let d = repo(name);
+        save(&d, "f.txt", "base\n");
+        let bare = |which: &str| {
+            let to = format!("{d}-{which}");
+            let _ = std::fs::remove_dir_all(&to);
+            git(&d, &["clone", "-q", "--bare", ".", &to]).unwrap();
+            to
+        };
+        let (origin, fork) = (bare("origin"), bare("fork"));
+        git(&d, &["remote", "add", "origin", &origin]).unwrap();
+        git(&fork, &["branch", "fix"]).unwrap();
+        (d, origin, fork)
+    }
+
+    fn refs(dir: &str) -> String {
+        git(dir, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap().replace('\n', " ")
+    }
+
+    fn at(dir: &str, name: &str) -> String {
+        git(dir, &["rev-parse", name]).unwrap()
+    }
+
+    /// As `gh pr checkout` leaves it.
+    fn link(d: &str, branch: &str, remote: &str, merge: &str) {
+        create_branch(d, branch, None, true).unwrap();
+        for (key, value) in [("remote", remote), ("pushRemote", remote), ("merge", merge)] {
+            git(d, &["config", &format!("branch.{branch}.{key}"), value]).unwrap();
+        }
+        mark_pull(d, false).unwrap();
+    }
+
+    /// "feature" was started on "develop", which is now the branch of a pull request.
+    #[test]
+    fn never_takes_a_branch_of_the_user_for_the_one_of_a_pull_request() {
+        let (d, _, _) = with_fork("mark-existed");
+        let marked = |branch: &str, merge: &str, existed: bool| {
+            create_branch(&d, branch, None, true).unwrap();
+            git(&d, &["config", &format!("branch.{branch}.remote"), "origin"]).unwrap();
+            git(&d, &["config", &format!("branch.{branch}.merge"), merge]).unwrap();
+            mark_pull(&d, existed).unwrap();
+            git(&d, &["config", &format!("branch.{branch}.{PULL_MARK}")]).is_ok()
+        };
+        assert!(!marked("feature", "refs/heads/develop", true));
+        assert!(marked("develop", "refs/heads/develop", true));
+        assert!(marked("pr-7/fix", "refs/heads/fix", false));
+        assert!(marked("theirs", "refs/pull/7/head", true));
+    }
+
+    #[test]
+    fn a_pull_request_without_its_remote_is_not_published_in_another() {
+        let (d, origin, fork) = with_fork("push-lost");
+        add_remote(&d, "grace", &fork).unwrap();
+        let there = || [&origin, &fork].map(|r| git(r, &["for-each-ref"]).unwrap());
+        let before = there();
+        for (branch, remote, merge, change) in [
+            ("pr-7/fix", "grace", "refs/heads/fix", vec!["remote", "remove", "grace"]),
+            ("pr-8/fix", "origin", "refs/pull/8/head", vec!["remote", "rename", "origin", "main-one"]),
+        ] {
+            create_branch(&d, branch, None, true).unwrap();
+            git(&d, &["config", &format!("branch.{branch}.remote"), remote]).unwrap();
+            git(&d, &["config", &format!("branch.{branch}.merge"), merge]).unwrap();
+            mark_pull(&d, false).unwrap();
+            git(&d, &change).unwrap();
+            for force in [false, true] {
+                assert_eq!(push(&d, force).unwrap_err().code, "pushPullLost", "{branch}");
+            }
+        }
+        assert_eq!(there(), before);
+    }
+
+    #[test]
+    fn pushes_the_branch_of_a_fork_to_the_fork() {
+        let (d, origin, fork) = with_fork("push-fork");
+        link(&d, "pr-7/fix", &fork, "refs/heads/fix");
+        let info = crate::git::repo_info(&d).unwrap();
+        let branch = info.local_branches.iter().find(|b| b.is_head).unwrap();
+        assert_eq!((branch.upstream.as_deref(), branch.link.as_ref().map(|l| (l.remote.as_str(), l.branch.as_str(), l.read_only))), (None, Some((fork.as_str(), "fix", false))));
+
+        let first = save(&d, "f.txt", "one\n");
+        push(&d, false).unwrap();
+        assert_eq!((at(&fork, "fix"), refs(&fork), refs(&origin)), (first, "fix main".into(), "main".into()));
+        assert_eq!(git(&d, &["config", "branch.pr-7/fix.remote"]).unwrap(), fork);
+
+        // Rewritten here: only over what this branch had.
+        commit(&d, "one, better", true).unwrap();
+        assert_eq!(push(&d, false).unwrap_err(), "pushRejected");
+        push(&d, true).unwrap();
+        assert_eq!(at(&fork, "fix"), at(&d, "HEAD"));
+        let other = repo("push-fork-other");
+        git(&other, &["pull", "-q", &fork, "fix"]).unwrap();
+        let theirs = save(&other, "g.txt", "theirs\n");
+        git(&other, &["push", "-q", &fork, "HEAD:fix"]).unwrap();
+        assert_eq!(push(&d, true).unwrap_err(), "pushRejected");
+        assert_eq!(at(&fork, "fix"), theirs);
+
+        pull(&d, "ff").unwrap();
+        assert_eq!(at(&d, "HEAD"), theirs);
+    }
+
+    #[test]
+    fn the_first_push_is_of_the_branch_and_not_of_a_tag() {
+        let (d, origin, _) = with_fork("push-first");
+        git(&d, &["tag", "fix"]).unwrap();
+        create_branch(&d, "fix", None, true).unwrap();
+        let sha = save(&d, "f.txt", "one\n");
+        push(&d, false).unwrap();
+        assert_eq!(at(&origin, "refs/heads/fix"), sha);
+        assert_eq!(git(&d, &["rev-parse", "--abbrev-ref", "@{u}"]).unwrap(), "origin/fix");
+    }
+
+    #[test]
+    fn a_local_branch_does_not_stand_for_a_remote_one() {
+        let (d, _, fork) = with_fork("shadow");
+        git(&d, &["remote", "add", "alice", &fork]).unwrap();
+        let other = repo("shadow-other");
+        git(&other, &["pull", "-q", &fork, "fix"]).unwrap();
+        let theirs = save(&other, "g.txt", "theirs\n");
+        git(&other, &["push", "-q", &fork, "HEAD:fix"]).unwrap();
+        fetch(&d).unwrap();
+        create_branch(&d, "alice/fix", None, false).unwrap();
+
+        let name = short_name(&d, "refs/remotes/alice/fix");
+        assert_eq!((name.as_str(), short_name(&d, "refs/heads/main").as_str(), short_name(&d, "v1").as_str()), ("remotes/alice/fix", "main", "v1"));
+        merge(&d, &name, false).unwrap();
+        assert_eq!(at(&d, "HEAD"), theirs);
+
+        checkout(&d, "alice/fix", true).unwrap();
+        assert_eq!((git(&d, &["branch", "--show-current"]).unwrap().as_str(), at(&d, "HEAD")), ("fix", theirs));
+    }
+
+    /// `push` as it was in 0.11.0, to compare with it.
+    fn push_before(dir: &str, force: bool) -> Result<String> {
+        let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "pushDetached")?;
+        let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
+        let mut args = vec!["push", "--progress"];
+        if force {
+            args.push("--force-with-lease");
+        }
+        let remote;
+        if !has_upstream {
+            let remotes = git(dir, &["remote"])?;
+            remote = if remotes.lines().any(|r| r == "origin") {
+                "origin".to_string()
+            } else {
+                remotes.lines().next().ok_or("noRemotes")?.to_string()
+            };
+            args.extend(["-u", remote.as_str(), branch.as_str()]);
+        }
+        progress::git(dir, &args)
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() { copy(&entry.path(), &to) } else { std::fs::copy(entry.path(), to).map(drop).unwrap() }
+        }
+    }
+
+    const SERVERS: [&str; 3] = ["origin", "me", "fork"];
+
+    /// `origin` and `me` are remotes of "here", and "fork" isn't. All have the same branches.
+    fn servers() -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("gitopen-push-table-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let seed = repo("push-table-seed");
+        save(&seed, "f.txt", "base\n");
+        save(&seed, "f.txt", "more\n");
+        for branch in ["fix", "old"] {
+            git(&seed, &["branch", branch]).unwrap();
+        }
+        std::fs::create_dir_all(&base).unwrap();
+        let at = |name: &str| base.join(name).to_str().unwrap().to_string();
+        SERVERS.iter().for_each(|s| drop(git(&seed, &["clone", "-q", "--bare", ".", &at(s)]).unwrap()));
+        git(&seed, &["clone", "-q", &at("origin"), &at("here")]).unwrap();
+        let here = at("here");
+        for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.com"), ("commit.gpgsign", "false"), ("remote.origin.url", "../origin")] {
+            git(&here, &["config", key, value]).unwrap();
+        }
+        git(&here, &["remote", "add", "me", "../me"]).unwrap();
+        fetch(&here).unwrap();
+        base
+    }
+
+    fn all_refs(base: &Path) -> std::collections::BTreeMap<String, String> {
+        let of = |server: &&str| {
+            let refs = git(base.join(server).to_str().unwrap(), &["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
+            refs.lines().filter_map(|l| l.split_once(' ')).map(|(name, sha)| (format!("{server}:{}", name.trim_start_matches("refs/heads/")), sha.to_string())).collect::<Vec<_>>()
+        };
+        SERVERS.iter().flat_map(of).collect()
+    }
+
+    #[test]
+    fn changes_only_what_it_should_on_each_server() {
+        const NEW: &str = "switch -q -c feature";
+        const SAME: &str = "switch -q --track origin/fix";
+        const OTHER: &str = "switch -q -c feature --track origin/main";
+        const GONE: &str = "switch -q -c feature --track origin/old; push -q origin --delete old";
+        const FORK: &str = "switch -q -c pr-7/fix; config branch.pr-7/fix.remote ../fork; config branch.pr-7/fix.merge refs/heads/fix";
+        const OWN: &str = "switch -q -c mine --track origin/fix";
+        const MARK: &str = "MARK";
+        // What is done first, the only ref that changes ("" for none), and whether it is a pull request's.
+        let table: &[(&[&str], &str, bool)] = &[
+            (&[NEW], "origin:feature", false),
+            (&[SAME], "origin:fix", false),
+            (&[OTHER], "", false),
+            (&[GONE], "origin:feature", false),
+            (&[NEW, "config remote.pushDefault me"], "origin:feature", false),
+            (&[SAME, "config remote.pushDefault me"], "me:fix", false),
+            (&[OTHER, "config remote.pushDefault me"], "me:feature", false),
+            (&[NEW, "config branch.feature.pushRemote me"], "origin:feature", false),
+            (&[SAME, "config branch.fix.pushRemote me"], "me:fix", false),
+            (&[NEW, "config push.default simple"], "origin:feature", false),
+            (&[SAME, "config push.default simple"], "origin:fix", false),
+            (&[OTHER, "config push.default simple"], "", false),
+            (&[SAME, "config push.default current"], "origin:fix", false),
+            (&[OTHER, "config push.default current"], "origin:feature", false),
+            (&[SAME, "config push.default upstream"], "origin:fix", false),
+            // Chosen by the user.
+            (&[OTHER, "config push.default upstream"], "origin:main", false),
+            (&[SAME, "config push.default matching"], "origin:fix", false),
+            (&[OTHER, "config push.default matching"], "", false),
+            (&[NEW, "config push.default nothing"], "origin:feature", false),
+            (&[SAME, "config push.default nothing"], "", false),
+            (&[OTHER, "config push.default nothing"], "", false),
+            // Brought from a terminal, or no longer what it was: not GitOpen's to decide.
+            (&[FORK], "origin:pr-7/fix", false),
+            (&[OWN], "", false),
+            (&[OWN, MARK, "branch -q --set-upstream-to origin/main"], "", false),
+            (&[FORK, MARK, "config branch.pr-7/fix.pushRemote origin"], "origin:pr-7/fix", false),
+            // Pull requests.
+            (&[FORK, MARK], "fork:fix", true),
+            (&[FORK, "config branch.pr-7/fix.pushRemote ../fork", MARK], "fork:fix", true),
+            (&[FORK, MARK, "config remote.pushDefault origin"], "fork:fix", true),
+            (&[FORK, MARK, "config push.default current"], "fork:fix", true),
+            (&[FORK, MARK, "branch -m renamed"], "fork:fix", true),
+            (&[OWN, MARK], "origin:fix", true),
+            (&[OWN, MARK, "config remote.pushDefault me"], "origin:fix", true),
+            (&[SAME, MARK], "origin:fix", true),
+            (&["switch -q -c pr-7/fix; config branch.pr-7/fix.remote origin; config branch.pr-7/fix.merge refs/pull/7/head", MARK], "", true),
+        ];
+        let template = servers();
+        for (steps, expected, of_pull) in table {
+            for force in [false, true] {
+                let run = |push: fn(&str, bool) -> Result<String>| {
+                    let base = template.with_extension("case");
+                    let _ = std::fs::remove_dir_all(&base);
+                    copy(&template, &base);
+                    let here = base.join("here").to_str().unwrap().to_string();
+                    for step in steps.iter().flat_map(|s| s.split("; ")) {
+                        if step == MARK { mark_pull(&here, false).unwrap() } else { drop(git(&here, &step.split(' ').collect::<Vec<_>>()).unwrap()) }
+                    }
+                    // Rewritten, so that it needs the force, or one more.
+                    write(&here, "f.txt", "new\n");
+                    stage_all(&here).unwrap();
+                    commit(&here, "new", force).unwrap();
+                    let before = all_refs(&base);
+                    let done = push(&here, force);
+                    let after = all_refs(&base);
+                    let names: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+                    let changed: Vec<String> = names.into_iter().filter(|n| before.get(*n) != after.get(*n)).cloned().collect();
+                    assert!(changed.iter().all(|n| after.get(n) == Some(&at(&here, "HEAD"))), "{steps:?} {changed:?}");
+                    let end = crate::git::repo_info(&here).unwrap().local_branches.into_iter().find(|b| b.is_head).unwrap();
+                    (changed, done.map_err(|e| e.code), end.link.map(|l| (l.remote, l.branch, l.read_only)))
+                };
+                let (changed, done, link) = run(push);
+                let expected: Vec<&str> = expected.split(' ').filter(|e| !e.is_empty()).collect();
+                assert_eq!(changed, expected, "{steps:?}, force: {force}, {done:?}");
+                if !of_pull {
+                    let (changed, before, _) = run(push_before);
+                    assert_eq!((changed, before.is_ok()), (expected.iter().map(|e| e.to_string()).collect(), done.is_ok()), "{steps:?} in 0.11.0, force: {force}");
+                }
+                // What the interface says is where it went.
+                match link {
+                    Some((_, _, true)) => assert_eq!(done, Err("pushReadOnly")),
+                    Some((remote, branch, _)) => assert_eq!(expected, [format!("{}:{branch}", remote.trim_start_matches("../"))]),
+                    None => assert!(expected.iter().all(|e| !e.starts_with("fork")), "{steps:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_branch_only_follows_the_remote_one_of_its_name() {
+        let (d, origin, _) = with_fork("no-track");
+        fetch(&d).unwrap();
+        for (name, start, switch) in [("feature", "refs/remotes/origin/main", true), ("other", "origin/main", false)] {
+            create_branch(&d, name, Some(start), switch).unwrap();
+            assert!(git(&d, &["config", &format!("branch.{name}.merge")]).is_err(), "{name}");
+        }
+        let main = at(&origin, "main");
+        save(&d, "f.txt", "new\n");
+        push(&d, false).unwrap();
+        assert_eq!((refs(&origin), at(&origin, "main")), ("feature main".into(), main));
+        git(&d, &["branch", "-m", "main", "mine"]).unwrap();
+        create_branch(&d, "main", Some("refs/remotes/origin/main"), false).unwrap();
+        assert_eq!(git(&d, &["config", "branch.main.merge"]).unwrap(), "refs/heads/main");
     }
 }

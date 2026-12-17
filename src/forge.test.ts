@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commitWebUrl, newPullRequestUrl, remotePage, requestFor } from "./forge";
+import { commitWebUrl, isTrusted, newPullRequestUrl, remotePage, requestFor, requestsHome } from "./forge";
 
 describe("remotePage", () => {
   it.each([
@@ -9,6 +9,7 @@ describe("remotePage", () => {
     ["github.com:ada/engine", "github.com", "ada/engine", "github"],
     ["ssh://git@gitlab.example.com:2222/group/sub/engine.git", "gitlab.example.com", "group/sub/engine", "gitlab"],
     ["https://git.example.com:8443/ada/engine/", "git.example.com:8443", "ada/engine", "codeberg"],
+    ["ssh://git@ssh.github.com:443/ada/engine.git", "github.com", "ada/engine", "github"],
     ["git@bitbucket.org:ada/engine.git", "bitbucket.org", "ada/engine", "bitbucket"],
     ["https://codeberg.org/ada/engine", "codeberg.org", "ada/engine", "codeberg"],
   ])("%s", (url, host, repo, service) => expect(remotePage(url, { "git.example.com": "codeberg" })).toEqual({ host, repo, service }));
@@ -47,7 +48,7 @@ describe("requestFor", () => {
   const fork = { remotes: ["origin", "upstream"], remoteUrls: ["git@github.com:me/engine.git", "https://github.com/ada/engine"], remoteHeads: ["main", "develop"] };
 
   it("proposes a branch to the main one", () => {
-    expect(requestFor(info, "fix", null)).toEqual({ url: "https://github.com/ada/engine/compare/main...fix?expand=1", service: "github", target: "main" });
+    expect(requestFor(info, "fix", null)).toMatchObject({ url: "https://github.com/ada/engine/compare/main...fix?expand=1", service: "github", target: "main" });
     // The remote name of the branch, not the local one.
     expect(requestFor(info, "mine", "origin/team/fix")?.url).toContain("main...team/fix?");
   });
@@ -67,4 +68,24 @@ describe("requestFor", () => {
     const own = { remotes: ["origin"], remoteUrls: ["https://git.example.com/ada/engine"], remoteHeads: ["main"] };
     expect(requestFor(own, "fix", null, { "git.example.com": "gitlab" })?.service).toBe("gitlab");
   });
+});
+
+describe("requestsHome", () => {
+  const home = (remotes: Record<string, string>) => requestsHome({ remotes: Object.keys(remotes), remoteUrls: Object.values(remotes), remoteHeads: [] })?.repo;
+  it("is the original of a fork, or the repository itself", () => {
+    expect(home({ origin: "git@github.com:me/engine.git", upstream: "https://github.com/ada/engine" })).toBe("ada/engine");
+    expect(home({ other: "git@github.com:x/engine.git", origin: "git@github.com:me/engine.git" })).toBe("me/engine");
+    expect(home({ mine: "git@github.com:me/engine.git" })).toBe("me/engine");
+    // A copy in another service isn't a fork.
+    expect(home({ origin: "git@github.com:me/engine.git", upstream: "https://gitlab.com/ada/engine" })).toBe("me/engine");
+    expect(home({ origin: "/srv/engine.git", upstream: "https://github.com/ada/engine" })).toBe("ada/engine");
+    expect(home({ origin: "/srv/engine.git" })).toBeUndefined();
+    expect(home({})).toBeUndefined();
+  });
+});
+
+it("asks before running gh or glab for a server of one's own", () => {
+  const trusted = (url: string) => isTrusted(remotePage(url)!, { "git.example.com": "gitlab" });
+  expect(["https://github.com/a/b", "git@gitlab.com:a/b", "https://acme.ghe.com/a/b", "https://git.example.com:8443/a/b"].map(trusted)).toEqual([true, true, true, true]);
+  expect(["https://gitlab.example.com/a/b", "https://github.com.example.com/a/b", "https://constructor/a/b"].map(trusted)).toEqual([false, false, false]);
 });

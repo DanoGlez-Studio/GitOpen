@@ -1,10 +1,12 @@
 import { CSSProperties, ReactNode, useState } from "react";
-import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo } from "../api";
+import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo, Worktree } from "../api";
+import { STATE_TEXT } from "../conflict";
 import { number, t } from "../i18n";
 import { laneColor } from "../lanes";
 import { stashName } from "../stash";
 import { Icon } from "./icons";
 import { IconButton, Pill, Skeleton, useStored } from "./ui";
+import { folderOf, WorktreeActions } from "./Worktrees";
 
 interface SectionProps {
   id: string;
@@ -14,7 +16,7 @@ interface SectionProps {
   action?: { title: string; onClick: () => void };
 }
 
-function Section({ id, title, count, children, action }: SectionProps) {
+export function Section({ id, title, count, children, action }: SectionProps) {
   const [open, setOpen] = useStored(`gitopen.section.${id}`, true);
   return (
     <div className="side-section">
@@ -76,8 +78,44 @@ function submoduleTitle(s: SubmoduleInfo): string {
     .join("\n");
 }
 
+/** Two lines: the folder, and what is in it. */
+function WorktreeItem({ w, changes, actions, onPick }: { w: Worktree; changes: number; actions: WorktreeActions; onPick: (id: string) => void }) {
+  const locked = w.locked === null ? null : w.locked ? t("worktrees.lockedWhy", { reason: w.locked }) : t("worktrees.locked");
+  const state = STATE_TEXT[w.state] ? t(STATE_TEXT[w.state]) : null;
+  const files = changes > 0 ? t("worktrees.changes", { n: changes }) : null;
+  const title = [
+    w.path,
+    w.main && t("worktrees.main"),
+    files,
+    state,
+    locked,
+    w.missing ? t("worktrees.missingHint") : w.current ? t("worktrees.current") : !w.bare && t("worktrees.openHint"),
+  ];
+  return (
+    <button
+      className={w.current ? "side-item tall current" : "side-item tall"}
+      aria-current={w.current || undefined}
+      onClick={() => w.head && onPick(w.head)}
+      onDoubleClick={() => actions.open(w)}
+      onKeyDown={(e) => e.key === "Enter" && actions.open(w)}
+      onContextMenu={(e) => actions.menu(e, w)}
+      title={title.filter(Boolean).join("\n")}
+    >
+      <Icon name="folder-tree" size={14} />
+      <span className="side-two">
+        <span className="side-name">{folderOf(w)}</span>
+        <span className="side-sub">{w.bare ? t("worktrees.bare") : w.branch ?? (w.head ? t("worktrees.detached", { sha: w.head.slice(0, 7) }) : "")}</span>
+      </span>
+      {locked && <span role="img" aria-label={locked} className="side-lock"><Icon name="lock" size={12} /></span>}
+      {w.missing ? <Pill tone="bad">{t("worktrees.missing")}</Pill> : state ? <Pill tone="warn">{state}</Pill> : files && <Pill tone="warn"><span aria-label={files}>{number(changes)}</span></Pill>}
+    </button>
+  );
+}
+
 interface Props {
   info: RepoInfo;
+  /** Where the current branch pushes to, as text. */
+  target: string | null;
   stashes: StashEntry[];
   submodules: SubmoduleInfo[];
   conflicts: number;
@@ -97,6 +135,9 @@ interface Props {
   onSubmoduleOpen: (s: SubmoduleInfo) => void;
   onSubmoduleMenu: (e: React.MouseEvent, s: SubmoduleInfo) => void;
   onAddSubmodule: () => void;
+  worktrees: WorktreeActions;
+  /** The section of pull requests, given what the filter lets through. */
+  pulls: (match: (text: string) => boolean) => ReactNode;
 }
 
 export function Sidebar(p: Props) {
@@ -113,6 +154,10 @@ export function Sidebar(p: Props) {
   const locals = info.localBranches.filter((b) => match(b.name));
   const tags = info.tags.filter(match);
   const submodules = p.submodules.filter((s) => match(s.path));
+  const { trees, used } = p.worktrees;
+  // The main one alone is what the rest of the view is already about.
+  const worktrees = trees.length > 1 ? trees.filter((w) => match(`${folderOf(w)} ${w.branch ?? ""}`)) : [];
+  const usedIn = (branch: string) => used.has(branch) && t("worktrees.usedIn", { folder: folderOf(used.get(branch)!) });
   const head = info.localBranches.find((b) => b.isHead);
 
   return (
@@ -121,13 +166,14 @@ export function Sidebar(p: Props) {
         <div className="repo-name" title={info.path}>{info.name}</div>
         <div className="repo-branch">
           <Icon name="git-branch" size={13} />
-          <span title={head?.upstream ? `${info.head} → ${head.upstream}` : undefined}>
+          <span title={p.target ? `${info.head} → ${p.target}` : undefined}>
             {info.head ?? <span className="warn-text">{t("panels.detachedHead")}</span>}
-            {head?.upstream && <span className="muted"> → {head.upstream}</span>}
+            {p.target && <span className="muted"> → {p.target}</span>}
           </span>
         </div>
         <div className="repo-stats">
           {info.changedFiles > 0 ? <Pill tone="warn">{t("panels.uncommitted", { n: info.changedFiles })}</Pill> : <Pill>{t("panels.clean")}</Pill>}
+          {info.worktreeOf && <Pill>{t("worktrees.of", { name: info.worktreeOf })}</Pill>}
           {p.conflicts > 0 && <Pill tone="bad">{t("panels.inConflict", { n: p.conflicts })}</Pill>}
           {head && head.ahead > 0 && <Pill><Icon name="arrow-up" size={11} />{t("panels.toPush", { n: head.ahead })}</Pill>}
           {head && head.behind > 0 && <Pill tone="warn"><Icon name="arrow-down" size={11} />{t("panels.toPull", { n: head.behind })}</Pill>}
@@ -149,10 +195,11 @@ export function Sidebar(p: Props) {
               onClick={() => p.onPick(b.target)}
               onDoubleClick={() => !b.isHead && p.onCheckout(b.name, false)}
               onContextMenu={(e) => p.onBranchMenu(e, b, false)}
-              title={`${b.name}${b.upstream ? ` → ${b.upstream}` : ""}${b.isHead ? `\n${t("panels.currentBranch")}` : `\n${t("panels.switchHint")}`}`}
+              title={`${b.name}${b.upstream ? ` → ${b.upstream}` : ""}${b.isHead ? `\n${t("panels.currentBranch")}` : `\n${usedIn(b.name) || t("panels.switchHint")}`}`}
             >
               <Swatch lane={p.laneOf(b.target)} />
               <span className="side-name">{b.name}</span>
+              {used.has(b.name) && <span role="img" aria-label={usedIn(b.name) || ""} className="side-lock"><Icon name="folder-tree" size={12} /></span>}
               {b.ahead > 0 && <span className="counter ahead" title={t("panels.commitsToPush")}>↑{number(b.ahead)}</span>}
               {b.behind > 0 && <span className="counter behind" title={t("panels.commitsToPull")}>↓{number(b.behind)}</span>}
             </button>
@@ -182,6 +229,8 @@ export function Sidebar(p: Props) {
           {byRemote.size === 0 && <div className="side-empty">{t("panels.noRemotes")}</div>}
         </Section>
 
+        {p.pulls(match)}
+
         <Section id="stashes" title={t("panels.stashes")} count={p.stashes.length}>
           {p.stashes.map((s) => (
             <button key={s.id} className="side-item" aria-current={p.stash === s.id || undefined} onClick={() => p.onPick(s.id)} onContextMenu={(e) => p.onStashMenu(e, s)} title={s.message}>
@@ -208,6 +257,11 @@ export function Sidebar(p: Props) {
             </button>
           ))}
           {submodules.length === 0 && <div className="side-empty">{f ? t("panels.noMatches") : t("panels.noSubmodules")}</div>}
+        </Section>
+
+        <Section id="worktrees" title={t("worktrees.title")} count={worktrees.length} action={{ title: t("worktrees.add"), onClick: () => p.worktrees.create() }}>
+          {worktrees.map((w) => <WorktreeItem key={w.id} w={w} changes={w.current ? info.changedFiles : w.changes ?? 0} actions={p.worktrees} onPick={p.onPick} />)}
+          {worktrees.length === 0 && <div className="side-empty">{f && trees.length > 1 ? t("panels.noMatches") : t("worktrees.none")}</div>}
         </Section>
 
         <Section id="tags" title={t("panels.tags")} count={tags.length}>

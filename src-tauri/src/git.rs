@@ -10,8 +10,9 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 
+use crate::ops;
 use crate::submodules;
-
+use crate::trees;
 
 fn err(e: git2::Error) -> Error {
     e.into()
@@ -31,6 +32,36 @@ pub struct BranchInfo {
     pub upstream: Option<String>,
     pub ahead: usize,
     pub behind: usize,
+    /// Where it pulls from and pushes to, when that isn't a branch of a remote.
+    pub link: Option<Link>,
+}
+
+/// The other end of a branch brought from a pull request, if it has no upstream here.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    /// A remote, or the address of a repository, without user or password.
+    pub remote: String,
+    /// The name of the branch there, or a ref such as "refs/pull/7/head".
+    pub branch: String,
+    /// It can be pulled, but not pushed.
+    pub read_only: bool,
+}
+
+fn link(repo: &Repository, config: &git2::Config, name: &str) -> Option<Link> {
+    let end = ops::pull_end(config, name)?;
+    let read_only = end.read_only();
+    if !read_only && repo.find_remote(&end.remote).is_ok() {
+        return None;
+    }
+    let branch = end.merge.strip_prefix("refs/heads/").unwrap_or(&end.merge).to_string();
+    Some(Link { remote: without_user(&end.remote), branch, read_only })
+}
+
+fn without_user(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
+    let host = rest.split('/').next().unwrap_or_default();
+    format!("{scheme}://{}", host.rfind('@').map_or(rest, |at| &rest[at + 1..]))
 }
 
 #[derive(Serialize)]
@@ -38,6 +69,12 @@ pub struct BranchInfo {
 pub struct RepoInfo {
     pub path: String,
     pub name: String,
+    /// Its own git folder: the same however the path is written, and different in each worktree.
+    pub id: String,
+    /// The git folder that all the worktrees of a repository share.
+    pub common: String,
+    /// The name of the repository, if this is one of its linked worktrees.
+    pub worktree_of: Option<String>,
     /// Branch name, or `None` when HEAD is detached or the repo has no commits.
     pub head: Option<String>,
     pub head_target: Option<String>,
@@ -45,7 +82,8 @@ pub struct RepoInfo {
     pub remote_branches: Vec<BranchInfo>,
     pub tags: Vec<String>,
     pub remotes: Vec<String>,
-    /// Fetch URL of each remote, in the order of `remotes`.
+    /// Fetch URL of each remote, in the order of `remotes`. A host that is a nickname in
+    /// the user's SSH settings is written as the one it stands for.
     pub remote_urls: Vec<String>,
     /// Main branch of each remote (its `HEAD`), in the same order, if it is known here.
     pub remote_heads: Vec<Option<String>>,
@@ -82,6 +120,7 @@ pub struct CommitDetail {
 
 fn branch_infos(repo: &Repository, kind: BranchType) -> Result<Vec<BranchInfo>> {
     let mut out = Vec::new();
+    let config = repo.config().and_then(|mut c| c.snapshot()).map_err(err)?;
     for item in repo.branches(Some(kind)).map_err(err)? {
         let (branch, _) = item.map_err(err)?;
         let Some(name) = branch.name().ok().flatten().map(str::to_string) else { continue };
@@ -103,6 +142,7 @@ fn branch_infos(repo: &Repository, kind: BranchType) -> Result<Vec<BranchInfo>> 
         }
 
         out.push(BranchInfo {
+            link: if kind == BranchType::Local { link(repo, &config, &name) } else { None },
             name,
             target: target.to_string(),
             is_head: branch.is_head(),
@@ -156,7 +196,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
 
     let remote_urls = remotes
         .iter()
-        .map(|r: &String| repo.find_remote(r).ok().and_then(|r| r.url().ok().map(str::to_string)).unwrap_or_default())
+        .map(|r: &String| repo.find_remote(r).ok().and_then(|r| r.url().ok().map(str::to_string)).map(crate::env::real_host).unwrap_or_default())
         .collect();
 
     let remote_heads = remotes
@@ -177,7 +217,11 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         true
     });
 
+    let place = trees::place(&repo);
     Ok(RepoInfo {
+        id: place.id,
+        common: place.common,
+        worktree_of: place.worktree_of,
         path: workdir.to_string_lossy().trim_end_matches('/').to_string(),
         name,
         head,

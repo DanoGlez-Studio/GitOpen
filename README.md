@@ -33,7 +33,9 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Sync**: fetch, pull (fast-forward only, merge or rebase, with local changes set aside and restored), push (sets the upstream on the first push, force with lease when needed), and background fetch every few minutes. Clone, fetch, pull and push show their phase and percentage and can be cancelled, and a pull is never left halfway: once the changes are downloaded, joining them goes on to the end. If one ends while GitOpen is in the background, your system notifies you.
 - **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; an editor shows both sides of each conflict, named after where each one comes from, with the result below: take one, both, or write your own. One click also keeps a whole version. If one side deleted the file, you choose whether to keep it.
 - **Submodules**: see which are missing, at another commit or changed inside; download, update, add, remove, and open them in their own tab. They follow when you switch branches or pull, unless that would lose work inside them, and their diff lists the commits that come in and out. Cloning can download them too.
+- **Worktrees**: work on several branches at once, each in a folder and a tab of its own. Create one from a branch, a new branch or a commit, see which have changes, and lock, move, remove or clean them up; before removing one, GitOpen lists the files and commits that would be lost. If a branch is in use in another worktree, it takes you there.
 - **Pull requests**: one click opens GitHub, GitLab, Bitbucket, Codeberg or your own server with the branch ready to propose, pushing it first if needed. From a fork, it goes to the original repository.
+- **Pull requests from GitHub and GitLab**: with [`gh`](https://cli.github.com) or [`glab`](https://gitlab.com/gitlab-org/cli) installed and signed in, the sidebar lists the open ones, yours and the ones waiting for your review, and the graph marks their branches as open, draft, approved or with checks failing. See the description, reviews, checks and conflicts of each one; check it out, create it with a title and description, or merge it in the way the repository allows. GitOpen never sees your token.
 - **Stashes, tags and remotes**: save, apply, pop and drop stashes, see what each one holds and bring back a single file; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
@@ -48,7 +50,6 @@ The interface is in English and Spanish. It follows the language of your system,
 - Drag and drop in the graph (merge or rebase by dragging a branch).
 - Choosing a side when a submodule is in conflict, and pushing it together with its repository.
 - Git LFS.
-- Pull requests from GitHub and GitLab.
 - More languages: Simplified Chinese, Brazilian Portuguese and Japanese.
 
 ## How it is built
@@ -60,7 +61,9 @@ GitOpen is a [Tauri 2](https://tauri.app) app: a Rust core and a React + TypeScr
 | Git reads | `src-tauri/src/git.rs`, `worktree.rs`, `history.rs` | History, branches, status, diffs, blame and file history through `git2` (libgit2) |
 | History and search | `src-tauri/src/log.rs`, `search.rs` | The history in pages, and searching all of it with your own `git` |
 | Git writes | `src-tauri/src/ops.rs` | Staging, commits, branches, sync, stash, rebase… through your own `git` |
+| Pull requests | `src-tauri/src/forge.rs` | GitHub and GitLab, through your own `gh` and `glab` |
 | Submodules | `src-tauri/src/submodules.rs` | Their state and operations, and keeping them in step when the repository moves to another commit |
+| Worktrees | `src-tauri/src/trees.rs` | Listing, creating and removing them, and what would be lost with one |
 | Graph layout | `src-tauri/src/graph.rs` | Works out the lanes and lines of each row; the interface only draws them |
 | Commands | `src-tauri/src/lib.rs` | What the interface calls with `invoke` |
 | Interface | `src/` | React; the commit list only renders the rows on screen |

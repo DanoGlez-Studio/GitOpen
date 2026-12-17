@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { CommandError, Failure } from "./errors";
+import type { RemotePage } from "./forge";
 import { language, t } from "./i18n";
 
 export interface BranchInfo {
@@ -9,11 +10,28 @@ export interface BranchInfo {
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** Where it pulls from and pushes to, when that isn't a branch of a remote, as with a fork's pull request. */
+  link?: BranchLink | null;
+}
+
+export interface BranchLink {
+  /** A remote, or the address of a repository. */
+  remote: string;
+  /** The name of the branch there, or a ref such as "refs/pull/7/head". */
+  branch: string;
+  /** It can be pulled, but not pushed. */
+  readOnly: boolean;
 }
 
 export interface RepoInfo {
   path: string;
   name: string;
+  /** Its own git folder: the same however `path` is written, and different in each worktree. */
+  id: string;
+  /** The git folder that all the worktrees of a repository share. */
+  common: string;
+  /** The name of the repository, if this is one of its linked worktrees. */
+  worktreeOf: string | null;
   head: string | null;
   headTarget: string | null;
   localBranches: BranchInfo[];
@@ -339,6 +357,63 @@ export interface SubmoduleFollow {
   warnings: Failure[];
 }
 
+/** A folder of the repository, each one on its own branch. The main one comes first. */
+export interface Worktree {
+  /** As `RepoInfo.id`. */
+  id: string;
+  path: string;
+  main: boolean;
+  /** The one that asks for the list. */
+  current: boolean;
+  /** A repository without files of its own, which only has worktrees. */
+  bare: boolean;
+  /** Also in the middle of a rebase. Null if HEAD is detached. */
+  branch: string | null;
+  head: string | null;
+  /** Why it is locked, empty if nobody said. Null if it isn't. */
+  locked: string | null;
+  /** Its folder isn't there any more. */
+  missing: boolean;
+  /** Files with uncommitted changes; null in the current one, where they are known already. */
+  changes: number | null;
+  state: RepoState;
+}
+
+/** What a new worktree starts on. A remote branch gets its local one. */
+export type WorktreeSource =
+  | { kind: "branch"; name: string; remote: boolean }
+  | { kind: "newBranch"; name: string; start: string | null }
+  | { kind: "commit"; sha: string };
+
+/** Up to 100 of the `total`, newest first. */
+export interface LostCommits {
+  total: number;
+  list: CommitBrief[];
+}
+
+/** What goes away with some worktrees and is nowhere else. */
+export interface WorktreeLoss {
+  /** The ones inside submodules, and the ones git was told not to look at, included. */
+  files: string[];
+  /** Folders end in "/". */
+  ignored: string[];
+  /** Repositories inside the ignored folders. */
+  repositories: string[];
+  /** Ignored folders too big to look for repositories in all of them. */
+  unsearched: string[];
+  /** Commits of a detached HEAD that no branch has. */
+  commits: LostCommits;
+  /** Commits where HEAD was before, and that nothing else remembers. */
+  past: LostCommits;
+  /** Repositories inside with something their remotes don't have. */
+  submodules: { path: string; commits: number; autostash: boolean }[];
+  state: RepoState;
+  /** Changes that git set aside to start what `state` says. */
+  autostash: boolean;
+  /** Removing or cleaning up needs it, to take away only what the user has seen. */
+  fingerprint: string;
+}
+
 export interface CommitBrief {
   id: string;
   shortId: string;
@@ -394,6 +469,65 @@ export interface Identity {
   email: string | null;
   /** Set in this repository's own config rather than the global one. */
   local: boolean;
+}
+
+/** "skipped" doesn't count: it was skipped, or may fail. */
+export type CheckState = "pending" | "passing" | "failing" | "skipped";
+/** "requested": somebody's review is still missing. */
+export type Verdict = "approved" | "changes" | "commented" | "requested";
+/** "ff" only in GitLab: the target branch moves forward, without a merge commit. */
+export type MergeMethod = "merge" | "squash" | "rebase" | "ff";
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  author: string;
+  url: string;
+  branch: string;
+  target: string;
+  /** The repository that has the branch, or null if it is gone. */
+  headRepo: string | null;
+  headSha: string;
+  /** The branch is in another repository. */
+  fork: boolean;
+  draft: boolean;
+  review: Verdict | null;
+  /** All the checks together, or null if there are none. */
+  checks: CheckState | null;
+  updatedAt: string;
+  /** Only known in the list, like `forMe`: waiting for the user's review. */
+  mine: boolean;
+  forMe: boolean;
+}
+
+export interface PullList {
+  pulls: PullRequest[];
+  truncated: boolean;
+}
+
+export interface PullDetail extends PullRequest {
+  state: "open" | "merged" | "closed";
+  /** Markdown of a stranger: show it only with `Markdown`. */
+  body: string;
+  reviews: { author: string; state: Verdict }[];
+  checkList: { name: string; state: CheckState; url: string | null }[];
+  /** Null while the service works it out. */
+  conflicts: boolean | null;
+  /** The rules of the target branch don't allow the merge yet. */
+  blocked: boolean;
+  canMerge: boolean;
+  /** The ones the repository allows, the usual one first. */
+  methods: MergeMethod[];
+}
+
+export interface NewPull {
+  title: string;
+  body: string;
+  /** The repository that has the branch. */
+  from: string;
+  branch: string;
+  target: string;
+  draft: boolean;
 }
 
 export type HunkAction = "stage" | "unstage" | "discard";
@@ -506,6 +640,7 @@ export const api = {
   deleteBranch: (path: string, name: string, force: boolean) => call("delete_branch", { path, name, force }),
   deleteRemoteBranch: (path: string, name: string, task: Task) => tracked("delete_remote_branch", { path, name }, task),
   renameBranch: (path: string, old: string, name: string) => call("rename_branch", { path, old, new: name }),
+  /** `target` and `onto` are full ref names: a local "alice/fix" can also be a branch of the remote "alice". */
   merge: (path: string, target: string, noFf: boolean) => call<SubmoduleFollow>("merge", { path, target, noFf }),
   rebase: (path: string, onto: string) => call<SubmoduleFollow>("rebase", { path, onto }),
   cherryPick: (path: string, sha: string) => call<SubmoduleFollow>("cherry_pick", { path, sha }),
@@ -554,6 +689,26 @@ export const api = {
   submoduleLatest: (path: string, file: string, task: Task) => tracked("submodule_latest", { path, file }, task),
   /** `force` also throws away changes inside it. */
   submoduleRemove: (path: string, file: string, force: boolean) => call("submodule_remove", { path, file, force }),
+
+  worktrees: (path: string) => call<Worktree[]>("worktrees", { path }),
+  worktreeAdd: (path: string, folder: string, source: WorktreeSource) => call<SubmoduleFollow & { path: string }>("worktree_add", { path, folder, source }),
+  worktreeLock: (path: string, folder: string, reason: string) => call("worktree_lock", { path, folder, reason }),
+  worktreeUnlock: (path: string, folder: string) => call("worktree_unlock", { path, folder }),
+  /** Gives its new path, as the list has it. */
+  worktreeMove: (path: string, folder: string, to: string) => call<string>("worktree_move", { path, folder, to }),
+  worktreeLoss: (path: string, folders: string[]) => call<WorktreeLoss>("worktree_loss", { path, folders }),
+  /** Gives what went wrong if it is no longer a worktree but part of its folder is still there. */
+  worktreeRemove: (path: string, folder: string, seen: string) => call<Failure | null>("worktree_remove", { path, folder, seen }),
+  /** Forget these, whose folder is gone. It fails if they aren't all the ones that git would forget. */
+  worktreePrune: (path: string, folders: string[], seen: string) => call("worktree_prune", { path, folders, seen }),
+  pullRequests: (forge: RemotePage) => call<PullList>("pull_requests", { forge }),
+  pullRequest: (forge: RemotePage, number: number) => call<PullDetail>("pull_request", { forge, number }),
+  /** `name`: how to call the branch here. `remote`: the one that has the pull requests. */
+  pullCheckout: (path: string, forge: RemotePage, number: number, name: string, remote: string | null, task: Task) =>
+    tracked<SubmoduleFollow>("pull_request_checkout", { path, forge, number, name, remote }, task),
+  pullCreate: (forge: RemotePage, pull: NewPull) => call<{ number: number; url: string }>("pull_request_create", { forge, pull }),
+  /** `sha`: the last commit the user saw. With newer ones, the server refuses. */
+  pullMerge: (forge: RemotePage, number: number, method: MergeMethod, sha: string) => call("pull_request_merge", { forge, number, method, sha }),
 
   fileHistory: (path: string, file: string, limit?: number) => call<CommitBrief[]>("file_history", { path, file, limit }),
   blame: (path: string, file: string) => call<BlameHunk[]>("blame", { path, file }),

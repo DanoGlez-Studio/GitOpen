@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::ops::{git, git_stdin};
+use crate::trees;
 use crate::worktree;
 
 /// There is no way back from this action. Nobody reads it: the action just isn't recorded.
@@ -44,6 +45,8 @@ pub enum Action {
     /// `mode` is "soft" | "mixed" | "hard".
     Reset { mode: String, sha: String },
     Checkout { to: String },
+    /// The branch of a pull request, whose commits aren't known until it is done.
+    CheckoutPull { number: u64 },
     CreateBranch { name: String, switched: bool },
     RenameBranch { old: String, new: String },
     DeleteBranch { name: String },
@@ -179,6 +182,11 @@ fn key(dir: &str) -> Result<PathBuf> {
     fs::canonicalize(open(dir)?.path()).map_err(Error::from)
 }
 
+/// A worktree that is gone takes its history along: git may give its folder to a new one.
+pub fn forget(git_dir: &str) {
+    hold(&HISTORY).retain(|key, _| trees::plain(key) != git_dir);
+}
+
 /// Actions of one repository run one at a time: the state after one must not
 /// include half of another.
 fn turn(key: &Path) -> Arc<Mutex<()>> {
@@ -194,9 +202,10 @@ pub fn recorded<T>(dir: &str, action: Action, work: impl FnOnce() -> Result<T>) 
 
     let before = before(dir, &action);
     let out = work();
-    // A discard that fails halfway has already thrown some changes away.
-    let discards = matches!(action, Action::Discard { .. } | Action::DiscardLines { .. });
-    if (out.is_ok() || discards)
+    // A discard that fails halfway has already thrown some changes away, and the
+    // checkout of a pull request may have switched the branch before failing.
+    let in_parts = matches!(action, Action::Discard { .. } | Action::DiscardLines { .. } | Action::CheckoutPull { .. });
+    if (out.is_ok() || in_parts)
         && let Ok((before, watched)) = before
         && let Ok(Some(entry)) = compare(dir, action, before, watched)
     {
@@ -221,7 +230,7 @@ pub fn unrecorded<T>(dir: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
 fn before(dir: &str, action: &Action) -> Result<(State, Watched)> {
     let files = files_at_risk(dir, action)?;
     let watched = match action {
-        Action::Pull | Action::InteractiveRebase | Action::CreateBranch { switched: true, .. } => watch(dir)?,
+        Action::Pull | Action::CheckoutPull { .. } | Action::InteractiveRebase | Action::CreateBranch { switched: true, .. } => watch(dir)?,
         _ => Watched::default(),
     };
     Ok((read(dir, action, files)?, watched))
@@ -233,6 +242,12 @@ fn compare(dir: &str, action: Action, mut before: State, watched: Watched) -> Re
     let root = root(&repo);
     let files = files_now(dir, before.files.iter().map(|(path, _)| path.clone()).collect())?;
     let mut after = read(dir, &action, files)?;
+    if matches!(action, Action::Rebase { .. } | Action::InteractiveRebase) {
+        // A rebase never moves the branch of another worktree: if it has moved, it was somebody there.
+        for (name, tip) in trees::in_use_elsewhere(&repo).into_keys().filter_map(|name| after.branches.get(&name).map(|tip| (name, *tip))) {
+            before.branches.insert(name, tip);
+        }
+    }
 
     let nothing_at_risk = before.files.is_empty() && watched.is_empty();
     let written = if nothing_at_risk { BTreeSet::new() } else { changed_paths(&repo, before.head.tip, after.head.tip)? };
@@ -318,6 +333,7 @@ fn describe(id: u64, action: &Action, before: &State, after: &State) -> UndoInfo
         Action::Pull => ("pull", branch()),
         Action::Reset { sha, .. } => ("reset", Some(short(sha))),
         Action::Checkout { to } => ("checkout", Some(short(to))),
+        Action::CheckoutPull { number } => ("checkout", Some(format!("#{number}"))),
         Action::CreateBranch { name, .. } => ("createBranch", Some(name.clone())),
         Action::RenameBranch { new, .. } => ("renameBranch", Some(new.clone())),
         Action::DeleteBranch { name } => ("deleteBranch", Some(name.clone())),
@@ -491,7 +507,7 @@ fn changed(action: &Action, before: &State, after: &State) -> bool {
         Action::Reset { .. } => {
             same_branch && (before.head.tip != after.head.tip || before.index != after.index || before.files != after.files)
         }
-        Action::Checkout { .. } => before.head != after.head && after.head.tip.is_some(),
+        Action::Checkout { .. } | Action::CheckoutPull { .. } => before.head != after.head && after.head.tip.is_some(),
         Action::CreateBranch { name, switched } => {
             !before.branches.contains_key(name)
                 && after.branches.contains_key(name)
@@ -534,7 +550,7 @@ fn still_there(entry: &Entry, now: &State) -> bool {
         Action::Rebase { .. } | Action::InteractiveRebase => {
             same_head && moved_along(entry).all(|(name, old, new)| now.branches.get(name).is_some_and(|tip| [old, new].contains(tip)))
         }
-        Action::Checkout { .. } => {
+        Action::Checkout { .. } | Action::CheckoutPull { .. } => {
             let created = entry.halfway.as_ref().and_then(|h| h.created.as_ref());
             same_head && same_origin && created.is_none_or(same_branch)
         }
@@ -952,6 +968,11 @@ fn go_back(dir: &str, entry: &mut Entry) -> Result<()> {
             put_back(&repo, &root, &entry.before.files)
         }
         Action::Rebase { .. } | Action::InteractiveRebase => {
+            // `update-ref` would move it under the feet of whoever is on it.
+            let in_use = trees::in_use_elsewhere(&repo);
+            if let Some((name, path)) = moved_along(entry).find_map(|(name, ..)| in_use.get_key_value(name)) {
+                return Err(Error::new("branchInUse").with("branch", name).with("path", path));
+            }
             keep_back(&repo, dir, entry, &now)?;
             moved_along(entry)
                 .filter(|(name, old, _)| now.branches.get(*name) != Some(old))
@@ -959,7 +980,7 @@ fn go_back(dir: &str, entry: &mut Entry) -> Result<()> {
                 .map_err(halfway)?;
             put_back(&repo, &root, &entry.before.files)
         }
-        Action::Checkout { .. } => {
+        Action::Checkout { .. } | Action::CheckoutPull { .. } => {
             switch_back(&repo, dir, entry, &now)?;
             put_back(&repo, &root, &entry.before.files)?;
             // Checking out a remote branch creates the local one.
