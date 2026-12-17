@@ -12,6 +12,9 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
+  // The WebView of older systems (macOS 11, Linux) doesn't read newer CSS syntax,
+  // such as ranges in media queries.
+  build: { cssTarget: ["safari14", "chrome100"] },
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,

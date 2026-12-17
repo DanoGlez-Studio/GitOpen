@@ -1,60 +1,86 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import { CommitRow, GraphRow, RefLabel, relativeTime } from "../api";
-import { Avatar } from "./ui";
+import { laneColor, laneText } from "../lanes";
+import { Icon } from "./icons";
+import { Avatar, Pill } from "./ui";
 
-export const ROW_HEIGHT = 30;
-const LANE = 16;
-const PAD = 10;
+export const ROW_HEIGHT = 34;
+const LANE = 22;
+const PAD = 12;
+const NODE = 6;
+const STROKE = 3;
+const MIN_LANES = 3;
 const MAX_LANES = 10;
 const OVERSCAN = 12;
+/** New rows come in one after another, up to this many. */
+const STAGGERED = 8;
 
 /** Selection id for the "uncommitted changes" row. */
 export const WIP = "WIP";
 
-export const LANE_COLORS = [
-  "#4f9dff", "#f5a524", "#3fcf8e", "#f06595", "#a78bfa",
-  "#22c5d6", "#ff7b54", "#c3d33b", "#e879f9", "#94a3b8",
-];
-
-export const laneColor = (n: number) => LANE_COLORS[n % LANE_COLORS.length];
-
 const laneX = (col: number) => PAD + col * LANE + LANE / 2;
 const anchorY = (y: number) => (y * ROW_HEIGHT) / 2;
+const cy = ROW_HEIGHT / 2;
 
-function GraphCell({ row, width, isHead, isMerge }: { row: GraphRow; width: number; isHead: boolean; isMerge: boolean }) {
+interface CellProps {
+  row: GraphRow;
+  width: number;
+  isHead: boolean;
+  isMerge: boolean;
+  /** Draw the dashed line that comes from the "uncommitted changes" row. */
+  belowWip: boolean;
+  pop: boolean;
+}
+
+function GraphCell({ row, width, isHead, isMerge, belowWip, pop }: CellProps) {
   const cx = laneX(row.column);
-  const cy = ROW_HEIGHT / 2;
+  const color = laneColor(row.color);
   return (
-    <svg className="graph-cell" width={width} height={ROW_HEIGHT}>
+    <svg className="graph-cell" width={width} height={ROW_HEIGHT} aria-hidden="true">
+      {belowWip && <path d={`M${cx} 0V${cy}`} stroke="var(--mut)" strokeWidth={1.6} strokeDasharray="3 3" />}
       {row.segments.map((s, i) => {
         const x1 = laneX(s.from_col), y1 = anchorY(s.from_y);
         const x2 = laneX(s.to_col), y2 = anchorY(s.to_y);
         const d = x1 === x2
           ? `M${x1} ${y1}L${x2} ${y2}`
           : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2},${x2} ${(y1 + y2) / 2},${x2} ${y2}`;
-        return <path key={i} d={d} stroke={laneColor(s.color)} strokeWidth={2} fill="none" />;
+        return <path key={i} d={d} stroke={laneColor(s.color)} strokeWidth={STROKE} strokeLinecap="round" fill="none" />;
       })}
-      {isHead && <circle cx={cx} cy={cy} r={8} fill="none" stroke={laneColor(row.color)} strokeWidth={2} />}
-      <circle
-        cx={cx}
-        cy={cy}
-        r={isMerge ? 3.5 : 5}
-        fill={isMerge ? "var(--bg)" : laneColor(row.color)}
-        stroke={laneColor(row.color)}
-        strokeWidth={2}
-      />
+      {isHead && <circle cx={cx} cy={cy} r={11.5} fill="none" stroke={color} strokeOpacity={0.35} strokeWidth={STROKE} />}
+      {pop && <circle className="halo" cx={cx} cy={cy} r={8} fill="none" stroke={color} strokeWidth={STROKE} />}
+      <g className={pop ? "node pop" : "node"}>
+        <circle cx={cx} cy={cy} r={NODE} fill="var(--bg)" stroke={color} strokeWidth={STROKE} />
+        {isMerge && <circle cx={cx} cy={cy} r={2.2} fill={color} />}
+      </g>
     </svg>
   );
 }
 
-function WipCell({ width, column, connect }: { width: number; column: number; connect: boolean }) {
+function WipCell({ width, column, connect, conflicts }: { width: number; column: number; connect: boolean; conflicts: boolean }) {
   const cx = laneX(column);
-  const cy = ROW_HEIGHT / 2;
   return (
-    <svg className="graph-cell" width={width} height={ROW_HEIGHT}>
-      {connect && <path d={`M${cx} ${cy}L${cx} ${ROW_HEIGHT}`} stroke="var(--muted)" strokeWidth={2} strokeDasharray="3 3" />}
-      <circle cx={cx} cy={cy} r={5.5} fill="var(--bg)" stroke="var(--muted)" strokeWidth={2} strokeDasharray="2.5 2" />
+    <svg className="graph-cell" width={width} height={ROW_HEIGHT} aria-hidden="true">
+      {connect && <path d={`M${cx} ${cy}V${ROW_HEIGHT}`} stroke="var(--mut)" strokeWidth={1.6} strokeDasharray="3 3" />}
+      <circle cx={cx} cy={cy} r={NODE} fill="var(--bg)" stroke={conflicts ? "var(--bad)" : "var(--mut)"} strokeWidth={1.8} strokeDasharray="2.5 2" />
     </svg>
+  );
+}
+
+const REF_TITLE = { head: "Rama actual", local: "Rama", remote: "Rama remota", tag: "Etiqueta" };
+
+/** A branch or tag, in the color of its lane. */
+function RefChip({ r, lane, pop, onContextMenu }: { r: RefLabel; lane: number; pop: boolean; onContextMenu: (e: React.MouseEvent) => void }) {
+  return (
+    <span
+      className={`ref ref-${r.kind}${pop && r.kind === "head" ? " pop" : ""}`}
+      style={{ "--lane": laneColor(lane), "--lane-tx": laneText(lane) } as CSSProperties}
+      title={`${REF_TITLE[r.kind]} ${r.name}`}
+      onContextMenu={onContextMenu}
+    >
+      {r.kind === "head" && <Icon name="check" size={11} />}
+      {r.kind === "tag" && <Icon name="tag" size={11} />}
+      <span>{r.name}</span>
+    </span>
   );
 }
 
@@ -63,16 +89,8 @@ export interface WipSummary {
   conflicts: number;
 }
 
-interface Props {
-  commits: CommitRow[];
-  headTarget: string | null;
-  wip: WipSummary | null;
-  selected: string | null;
+interface Handlers {
   onSelect: (id: string) => void;
-  /** Scroll this row into view whenever the object changes. */
-  reveal: { id: string } | null;
-  /** Ids of commits that match the search, or null when not searching. */
-  matches: Set<string> | null;
   onCommitMenu: (e: React.MouseEvent, c: CommitRow) => void;
   onRefMenu: (e: React.MouseEvent, r: RefLabel, c: CommitRow) => void;
   onWipMenu: (e: React.MouseEvent) => void;
@@ -80,28 +98,118 @@ interface Props {
   onActivate: (c: CommitRow) => void;
 }
 
+interface Props extends Handlers {
+  commits: CommitRow[];
+  headTarget: string | null;
+  /** The current branch: switching to another one makes its node bounce. */
+  headName: string | null;
+  wip: WipSummary | null;
+  selected: string | null;
+  /** Scroll this row into view whenever the object changes. */
+  reveal: { id: string } | null;
+  /** Ids of commits that match the search, or null when not searching. */
+  matches: Set<string> | null;
+  /** Commits that just arrived from a remote, newest first. */
+  fresh: string[];
+}
+
+interface RowProps {
+  c: CommitRow;
+  top: number;
+  graphWidth: number;
+  /** How many branches and tags to show before summing up the rest. */
+  maxRefs: number;
+  selected: boolean;
+  match: boolean | null;
+  isHead: boolean;
+  belowWip: boolean;
+  pop: boolean;
+  /** Position among the commits that just arrived, or -1. */
+  fresh: number;
+  handlers: React.RefObject<Handlers>;
+}
+
+// Scrolling only mounts the rows that come into view; the rest stay as they are.
+const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, isHead, belowWip, pop, fresh, handlers }: RowProps) {
+  const rest = c.refs.slice(maxRefs);
+  return (
+    <div
+      id={`commit-${c.id}`}
+      role="option"
+      aria-selected={selected}
+      className={`commit-row${match === false ? " dim" : ""}${match ? " hit" : ""}${fresh >= 0 ? " fresh" : ""}`}
+      style={{ top, height: ROW_HEIGHT, animationDelay: fresh > 0 ? `${Math.min(fresh, STAGGERED) * 30}ms` : undefined }}
+      onClick={() => handlers.current.onSelect(c.id)}
+      onDoubleClick={() => handlers.current.onActivate(c)}
+      onContextMenu={(e) => handlers.current.onCommitMenu(e, c)}
+    >
+      <GraphCell row={c.graph} width={graphWidth} isHead={isHead} isMerge={c.parents.length > 1} belowWip={belowWip} pop={pop} />
+      <div className="commit-main">
+        {c.refs.slice(0, maxRefs).map((r) => (
+          <RefChip
+            key={r.kind + r.name}
+            r={r}
+            lane={c.graph.color}
+            pop={pop}
+            onContextMenu={(e) => {
+              e.stopPropagation();
+              handlers.current.onRefMenu(e, r, c);
+            }}
+          />
+        ))}
+        {rest.length > 0 && <span className="ref ref-more" title={rest.map((r) => r.name).join("\n")}>+{rest.length}</span>}
+        <span className="commit-summary">{c.summary}</span>
+      </div>
+      <span className="commit-author col-author" title={c.email}>
+        <Avatar name={c.author} email={c.email} size={18} />
+        <span>{c.author}</span>
+      </span>
+      <span className="commit-time col-time" title={new Date(c.time * 1000).toLocaleString("es")}>{relativeTime(c.time)}</span>
+      <span className="commit-sha col-sha">{c.shortId}</span>
+    </div>
+  );
+});
+
+/** True for a moment after `name` changes, but not the first time it is known. */
+function usePop(name: string | null): boolean {
+  const last = useRef(name);
+  const [pop, setPop] = useState(false);
+  useEffect(() => {
+    if (last.current === name) return;
+    last.current = name;
+    setPop(true);
+    const t = setTimeout(() => setPop(false), 700);
+    return () => clearTimeout(t);
+  }, [name]);
+  return pop;
+}
+
 export function CommitGraph(p: Props) {
   const { commits, headTarget, wip, selected } = p;
   const scroller = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewport, setViewport] = useState(800);
+  const [firstVisible, setFirstVisible] = useState(0);
+  const [viewport, setViewport] = useState({ width: 800, height: 800 });
+  const pop = usePop(p.headName);
+  const handlers = useRef<Handlers>(p);
+  handlers.current = p;
 
   const offset = wip ? 1 : 0;
   const total = commits.length + offset;
+  const hasWip = wip !== null;
 
   const indexById = useMemo(() => {
     const m = new Map(commits.map((c, i) => [c.id, i + offset]));
-    if (wip) m.set(WIP, 0);
+    if (hasWip) m.set(WIP, 0);
     return m;
-  }, [commits, offset, wip]);
+  }, [commits, offset, hasWip]);
 
-  const headIndex = headTarget ? commits.findIndex((c) => c.id === headTarget) : -1;
+  const headIndex = useMemo(() => (headTarget ? commits.findIndex((c) => c.id === headTarget) : -1), [commits, headTarget]);
   const headColumn = headIndex >= 0 ? commits[headIndex].graph.column : 0;
 
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setViewport(el.clientHeight));
+    const ro = new ResizeObserver(() => setViewport({ width: el.clientWidth, height: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -123,6 +231,7 @@ export function CommitGraph(p: Props) {
 
   const idAt = (i: number) => (wip && i === 0 ? WIP : commits[i - offset]?.id);
 
+  const held = useRef(false);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
@@ -130,22 +239,33 @@ export function CommitGraph(p: Props) {
     const next = Math.max(0, Math.min(total - 1, cur + (e.key === "ArrowDown" ? 1 : -1)));
     const id = idAt(next);
     if (!id) return;
+    held.current = e.repeat;
     p.onSelect(id);
     scrollToIndex(next);
   };
 
-  const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const last = Math.min(total, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
+  const first = Math.max(0, firstVisible - OVERSCAN);
+  const last = Math.min(total, firstVisible + Math.ceil(viewport.height / ROW_HEIGHT) + 1 + OVERSCAN);
 
   // Size the graph to the lanes on screen, so one wide stretch of old history
-  // doesn't squeeze every message.
+  // doesn't squeeze every message, and never let it take most of the width.
   let maxLane = wip ? headColumn : 0;
   for (let i = Math.max(first, offset); i < last; i++) {
     const g = commits[i - offset].graph;
     maxLane = Math.max(maxLane, g.column);
     for (const s of g.segments) maxLane = Math.max(maxLane, s.from_col, s.to_col);
   }
-  const graphWidth = PAD * 2 + Math.min(maxLane + 1, MAX_LANES) * LANE;
+  const room = Math.max(MIN_LANES, Math.min(MAX_LANES, Math.floor((viewport.width * 0.4) / LANE)));
+  const graphWidth = PAD * 2 + Math.min(maxLane + 1, room) * LANE;
+
+  // One highlight that slides to the row just picked. It jumps instead when an
+  // arrow key is held down, and when the rows move under the same selection.
+  const selIndex = selected ? indexById.get(selected) ?? -1 : -1;
+  const mark = useRef({ id: selected, index: selIndex, slide: false });
+  if (mark.current.id !== selected) mark.current = { id: selected, index: selIndex, slide: mark.current.index >= 0 && !held.current };
+  else if (mark.current.index !== selIndex) mark.current = { id: selected, index: selIndex, slide: false };
+
+  const freshAt = useMemo(() => new Map(p.fresh.map((id, i) => [id, i])), [p.fresh]);
 
   const rows = [];
   for (let i = first; i < last; i++) {
@@ -153,65 +273,62 @@ export function CommitGraph(p: Props) {
       rows.push(
         <div
           key={WIP}
-          className={`commit-row wip-row${selected === WIP ? " selected" : ""}`}
+          id={`commit-${WIP}`}
+          role="option"
+          aria-selected={selected === WIP}
+          className="commit-row"
           style={{ top: 0, height: ROW_HEIGHT }}
           onClick={() => p.onSelect(WIP)}
           onContextMenu={p.onWipMenu}
         >
-          <WipCell width={graphWidth} column={headColumn} connect={headIndex === 0} />
+          <WipCell width={graphWidth} column={headColumn} connect={headIndex === 0} conflicts={wip.conflicts > 0} />
           <div className="commit-main">
-            <span className="wip-label">// Cambios sin confirmar</span>
-            <span className="pill">{wip.files} {wip.files === 1 ? "archivo" : "archivos"}</span>
-            {wip.conflicts > 0 && <span className="pill danger">{wip.conflicts} en conflicto</span>}
+            <span className="wip-label">Cambios sin confirmar</span>
+            <Pill>{wip.files} {wip.files === 1 ? "archivo" : "archivos"}</Pill>
+            {wip.conflicts > 0 && <Pill tone="bad">{wip.conflicts} en conflicto</Pill>}
           </div>
         </div>,
       );
       continue;
     }
     const c = commits[i - offset];
-    const dim = p.matches !== null && !p.matches.has(c.id);
-    const hit = p.matches !== null && p.matches.has(c.id);
+    const isHead = c.id === headTarget;
     rows.push(
-      <div
+      <Row
         key={c.id}
-        className={`commit-row${c.id === selected ? " selected" : ""}${dim ? " dim" : ""}${hit ? " hit" : ""}`}
-        style={{ top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
-        onClick={() => p.onSelect(c.id)}
-        onDoubleClick={() => p.onActivate(c)}
-        onContextMenu={(e) => p.onCommitMenu(e, c)}
-      >
-        <GraphCell row={c.graph} width={graphWidth} isHead={c.id === headTarget} isMerge={c.parents.length > 1} />
-        <div className="commit-main">
-          {c.refs.map((r) => (
-            <span
-              key={r.kind + r.name}
-              className={`ref ref-${r.kind}`}
-              style={{ borderColor: laneColor(c.graph.color) }}
-              title={r.kind === "remote" ? `Rama remota ${r.name}` : r.kind === "tag" ? `Etiqueta ${r.name}` : `Rama ${r.name}`}
-              onContextMenu={(e) => {
-                e.stopPropagation();
-                p.onRefMenu(e, r, c);
-              }}
-            >
-              {r.kind === "tag" ? "◆ " : r.kind === "head" ? "✓ " : ""}
-              {r.name}
-            </span>
-          ))}
-          <span className="commit-summary">{c.summary}</span>
-        </div>
-        <span className="commit-author" title={c.email}>
-          <Avatar name={c.author} email={c.email} size={18} />
-          <span className="commit-author-name">{c.author}</span>
-        </span>
-        <span className="commit-time" title={new Date(c.time * 1000).toLocaleString("es")}>{relativeTime(c.time)}</span>
-        <span className="commit-sha">{c.shortId}</span>
-      </div>,
+        c={c}
+        top={i * ROW_HEIGHT}
+        graphWidth={graphWidth}
+        maxRefs={viewport.width > 900 ? 4 : 2}
+        selected={c.id === selected}
+        match={p.matches && p.matches.has(c.id)}
+        isHead={isHead}
+        belowWip={hasWip && isHead && headIndex === 0}
+        pop={pop && isHead}
+        fresh={freshAt.get(c.id) ?? -1}
+        handlers={handlers}
+      />,
     );
   }
 
   return (
-    <div className="commit-list" ref={scroller} tabIndex={0} onKeyDown={onKeyDown} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
-      <div style={{ height: total * ROW_HEIGHT, position: "relative" }}>{rows}</div>
+    <div
+      className="commit-list"
+      ref={scroller}
+      role="listbox"
+      aria-label="Historial"
+      aria-activedescendant={selIndex >= first && selIndex < last ? `commit-${selected}` : undefined}
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onKeyUp={() => (held.current = false)}
+      onScroll={(e) => setFirstVisible(Math.floor(e.currentTarget.scrollTop / ROW_HEIGHT))}
+    >
+      <div className="commit-rows" style={{ height: total * ROW_HEIGHT }}>
+        {selIndex >= 0 && (
+          <div className={`selection${mark.current.slide ? " slide" : ""}`} style={{ height: ROW_HEIGHT, transform: `translateY(${selIndex * ROW_HEIGHT}px)` }} />
+        )}
+        {rows}
+      </div>
     </div>
   );
 }

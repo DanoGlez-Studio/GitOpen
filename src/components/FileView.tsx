@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, BlameHunk, CommitBrief, relativeTime } from "../api";
-import { Avatar, Spinner } from "./ui";
+import { Avatar, EmptyState, ErrorState, IconButton, Segmented, SkeletonLines } from "./ui";
 
 export type FileTab = "history" | "blame";
 
@@ -15,6 +15,74 @@ interface Props {
   onOpenCommit: (c: CommitBrief) => void;
   /** Select a commit in the graph. */
   onPickCommit: (id: string) => void;
+}
+
+function History({ commits, onOpen, onPick }: { commits: CommitBrief[]; onOpen: (c: CommitBrief) => void; onPick: (id: string) => void }) {
+  if (commits.length === 0) return <EmptyState title="Sin historial">Ningún commit de la rama actual cambia este archivo.</EmptyState>;
+  return (
+    <div className="fh-list">
+      <div className="fh-count">{commits.length === 1 ? "1 commit cambió este archivo" : `${commits.length} commits cambiaron este archivo`}</div>
+      {commits.map((c) => (
+        <div
+          key={c.id}
+          className="fh-row"
+          role="button"
+          tabIndex={0}
+          title="Ver el cambio de este commit en el archivo"
+          onClick={() => onOpen(c)}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+            e.preventDefault();
+            onOpen(c);
+          }}
+        >
+          <Avatar name={c.author} email={c.email} size={26} />
+          <span className="fh-main">
+            <span className="fh-summary">{c.summary}</span>
+            <span className="fh-meta">{c.author} · {relativeTime(c.time)}</span>
+          </span>
+          <button
+            className="link mono"
+            title="Mostrar en el historial"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPick(c.id);
+            }}
+          >
+            {c.shortId}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Blame({ hunks, onPick }: { hunks: BlameHunk[]; onPick: (id: string) => void }) {
+  return (
+    <div className="blame">
+      <table className="diff-table">
+        <tbody>
+          {hunks.flatMap((h, hi) =>
+            h.lines.map((line, i) => (
+              <tr key={`${hi}-${i}`} className={`${i === 0 ? "bl-first" : ""}${hi % 2 ? " bl-alt" : ""}`}>
+                <td className="bl-who">
+                  {i === 0 && (
+                    <button className="bl-commit" onClick={() => onPick(h.commit.id)} title={`${h.commit.summary}\n${h.commit.author} · ${h.commit.shortId}`}>
+                      <Avatar name={h.commit.author} email={h.commit.email} size={16} />
+                      <span className="bl-summary">{h.commit.summary}</span>
+                      <span className="bl-time">{relativeTime(h.commit.time)}</span>
+                    </button>
+                  )}
+                </td>
+                <td className="ln-no">{h.start + i}</td>
+                <td className="ln-text selectable">{line || " "}</td>
+              </tr>
+            )),
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export function FileView({ repo, file, tab, version, onTab, onClose, onOpenCommit, onPickCommit }: Props) {
@@ -34,91 +102,36 @@ export function FileView({ repo, file, tab, version, onTab, onClose, onOpenCommi
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector(".overlay, .menu")) onClose();
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
   const slash = file.lastIndexOf("/");
+  const data = tab === "history" ? history : blame;
 
   return (
     <div className="diff-view">
       <div className="diff-head">
-        <button className="icon-btn" onClick={onClose} title="Volver (Esc)" aria-label="Volver">←</button>
-        <span className="diff-path selectable">
+        <IconButton icon="arrow-left" label="Volver (Esc)" onClick={onClose} />
+        <span className="diff-path selectable" title={file}>
           <span className="muted">{slash > 0 ? file.slice(0, slash + 1) : ""}</span>
           <strong>{file.slice(slash + 1)}</strong>
         </span>
         <span className="spacer" />
-        <div className="seg-group">
-          <button className={`seg${tab === "history" ? " active" : ""}`} onClick={() => onTab("history")}>Historial</button>
-          <button className={`seg${tab === "blame" ? " active" : ""}`} onClick={() => onTab("blame")}>Blame</button>
-        </div>
+        <Segmented label="Vista del archivo" value={tab} options={[["history", "Historial"], ["blame", "Blame"]]} onChange={onTab} />
       </div>
 
-      <div className="diff-body">
-        {error && <div className="error">{error}</div>}
-
-        {tab === "history" && !error && (
-          !history ? (
-            <div className="center muted"><Spinner /></div>
-          ) : history.length === 0 ? (
-            <div className="center muted">Ningún commit de la rama actual cambia este archivo.</div>
-          ) : (
-            <div className="file-history">
-              <div className="muted small fh-count">
-                {history.length} {history.length === 1 ? "commit" : "commits"} en la rama actual
-              </div>
-              {history.map((c) => (
-                <button key={c.id} className="fh-row" onClick={() => onOpenCommit(c)} title="Ver el cambio de este commit en el archivo">
-                  <Avatar name={c.author} email={c.email} size={22} />
-                  <span className="fh-main">
-                    <span className="fh-summary">{c.summary}</span>
-                    <span className="muted small">{c.author} · {relativeTime(c.time)}</span>
-                  </span>
-                  <span
-                    className="commit-sha link-like"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPickCommit(c.id);
-                    }}
-                    title="Mostrar en el historial"
-                  >
-                    {c.shortId}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )
-        )}
-
-        {tab === "blame" && !error && (
-          !blame ? (
-            <div className="center muted"><Spinner /></div>
-          ) : (
-            <table className="diff-table blame">
-              <tbody>
-                {blame.flatMap((h, hi) =>
-                  h.lines.map((line, i) => (
-                    <tr key={`${hi}-${i}`} className={`${i === 0 ? "bl-first" : ""}${hi % 2 ? " bl-alt" : ""}`}>
-                      <td className="bl-who">
-                        {i === 0 && (
-                          <button className="bl-commit" onClick={() => onPickCommit(h.commit.id)} title={`${h.commit.summary}\n${h.commit.author} · ${h.commit.shortId}`}>
-                            <Avatar name={h.commit.author} email={h.commit.email} size={16} />
-                            <span className="bl-summary">{h.commit.summary}</span>
-                            <span className="bl-time">{relativeTime(h.commit.time)}</span>
-                          </button>
-                        )}
-                      </td>
-                      <td className="ln-no">{h.start + i}</td>
-                      <td className="ln-text selectable">{line || " "}</td>
-                    </tr>
-                  )),
-                )}
-              </tbody>
-            </table>
-          )
+      <div className={tab === "history" ? "diff-body flush" : "diff-body"}>
+        {error ? (
+          <ErrorState title="No se ha podido leer el archivo" message={error} />
+        ) : !data ? (
+          <SkeletonLines widths={["70%", "90%", "55%", "80%", "65%"]} />
+        ) : tab === "history" ? (
+          <History commits={history!} onOpen={onOpenCommit} onPick={onPickCommit} />
+        ) : (
+          <Blame hunks={blame!} onPick={onPickCommit} />
         )}
       </div>
     </div>
