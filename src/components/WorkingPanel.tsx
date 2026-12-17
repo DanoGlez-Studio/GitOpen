@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, StatusEntry, WorkingStatus } from "../api";
+import { api, canStage, StatusEntry, SubmoduleInfo, WorkingStatus } from "../api";
 import { DiffTarget } from "./DiffView";
 import { useUI } from "./ui";
 
@@ -27,21 +27,35 @@ const STATUS_NAME: Record<string, string> = {
 interface Props {
   repo: string;
   status: WorkingStatus;
+  submodules: SubmoduleInfo[];
   openDiff: DiffTarget | null;
   onOpenFile: (target: DiffTarget) => void;
   /** Runs a Git action with a toast on failure, then refreshes. */
   run: (fn: () => Promise<unknown>, success?: string) => Promise<boolean>;
   onFileView: (file: string, tab: "history" | "blame") => void;
+  /** Asks first, then throws away the unstaged changes of these entries. */
+  onDiscard: (entries: StatusEntry[]) => void;
+}
+
+/** What to say next to a submodule, where a file would show nothing. */
+function submoduleNote(e: StatusEntry): string | null {
+  const s = e.submodule;
+  if (!s) return null;
+  if (s.foreign) return "otro repositorio";
+  if (s.from === s.to) return "submódulo con cambios dentro";
+  return "submódulo";
 }
 
 function FileRow({
   e,
+  note = submoduleNote(e),
   active,
   onOpen,
   actions,
   onMenu,
 }: {
   e: StatusEntry;
+  note?: string | null;
   active: boolean;
   onOpen: () => void;
   actions: React.ReactNode;
@@ -53,12 +67,13 @@ function FileRow({
       <span className={`status st-${e.status}`} title={STATUS_NAME[e.status]}>{STATUS_LETTER[e.status]}</span>
       <span className="file-name">{e.path.slice(slash + 1)}</span>
       <span className="file-dir">{slash > 0 ? e.path.slice(0, slash) : ""}</span>
+      {note && <span className="sub-tag">{note}</span>}
       <span className="wfile-actions" onClick={(ev) => ev.stopPropagation()}>{actions}</span>
     </li>
   );
 }
 
-export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileView }: Props) {
+export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, run, onFileView, onDiscard }: Props) {
   const ui = useUI();
   const [summary, setSummary] = useState("");
   const [body, setBody] = useState("");
@@ -100,37 +115,25 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
     }
   };
 
-  const discard = async (files: string[]) => {
-    const ok = await ui.confirm({
-      title: files.length === 1 ? "¿Descartar los cambios?" : `¿Descartar los cambios de ${files.length} archivos?`,
-      message:
-        files.length === 1 ? (
-          <>Se perderán los cambios sin preparar de <code>{files[0]}</code>. Los archivos nuevos se borran. No se puede deshacer.</>
-        ) : (
-          "Se perderán los cambios sin preparar. Los archivos nuevos se borran. No se puede deshacer."
-        ),
-      confirm: "Descartar",
-      danger: true,
-    });
-    if (ok) await run(() => api.discard(repo, files));
-  };
-
   const fileMenu = (e: React.MouseEvent, entry: StatusEntry, staged: boolean) =>
     ui.menu(e, [
       staged
         ? { label: "Quitar de preparados", onClick: () => run(() => api.unstage(repo, [entry.path])) }
-        : { label: "Preparar", onClick: () => run(() => api.stage(repo, [entry.path])) },
+        : { label: "Preparar", disabled: !canStage(entry.submodule), onClick: () => run(() => api.stage(repo, [entry.path])) },
       { label: "Ver cambios", onClick: () => onOpenFile({ source: staged ? "staged" : "unstaged", file: entry.path }) },
       "-",
       { label: "Historial del archivo", disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "history") },
-      { label: "Blame", disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
+      { label: "Blame", disabled: !!entry.submodule || entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
       { label: "Copiar ruta", onClick: () => navigator.clipboard.writeText(entry.path) },
-      ...(staged ? [] : ["-" as const, { label: "Descartar cambios…", danger: true, onClick: () => discard([entry.path]) }]),
+      ...(staged || entry.submodule?.foreign ? [] : ["-" as const, { label: "Descartar cambios…", danger: true, onClick: () => onDiscard([entry]) }]),
     ]);
 
   const total = status.staged.length + status.unstaged.length + status.conflicted.length;
-  const canCommit = !busy && summary.trim() !== "" && status.conflicted.length === 0 && (status.staged.length > 0 || amend || status.unstaged.length > 0);
-  const willStageAll = status.staged.length === 0 && status.unstaged.length > 0 && !amend;
+  // Changes inside a submodule, or in a repository that isn't one, can't go in this commit.
+  const stageable = status.unstaged.filter((e) => canStage(e.submodule)).length;
+  const discardable = status.unstaged.filter((e) => !e.submodule?.foreign);
+  const canCommit = !busy && summary.trim() !== "" && status.conflicted.length === 0 && (status.staged.length > 0 || amend || stageable > 0);
+  const willStageAll = status.staged.length === 0 && stageable > 0 && !amend;
 
   const commit = async () => {
     if (!canCommit) return;
@@ -149,6 +152,7 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
     }
   };
 
+  const isSubmoduleConflict = (path: string) => submodules.some((s) => s.path === path && s.state === "conflicted");
   const isOpen = (source: "staged" | "unstaged", path: string) => openDiff?.source === source && openDiff.file === path;
 
   return (
@@ -169,24 +173,33 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
                 <FileRow
                   key={e.path}
                   e={e}
+                  note={isSubmoduleConflict(e.path) ? "submódulo" : null}
                   active={isOpen("unstaged", e.path)}
                   onOpen={() => onOpenFile({ source: "unstaged", file: e.path })}
                   onMenu={(ev) =>
                     ui.menu(ev, [
-                      { label: "Usar mi versión (ours)", onClick: () => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto") },
-                      { label: "Usar la otra versión (theirs)", onClick: () => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto") },
+                      { label: "Usar mi versión (ours)", disabled: isSubmoduleConflict(e.path), onClick: () => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto") },
+                      { label: "Usar la otra versión (theirs)", disabled: isSubmoduleConflict(e.path), onClick: () => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto") },
                       { label: "Marcar como resuelto", hint: "tras editarlo", onClick: () => run(() => api.stage(repo, [e.path])) },
                     ])
                   }
                   actions={
                     <>
-                      <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto")} title="Quedarse con la versión de la rama actual">
-                        Mía
-                      </button>
-                      <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto")} title="Quedarse con la versión que llega">
-                        Suya
-                      </button>
-                      <button className="btn tiny" onClick={() => run(() => api.stage(repo, [e.path]))} title="Ya lo he editado: marcarlo como resuelto">
+                      {!isSubmoduleConflict(e.path) && (
+                        <>
+                          <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto")} title="Quedarse con la versión de la rama actual">
+                            Mía
+                          </button>
+                          <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto")} title="Quedarse con la versión que llega">
+                            Suya
+                          </button>
+                        </>
+                      )}
+                      <button
+                        className="btn tiny"
+                        onClick={() => run(() => api.stage(repo, [e.path]))}
+                        title={isSubmoduleConflict(e.path) ? "Resolver con el commit que tiene puesto ahora el submódulo" : "Ya lo he editado: marcarlo como resuelto"}
+                      >
                         ✓
                       </button>
                     </>
@@ -202,8 +215,8 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
             <span>Sin preparar ({status.unstaged.length})</span>
             {status.unstaged.length > 0 && (
               <span className="wsection-actions">
-                <button className="link-btn danger" onClick={() => discard(status.unstaged.map((e) => e.path))}>Descartar todo</button>
-                <button className="link-btn" onClick={() => run(() => api.stageAll(repo))}>Preparar todo</button>
+                {discardable.length > 0 && <button className="link-btn danger" onClick={() => onDiscard(discardable)}>Descartar todo</button>}
+                {stageable > 0 && <button className="link-btn" onClick={() => run(() => api.stageAll(repo))}>Preparar todo</button>}
               </span>
             )}
           </div>
@@ -220,12 +233,16 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
                   onMenu={(ev) => fileMenu(ev, e, false)}
                   actions={
                     <>
-                      <button className="icon-btn danger" onClick={() => discard([e.path])} title="Descartar cambios" aria-label="Descartar cambios">
-                        ⟲
-                      </button>
-                      <button className="icon-btn ok" onClick={() => run(() => api.stage(repo, [e.path]))} title="Preparar" aria-label="Preparar">
-                        +
-                      </button>
+                      {!e.submodule?.foreign && (
+                        <button className="icon-btn danger" onClick={() => onDiscard([e])} title="Descartar cambios" aria-label="Descartar cambios">
+                          ⟲
+                        </button>
+                      )}
+                      {canStage(e.submodule) && (
+                        <button className="icon-btn ok" onClick={() => run(() => api.stage(repo, [e.path]))} title="Preparar" aria-label="Preparar">
+                          +
+                        </button>
+                      )}
                     </>
                   }
                 />
@@ -310,7 +327,7 @@ export function WorkingPanel({ repo, status, openDiff, onOpenFile, run, onFileVi
               : amend
                 ? "Corregir el último commit"
                 : willStageAll
-                  ? `Preparar todo y confirmar (${status.unstaged.length})`
+                  ? `Preparar todo y confirmar (${stageable})`
                   : `Confirmar ${status.staged.length} ${status.staged.length === 1 ? "archivo" : "archivos"}`}
         </button>
       </form>

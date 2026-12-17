@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, WorkingStatus } from "../api";
+import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, WorkingStatus } from "../api";
 import { CommitGraph, WIP } from "./CommitGraph";
+import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel } from "./CommitPanel";
 import { DiffTarget, DiffView } from "./DiffView";
 import { FileTab, FileView } from "./FileView";
@@ -25,12 +26,24 @@ const PULL_LABEL: Record<PullMode, string> = {
   rebase: "Con rebase",
 };
 
-export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: RepoInfo) => void }) {
+const isFollow = (v: unknown): v is SubmoduleFollow => typeof v === "object" && v !== null && "warnings" in v && "updated" in v;
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+interface Props {
+  path: string;
+  onLoaded: (info: RepoInfo) => void;
+  /** Open another repository (a submodule) in its own tab. */
+  onOpenRepo: (path: string) => void;
+}
+
+export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const ui = useUI();
   const [info, setInfo] = useState<RepoInfo | null>(null);
   const [log, setLog] = useState<CommitLog | null>(null);
   const [status, setStatus] = useState<WorkingStatus | null>(null);
   const [stashes, setStashes] = useState<StashEntry[]>([]);
+  const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
@@ -51,12 +64,19 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
 
   const load = useCallback(async () => {
     try {
-      const [i, l, s, st] = await Promise.all([api.repoInfo(path), api.commitLog(path), api.workingStatus(path), api.stashList(path)]);
+      const [i, l, s, st, subs] = await Promise.all([
+        api.repoInfo(path),
+        api.commitLog(path),
+        api.workingStatus(path),
+        api.stashList(path),
+        api.submodules(path),
+      ]);
       setInfo(i);
       setLog(l);
       setStatus(s);
       statusKey.current = JSON.stringify(s);
       setStashes(st);
+      setSubmodules(subs);
       setError(null);
       setVersion((v) => v + 1);
       onLoadedRef.current(i);
@@ -112,13 +132,24 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
     return () => clearInterval(timer);
   }, [hasRemotes, path, load]);
 
+  /** Say which submodules moved with the repository, and which could not. */
+  const noteSubmodules = useCallback(
+    ({ updated, warnings }: SubmoduleFollow) => {
+      if (updated.length === 1) ui.toast(`Submódulo ${updated[0]} actualizado`);
+      if (updated.length > 1) ui.toast(`${updated.length} submódulos actualizados`);
+      if (warnings.length > 0) ui.toast(warnings.join("\n\n"), "warn");
+    },
+    [ui],
+  );
+
   /** Run a Git action: busy state, a toast on failure (or success), then reload. */
   const run = useCallback(
     async (fn: () => Promise<unknown>, success?: string, label = "Trabajando…") => {
       setBusy(label);
       try {
-        await fn();
+        const result = await fn();
         if (success) ui.toast(success, "success");
+        if (isFollow(result)) noteSubmodules(result);
         return true;
       } catch (e) {
         ui.toast(String(e), "error");
@@ -128,7 +159,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
         await load();
       }
     },
-    [ui, load],
+    [ui, load, noteSubmodules],
   );
 
   const wipFiles = status ? status.staged.length + status.unstaged.length + status.conflicted.length : 0;
@@ -246,6 +277,130 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       confirm: "Guardar stash",
     });
     if (v) run(() => api.stashSave(path, v.message || null, v.untracked === "true"), "Cambios guardados en un stash");
+  };
+
+  /** Throw away the unstaged changes of these entries, after asking. */
+  const discard = async (entries: StatusEntry[]) => {
+    if (entries.length === 0) return false;
+    const subs = entries.filter((e) => e.submodule);
+    const loose = submodules.filter((s) => s.looseCommits > 0 && subs.some((e) => e.path === s.path));
+    const [only] = entries;
+    const ok = await ui.confirm({
+      title: entries.length === 1 ? "¿Descartar los cambios?" : `¿Descartar los cambios de ${entries.length} archivos?`,
+      message: (
+        <>
+          {entries.length > 1 ? (
+            <>Se perderán los cambios sin preparar. Los archivos nuevos se borran. </>
+          ) : only.submodule ? (
+            <>El submódulo <code>{only.path}</code> volverá al commit <code>{only.submodule.from?.slice(0, 7)}</code>. Se pierden los cambios y los archivos nuevos que tenga dentro. </>
+          ) : (
+            <>Se perderán los cambios sin preparar de <code>{only.path}</code>. Los archivos nuevos se borran. </>
+          )}
+          {entries.length > 1 && subs.length > 0 && <>Los submódulos vuelven a su commit registrado y pierden lo que tengan dentro. </>}
+          {loose.map((s) => (
+            <span key={s.path}><strong>{s.path} tiene {plural(s.looseCommits, "commit", "commits")} sin rama</strong>: crea una rama dentro si quieres conservarlos. </span>
+          ))}
+          No se puede deshacer.
+        </>
+      ),
+      confirm: "Descartar",
+      danger: true,
+    });
+    return ok && run(() => api.discard(path, entries.map((e) => e.path)), "Cambios descartados");
+  };
+
+  // --- Submodules ----------------------------------------------------------
+  const downloadSubmodules = (files: string[]) =>
+    run(() => api.submoduleUpdate(path, files), files.length === 1 ? `Submódulo ${files[0]} descargado` : "Submódulos descargados", "Descargando submódulos…");
+
+  const openSubmodule = (s: SubmoduleInfo) => {
+    if (s.state === "missing") downloadSubmodules([s.path]);
+    else if (info) onOpenRepo(`${info.path}/${s.path}`);
+  };
+
+  /** Ask before leaving commits that nothing else in the submodule points to. */
+  const canLeave = async (s: SubmoduleInfo) =>
+    s.looseCommits === 0 ||
+    ui.confirm({
+      title: "El submódulo tiene commits sin rama",
+      message: <><code>{s.path}</code> tiene {plural(s.looseCommits, "commit que no está", "commits que no están")} en ninguna rama. Si lo mueves, será difícil recuperarlos. Para conservarlos, ábrelo y crea una rama.</>,
+      confirm: "Mover igualmente",
+      danger: true,
+    });
+
+  const addSubmodule = async () => {
+    const v = await ui.prompt({
+      title: "Añadir submódulo",
+      message: "Otro repositorio dentro de este, fijado en un commit concreto.",
+      fields: [
+        { name: "url", label: "URL del repositorio", placeholder: "https://github.com/usuario/repo.git" },
+        { name: "dest", label: "Carpeta (opcional: por defecto, el nombre del repositorio)", placeholder: "vendor/repo" },
+        { name: "branch", label: "Rama que seguir (opcional)" },
+      ],
+      confirm: "Añadir",
+    });
+    if (!v?.url.trim()) return;
+    const dest = v.dest.trim() || repoNameFromUrl(v.url);
+    run(() => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null), `Submódulo ${dest} añadido: haz un commit para guardarlo`, "Descargando el submódulo…");
+  };
+
+  const removeSubmodule = async (s: SubmoduleInfo) => {
+    const ok = await ui.confirm({
+      title: `¿Quitar el submódulo ${s.path}?`,
+      message: (
+        <>
+          Se borra su carpeta y su entrada en <code>.gitmodules</code>. Queda preparado para tu próximo commit; su repositorio remoto no cambia.
+          {s.dirty && <strong> Tiene cambios sin confirmar dentro, que se perderán.</strong>}
+          {s.looseCommits > 0 && <strong> Tiene {plural(s.looseCommits, "commit", "commits")} sin rama.</strong>}
+        </>
+      ),
+      confirm: "Quitar",
+      danger: true,
+    });
+    // Forced only for what the message mentioned: git refuses if something else changed meanwhile.
+    if (ok) run(() => api.submoduleRemove(path, s.path, s.dirty || s.state === "moved"), `Submódulo ${s.path} quitado: haz un commit para guardarlo`);
+  };
+
+  const submoduleMenu = (e: React.MouseEvent, s: SubmoduleInfo) => {
+    const missing = submodules.filter((x) => x.state === "missing" && x.url);
+    const changed = status?.unstaged.some((x) => x.path === s.path) ?? false;
+    ui.menu(e, [
+      s.state === "missing"
+        ? { label: "Descargar", disabled: !s.url, onClick: () => downloadSubmodules([s.path]) }
+        : { label: "Abrir en una pestaña", onClick: () => openSubmodule(s) },
+      ...(missing.length > 1 ? [{ label: `Descargar los ${missing.length} que faltan`, onClick: () => downloadSubmodules(missing.map((x) => x.path)) }] : []),
+      {
+        label: "Ver cambios",
+        disabled: !changed,
+        onClick: () => {
+          setSelected(WIP);
+          setDiff({ source: "unstaged", file: s.path });
+        },
+      },
+      "-",
+      {
+        label: "Volver al commit registrado",
+        hint: s.recorded?.slice(0, 7),
+        disabled: s.state !== "moved" || !s.url,
+        onClick: async () => {
+          if (await canLeave(s)) run(() => api.submoduleUpdate(path, [s.path]), `${s.path} vuelve a ${s.recorded?.slice(0, 7)}`, "Actualizando submódulo…");
+        },
+      },
+      {
+        label: "Actualizar a lo último de su remoto",
+        disabled: !s.url || s.state === "conflicted",
+        onClick: async () => {
+          if (await canLeave(s)) run(() => api.submoduleLatest(path, s.path), `${s.path} está en lo último de su remoto`, "Actualizando submódulo…");
+        },
+      },
+      "-",
+      { label: "Mostrar en la carpeta", onClick: () => revealFile(s.path) },
+      { label: "Copiar ruta", onClick: () => navigator.clipboard.writeText(s.path) },
+      ...(s.url ? [{ label: "Copiar URL", onClick: () => navigator.clipboard.writeText(s.url!) }] : []),
+      "-",
+      { label: "Añadir otro submódulo…", onClick: addSubmodule },
+      { label: "Quitar…", danger: true, disabled: s.state === "conflicted", onClick: () => removeSubmodule(s) },
+    ]);
   };
 
   const deleteBranch = async (b: BranchInfo) => {
@@ -421,11 +576,11 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
     ]);
   };
 
-  const fileMenu = (e: React.MouseEvent, file: string, extra: MenuEntry[] = []) =>
+  const fileMenu = (e: React.MouseEvent, file: string, submodule: boolean, extra: MenuEntry[] = []) =>
     ui.menu(e, [
       ...extra,
       { label: "Historial del archivo", onClick: () => openFileView(file, "history") },
-      { label: "Blame", hint: "quién cambió cada línea", onClick: () => openFileView(file, "blame") },
+      { label: "Blame", hint: "quién cambió cada línea", disabled: submodule, onClick: () => openFileView(file, "blame") },
       { label: "Mostrar en la carpeta", onClick: () => revealFile(file) },
       { label: "Copiar ruta", onClick: () => navigator.clipboard.writeText(file) },
     ]);
@@ -455,15 +610,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       {
         label: "Descartar todos los cambios…",
         danger: true,
-        onClick: async () => {
-          const ok = await ui.confirm({
-            title: "¿Descartar todos los cambios?",
-            message: "Se pierden los cambios sin preparar y se borran los archivos nuevos. Lo preparado se mantiene. No se puede deshacer.",
-            confirm: "Descartar todo",
-            danger: true,
-          });
-          if (ok && status) run(() => api.discard(path, status.unstaged.map((x) => x.path)), "Cambios descartados");
-        },
+        onClick: () => discard(status?.unstaged.filter((x) => !x.submodule?.foreign) ?? []),
       },
     ]);
 
@@ -499,6 +646,8 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
   if (!info || !log || !status) return <div className="center muted"><Spinner /> Leyendo el repositorio…</div>;
 
   const hasRemote = info.remotes.length > 0;
+  const canOpen = (file: string) =>
+    submodules.some((s) => s.path === file && s.state !== "missing") || status.unstaged.some((e) => e.path === file && e.submodule?.foreign);
 
   return (
     <div className="repo-wrap">
@@ -606,6 +755,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
         <Sidebar
           info={info}
           stashes={stashes}
+          submodules={submodules}
           onPick={pick}
           onCheckout={checkout}
           onBranchMenu={branchMenu}
@@ -615,6 +765,9 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
           onNewBranch={() => newBranch(null, headName)}
           onAddRemote={addRemote}
           onStash={stash}
+          onSubmoduleOpen={openSubmodule}
+          onSubmoduleMenu={submoduleMenu}
+          onAddSubmodule={addSubmodule}
         />
         <Resizer value={sideWidth} onChange={setSideWidth} min={180} max={420} />
         <main className="history">
@@ -635,16 +788,12 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
               }}
               onFileView={(tab) => openFileView(diff.file, tab)}
               onReveal={() => revealFile(diff.file)}
+              onOpenSubmodule={canOpen(diff.file) ? () => onOpenRepo(`${info.path}/${diff.file}`) : undefined}
               onFileAction={(action) => {
                 if (action === "ours" || action === "theirs") run(() => api.resolve(path, diff.file, action), "Conflicto resuelto").then(() => setDiff(null));
                 if (action === "stage") run(() => api.stage(path, [diff.file])).then(() => setDiff({ ...diff, source: "staged" }));
                 if (action === "unstage") run(() => api.unstage(path, [diff.file])).then(() => setDiff({ ...diff, source: "unstaged" }));
-                if (action === "discard")
-                  ui.confirm({ title: "¿Descartar los cambios del archivo?", message: "No se puede deshacer.", confirm: "Descartar", danger: true }).then(
-                    (ok) => {
-                      if (ok) run(() => api.discard(path, [diff.file])).then(() => setDiff(null));
-                    },
-                  );
+                if (action === "discard") discard(status.unstaged.filter((e) => e.path === diff.file)).then((done) => done && setDiff(null));
               }}
             />
           ) : fileView ? (
@@ -694,7 +843,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
         {selected === WIP && wipFiles > 0 ? (
-          <WorkingPanel repo={info.path} status={status} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} />
+          <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
         ) : selected && selected !== WIP ? (
           <CommitPanel
             repo={info.path}
@@ -702,7 +851,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
             onPick={pick}
             activeFile={diff?.source === "commit" ? diff.file : null}
             onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
-            onFileMenu={(e, file) => fileMenu(e, file, [{ label: "Ver cambios", onClick: () => setDiff({ source: "commit", file, commit: selected }) }, "-"])}
+            onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: "Ver cambios", onClick: () => setDiff({ source: "commit", file: f.path, commit: selected }) }, "-"])}
             onMenu={(e) => {
               const c = log.commits.find((x) => x.id === selected);
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -730,9 +879,10 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
           base={rebaseBase.sha}
           baseLabel={rebaseBase.label}
           onClose={() => setRebaseBase(null)}
-          onDone={(ok, message) => {
+          onDone={(ok, message, follow) => {
             setRebaseBase(null);
             ui.toast(message, ok ? "success" : "error");
+            if (follow) noteSubmodules(follow);
             load();
           }}
         />

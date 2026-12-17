@@ -6,6 +6,7 @@ use git2::{Delta, Diff, DiffOptions, Oid, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::git::Result;
+use crate::submodules::{self, SubmoduleChange, SubmoduleDiff};
 
 fn err(e: git2::Error) -> String {
     e.message().to_string()
@@ -22,6 +23,8 @@ pub struct StatusEntry {
     pub old_path: Option<String>,
     /// "added" | "deleted" | "modified" | "renamed" | "typechange" | "untracked" | "conflicted"
     pub status: &'static str,
+    /// Set when the entry is a submodule, or (if untracked) another repository inside this one.
+    pub submodule: Option<SubmoduleChange>,
 }
 
 #[derive(Serialize)]
@@ -66,7 +69,7 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
         let path = e.path().unwrap_or("").to_string();
 
         if s.contains(Status::CONFLICTED) {
-            conflicted.push(StatusEntry { path, old_path: None, status: "conflicted" });
+            conflicted.push(StatusEntry { path, old_path: None, status: "conflicted", submodule: None });
             continue;
         }
 
@@ -92,7 +95,8 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
                 .head_to_index()
                 .and_then(|d| d.new_file().path().map(|p| p.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| path.clone());
-            staged.push(StatusEntry { path: new_path, old_path, status });
+            let submodule = e.head_to_index().and_then(|d| submodules::change(&repo, &d, false));
+            staged.push(StatusEntry { path: new_path, old_path, status, submodule });
         }
 
         let work = if s.contains(Status::WT_NEW) {
@@ -117,7 +121,10 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
                 .index_to_workdir()
                 .and_then(|d| d.new_file().path().map(|p| p.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| path.clone());
-            unstaged.push(StatusEntry { path: new_path, old_path, status });
+            let submodule = e.index_to_workdir().and_then(|d| submodules::change(&repo, &d, true));
+            // Git writes a repository inside this one as a folder, "vendor/lib/".
+            let path = if submodule.is_some() { new_path.trim_end_matches('/').to_string() } else { new_path };
+            unstaged.push(StatusEntry { path, old_path, status, submodule });
         }
     }
 
@@ -169,10 +176,12 @@ pub struct DiffHunk {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub path: String,
+    /// Set when the path is a submodule; then there are no hunks.
+    pub submodule: Option<SubmoduleDiff>,
     /// The file has merge conflicts: `hunks` holds the working file with its
     /// sections marked "<" (ours), ">" (theirs) and "=" (marker lines).
     pub conflict: bool,
@@ -232,7 +241,7 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
     let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
     let bytes = std::fs::read(workdir.join(file)).map_err(|e| e.to_string())?;
     if bytes.contains(&0) {
-        return Ok(FileDiff { path: file.into(), conflict: true, old_path: None, binary: true, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+        return Ok(FileDiff { path: file.into(), conflict: true, binary: true, ..Default::default() });
     }
     let text = String::from_utf8_lossy(&bytes);
     let (mut lines, mut side, mut conflicts) = (Vec::new(), ' ', 0);
@@ -261,31 +270,35 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
     Ok(FileDiff {
         path: file.into(),
         conflict: true,
-        old_path: None,
-        binary: false,
         too_large,
         hunks: if too_large { vec![] } else { vec![DiffHunk { header, lines }] },
-        additions: 0,
-        deletions: 0,
+        ..Default::default()
     })
 }
 
 pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str>) -> Result<FileDiff> {
     let repo = open(path)?;
+    if source != DiffSource::Commit && submodules::in_conflict(&repo, file) {
+        return Err(submodules::CONFLICT_HELP.into());
+    }
     if source != DiffSource::Commit && repo.status_file(Path::new(file)).map(|s| s.contains(Status::CONFLICTED)).unwrap_or(false) {
         return conflict_view(&repo, file);
     }
     let diff = build_diff(&repo, source, file, commit)?;
     let Some(i) = delta_index(&diff, file) else {
-        return Ok(FileDiff { path: file.into(), conflict: false, old_path: None, binary: false, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+        return Ok(FileDiff { path: file.into(), ..Default::default() });
     };
     let delta = diff.get_delta(i).unwrap();
+    if let Some(change) = submodules::change(&repo, &delta, source == DiffSource::Unstaged) {
+        let root = repo.workdir().unwrap_or_else(|| repo.path());
+        return Ok(FileDiff { path: file.into(), submodule: Some(submodules::diff(root, file, change)), ..Default::default() });
+    }
     let old_path = (delta.status() == Delta::Renamed)
         .then(|| delta.old_file().path().map(|p| p.to_string_lossy().into_owned()))
         .flatten();
 
     let Some(mut patch) = git2::Patch::from_diff(&diff, i).map_err(err)? else {
-        return Ok(FileDiff { path: file.into(), conflict: false, old_path, binary: true, too_large: false, hunks: vec![], additions: 0, deletions: 0 });
+        return Ok(FileDiff { path: file.into(), old_path, binary: true, ..Default::default() });
     };
     let binary = patch.delta().flags().is_binary();
     let (_, additions, deletions) = patch.line_stats().map_err(err)?;
@@ -318,7 +331,7 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
         }
     }
     let _ = &mut patch;
-    Ok(FileDiff { path: file.into(), conflict: false, old_path, binary, too_large, hunks, additions, deletions })
+    Ok(FileDiff { path: file.into(), old_path, binary, too_large, hunks, additions, deletions, ..Default::default() })
 }
 
 /// The patch for one hunk of a file, ready for `git apply`.
