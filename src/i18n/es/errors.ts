@@ -9,6 +9,7 @@ export const errors = {
   localChanges: "Tienes cambios sin confirmar que chocan con esta operación. Haz commit o guárdalos en un stash antes.",
   cancelled: "Has cancelado la operación.",
   cancelledLeftovers: "Has cancelado la operación, pero no se ha podido borrar todo lo descargado. Puedes borrar tú la carpeta «{path}».",
+  pullMoved: "El repositorio ha cambiado mientras se descargaba. Los cambios ya están aquí, pero no se han unido a tu rama: vuelve a hacer Pull.",
   upstreamGone: "La rama {branch} ya no existe en el remoto. Puede que la borraran al fusionarla.",
   pushRejected: "El remoto tiene commits que tú no tienes. Haz Pull primero y vuelve a hacer Push.",
   branchNotMerged: "La rama tiene commits que no están en ninguna otra.",

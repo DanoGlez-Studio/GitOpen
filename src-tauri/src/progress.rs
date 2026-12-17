@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::locks::{self, Locks};
 use crate::ops::{finish, git_command, no_git};
 
 /// Ten times a second is as much as anyone can read.
@@ -132,9 +133,14 @@ fn set_locked(locked: bool) -> Result<()> {
 
 /// `ops::git` for what can take long. Commands that have it need `--progress`.
 pub fn git(dir: &str, args: &[&str]) -> Result<String> {
+    let locks = Locks::of(dir);
     let mut cmd = git_command(dir);
-    cmd.args(args);
-    finish(run(cmd)?)
+    cmd.args(["-c", locks::PIDS]).args(args);
+    let out = run(cmd);
+    if current().is_some_and(|op| hold(&op.state).cancelled.is_some()) {
+        locks.clear();
+    }
+    finish(out?)
 }
 
 pub fn run(mut cmd: Command) -> Result<Output> {
@@ -561,7 +567,7 @@ pub(crate) mod tests {
         let error = out.unwrap_err();
         assert_eq!(error, "pushRejected");
         assert_eq!(error, plain(&b, &["push"]).unwrap_err());
-        let (out, _) = follow(&|| ops::pull(&b, "ff"));
+        let (out, _) = follow(&|| ops::pull(&b, "ff").map(|_| String::new()));
         assert_eq!(out.unwrap_err(), "diverged");
         assert_eq!(ops::clone(&format!("{url}x"), &d).unwrap_err().code, "", "the folder is not empty");
         assert!(base.join("a b/0.txt").exists());
@@ -669,12 +675,11 @@ pub(crate) mod tests {
         plain(&d, &["remote", "set-url", "origin", &silent.url]).unwrap();
         let head = plain(&d, &["rev-parse", "HEAD"]).unwrap();
         type Work = fn(&str) -> Result<String>;
-        let cases: [(&str, Work); 5] = [
+        let cases: [(&str, Work); 4] = [
             ("fetch", ops::fetch),
-            ("pull", |d| ops::pull(d, "merge")),
-            ("pull-rebase", |d| ops::pull(d, "rebase")),
+            ("pull", |d| ops::pull(d, "merge").map(|_| String::new())),
+            ("pull-rebase", |d| ops::pull(d, "rebase").map(|_| String::new())),
             ("push", |d| ops::push(d, false)),
-            ("recorded", |d| crate::undo::recorded(d, crate::undo::Action::Pull, || ops::pull(d, "ff"))),
         ];
         for (id, work) in cases {
             let dir = d.clone();
@@ -746,6 +751,41 @@ pub(crate) mod tests {
             assert!(cancel("stubborn"));
             assert_eq!(running.join().unwrap().unwrap_err(), CANCELLED);
             wait_for("something is still running", || !pids(&file).into_iter().any(exists));
+        }
+
+        /// A git that has to be killed doesn't delete its locks, and with them there no
+        /// other one could fetch.
+        #[test]
+        fn a_killed_fetch_leaves_no_locks() {
+            use std::os::unix::fs::PermissionsExt;
+            let (base, url) = remote("killed");
+            let d = clone_of(&base, &url, "a");
+            let other = clone_of(&base, &url, "b");
+            plain(&other, &["switch", "-q", "-c", "new"]).unwrap();
+            ops::push(&other, false).unwrap();
+            // With the locks taken, its git is stopped: it won't hear of ending.
+            let hook = Path::new(&d).join(".git/hooks/reference-transaction");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, "#!/bin/sh\n[ $1 = prepared ] || exit 0\nkill -STOP $PPID\ntouch .git/ready\nsleep 60\n").unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write(&d, ".git/refs/remotes/origin/mine.lock", "");
+            let running = std::thread::spawn({
+                let d = d.clone();
+                move || tracked("killed", |_| {}, || ops::fetch(&d))
+            });
+            wait_for("the fetch never got to the branches", || Path::new(&d).join(".git/ready").exists());
+            let (locks, pids) = (".git/refs/remotes/origin/new.lock", ".git/refs/remotes/origin/new~pid.lock");
+            assert!(Path::new(&d).join(locks).exists());
+            let proven = Path::new(&d).join(pids).exists();
+            assert!(cancel("killed"));
+            assert_eq!(running.join().unwrap().unwrap_err(), CANCELLED);
+            std::fs::remove_file(&hook).unwrap();
+            assert!(Path::new(&d).join(".git/refs/remotes/origin/mine.lock").exists());
+            // An older git doesn't say whose they are.
+            if proven {
+                ops::fetch(&d).unwrap();
+                assert!(plain(&d, &["rev-parse", "origin/new"]).is_ok());
+            }
         }
 
         #[test]

@@ -11,8 +11,8 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::patch;
 use crate::progress;
-use crate::submodules;
-use crate::undo;
+use crate::submodules::{self, Follow, following};
+use crate::undo::{self, Action};
 use crate::worktree::{self, DiffOpts, DiffSource, Gone, StatusEntry};
 
 pub(crate) fn git_command(dir: &str) -> Command {
@@ -587,55 +587,107 @@ pub fn fetch(dir: &str) -> Result<String> {
 
 /// `git pull`, in its two halves: the download can be cancelled, and joining the
 /// changes can't, so a merge is never left halfway.
-pub fn pull(dir: &str, mode: &str) -> Result<String> {
-    let flag = match mode {
+///
+/// Only the second half is recorded: the user goes on working while the first one
+/// waits for the network, and undoing the pull must not undo that.
+pub fn pull(dir: &str, mode: &str) -> Result<Follow> {
+    match download(dir, mode)? {
+        Some(pull) => following(dir, || undo::recorded(dir, Action::Pull, || pull.join(dir))),
+        // Here the two halves can't be told apart, so it can't be undone.
+        None => following(dir, || undo::unrecorded(dir, || whole_pull(dir, mode))),
+    }
+}
+
+/// What the tests of `undo` record by themselves.
+#[cfg(test)]
+pub fn pull_unrecorded(dir: &str, mode: &str) -> Result<String> {
+    download(dir, mode)?.map_or_else(|| whole_pull(dir, mode), |pull| pull.join(dir))
+}
+
+fn pull_flag(mode: &str) -> &'static str {
+    match mode {
         "rebase" => "--rebase",
         "merge" => "--no-rebase",
         _ => "--ff-only",
-    };
-    // What `git pull` writes in the reflog.
-    let reflog = format!("pull {flag} --autostash");
-    let Some(upstream) = splittable(dir) else {
-        // Git itself says what is wrong, or does the parts not repeated here.
-        progress::no_way_back()?;
-        let mut cmd = git_command(dir);
-        cmd.env("GIT_REFLOG_ACTION", reflog).args(["pull", "--progress", flag, "--autostash"]);
-        return finish(progress::run(cmd)?);
-    };
+    }
+}
+
+/// What `git pull` writes in the reflog.
+fn pull_reflog(mode: &str) -> String {
+    format!("pull {} --autostash", pull_flag(mode))
+}
+
+/// Git itself says what is wrong, or does the parts not repeated here.
+fn whole_pull(dir: &str, mode: &str) -> Result<String> {
+    progress::no_way_back()?;
+    let mut cmd = git_command(dir);
+    cmd.env("GIT_REFLOG_ACTION", pull_reflog(mode)).args(["pull", "--progress", pull_flag(mode), "--autostash"]);
+    finish(progress::run(cmd)?)
+}
+
+/// A pull whose changes are already here, still to be joined to the branch.
+struct Pull<'a> {
+    mode: &'a str,
+    /// The name of the upstream branch.
+    upstream: String,
+    /// Where HEAD was before the download.
+    head: (String, String),
+    fork: Option<String>,
+}
+
+/// The branch and the commit of HEAD.
+fn head_state(dir: &str) -> Result<(String, String)> {
+    Ok((git(dir, &["rev-parse", "--symbolic-full-name", "HEAD"])?, git(dir, &["rev-parse", "HEAD"])?))
+}
+
+/// The first half of a pull; None if it has to be done whole.
+fn download<'a>(dir: &str, mode: &'a str) -> Result<Option<Pull<'a>>> {
+    let Some(upstream) = splittable(dir) else { return Ok(None) };
+    let head = head_state(dir)?;
     // Before the download, which moves the remote branch: where this one left it, in case it was rewritten.
     let fork = if mode == "rebase" { fork_point(dir) } else { None };
-    progress::git(dir, &["fetch", "--progress", "--update-head-ok"])?;
+    // Without `--update-head-ok`, which `git pull` has: git refuses to move the current
+    // branch, because its files would stay behind.
+    progress::git(dir, &["fetch", "--progress"])?;
     progress::no_way_back()?;
+    Ok(Some(Pull { mode, upstream, head, fork }))
+}
 
-    let join = |args: &[&str]| {
-        let out = git_command(dir).env("GIT_REFLOG_ACTION", &reflog).args(args).output();
-        finish(out.map_err(no_git)?)
-    };
-    let Some(theirs) = fetched_head(dir)? else {
-        return Err(Error::new("upstreamGone").with("branch", upstream));
-    };
-    // --autostash: local changes are set aside and put back, so a dirty tree doesn't block the pull.
-    let merge = |ff: Option<&str>| {
-        let mut args = vec!["merge", "--autostash"];
-        args.extend(ff);
-        args.push("FETCH_HEAD");
-        join(&args)
-    };
-    match mode {
-        "merge" => merge(pull_ff(dir)),
-        "rebase" if git(dir, &["merge-base", "--is-ancestor", "HEAD", &theirs]).is_err() => {
-            let from = fork
-                .filter(|fork| !git(dir, &["merge-base", "--octopus", "HEAD", &theirs, fork]).is_ok_and(|base| base == *fork))
-                .unwrap_or_else(|| theirs.clone());
-            join(&["rebase", "--autostash", "--onto", &theirs, &from])
+impl Pull<'_> {
+    fn join(&self, dir: &str) -> Result<String> {
+        // Someone committed or changed branch meanwhile: what was downloaded may not be for here.
+        if head_state(dir)? != self.head {
+            return Err("pullMoved".into());
         }
-        _ => merge(Some("--ff-only")),
+        let reflog = pull_reflog(self.mode);
+        let run = |args: &[&str]| {
+            let out = git_command(dir).env("GIT_REFLOG_ACTION", &reflog).args(args).output();
+            finish(out.map_err(no_git)?)
+        };
+        let Some(theirs) = fetched_head(dir)? else {
+            return Err(Error::new("upstreamGone").with("branch", &self.upstream));
+        };
+        // --autostash: local changes are set aside and put back, so a dirty tree doesn't block the pull.
+        let merge = |ff: Option<&str>| {
+            let mut args = vec!["merge", "--autostash"];
+            args.extend(ff);
+            args.push("FETCH_HEAD");
+            run(&args)
+        };
+        match self.mode {
+            "merge" => merge(pull_ff(dir)),
+            "rebase" if git(dir, &["merge-base", "--is-ancestor", "HEAD", &theirs]).is_err() => {
+                let fork = self.fork.as_ref().filter(|fork| !git(dir, &["merge-base", "--octopus", "HEAD", &theirs, fork]).is_ok_and(|base| base == **fork));
+                run(&["rebase", "--autostash", "--onto", &theirs, fork.unwrap_or(&theirs)])
+            }
+            _ => merge(Some("--ff-only")),
+        }
     }
 }
 
 /// The name of the upstream branch, if pulling is nothing more than a fetch and a
 /// merge or rebase. Not so, for example, with a merge already in progress, in a
-/// branch without commits, or if git updates the submodules too.
+/// branch without commits, or if git updates the submodules or local branches too.
 fn splittable(dir: &str) -> Option<String> {
     let repo = git2::Repository::open(dir).ok()?;
     let head = repo.head().ok().filter(|h| h.is_branch())?;
@@ -645,8 +697,23 @@ fn splittable(dir: &str) -> Option<String> {
     if git(dir, &["config", "--type=bool", "--get", "submodule.recurse"]).is_ok_and(|v| v == "true") {
         return None;
     }
-    let upstream = git(dir, &["config", "--get-all", &format!("branch.{}.merge", head.shorthand().ok()?)]).ok()?;
+    let branch = head.shorthand().ok()?;
+    let remote = git(dir, &["config", "--get", &format!("branch.{branch}.remote")]).unwrap_or_else(|_| "origin".into());
+    let refspecs = git(dir, &["config", "--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
+    if refspecs.lines().any(writes_local_branches) {
+        return None;
+    }
+    let upstream = git(dir, &["config", "--get-all", &format!("branch.{branch}.merge")]).ok()?;
     (upstream.lines().count() == 1).then(|| upstream.strip_prefix("refs/heads/").unwrap_or(&upstream).to_string())
+}
+
+/// Whether fetching with this refspec can move a local branch, perhaps the current
+/// one. `git pull` then brings the files along, and the first half alone wouldn't.
+fn writes_local_branches(refspec: &str) -> bool {
+    // "+refs/*:refs/*" writes them too, and a name on its own is that of a branch.
+    let to = refspec.split_once(':').map_or("", |(_, to)| to);
+    let fixed = to.split('*').next().unwrap_or("");
+    !to.is_empty() && (!fixed.starts_with("refs/") || fixed.starts_with("refs/heads/") || "refs/heads/".starts_with(fixed))
 }
 
 /// The commit this branch started from, also if it is no longer in the remote one.
@@ -1316,7 +1383,9 @@ pub(crate) mod tests {
             save(d, "b.txt", "main\n");
             git(d, &["merge", "side"]).unwrap_err();
         };
-        let cases: [(&str, &str, Change, Change, &[&str]); 14] = [
+        // The fetch itself moves the current branch, without its files.
+        let into_itself: Change = |d, _| drop(git(d, &["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"]).unwrap());
+        let cases: [(&str, &str, Change, Change, &[&str]); 15] = [
             ("behind", "ff merge rebase", news, nothing, &[]),
             ("behind-dirty", "ff rebase", news, dirty, &[]),
             ("behind-no-ff", "merge rebase", news, nothing, &["pull.ff=false"]),
@@ -1331,6 +1400,7 @@ pub(crate) mod tests {
             ("recurse", "merge", news, ahead, &["submodule.recurse=true"]),
             ("merging", "merge", news, merging, &[]),
             ("gone", "ff", gone, nothing, &[]),
+            ("into-itself", "ff merge rebase", news, into_itself, &[]),
         ];
         for (name, modes, theirs, ours, config) in cases {
             for mode in modes.split(' ') {
@@ -1358,7 +1428,7 @@ pub(crate) mod tests {
                     ours(d, &save);
                 }
                 let [mine, by_git] = pulled;
-                let out = [pull(&mine, mode), git(&by_git, &["pull", flag, "--autostash"])];
+                let out = [pull(&mine, mode).map(|_| String::new()), git(&by_git, &["pull", flag, "--autostash"])];
                 assert_eq!(out[0].is_ok(), out[1].is_ok(), "{name} {mode}: {out:?}");
                 if let [Err(a), Err(b)] = &out
                     && name != "gone"
@@ -1374,10 +1444,73 @@ pub(crate) mod tests {
                     let history = git(d, &["log", "--graph", "--format=%s|%T", "HEAD"]).unwrap();
                     let reflog = git(d, &["reflog", "--format=%gs"]).unwrap();
                     let reflog: Vec<String> = reflog.lines().map(|l| l.split_whitespace().filter(|w| w.len() != 40).collect::<Vec<_>>().join(" ")).collect();
-                    (st.state, st.conflicted.len(), st.unstaged.len(), history, reflog, read(d, "b.txt"))
+                    (st.state, st.conflicted.len(), st.staged.len(), st.unstaged.len(), history, reflog, read(d, "a.txt"), read(d, "b.txt"))
                 };
                 assert_eq!(state(&mine), state(&by_git), "{name} {mode}");
             }
+        }
+    }
+
+    /// A clone of `source`, and a script to run in it every time it asks for changes.
+    pub(crate) fn busy_clone(source: &str, name: &str, script: &str) -> String {
+        let d = std::env::temp_dir().join(format!("gitopen-ops-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let d = d.to_str().unwrap().replace('\\', "/");
+        git(source, &["clone", "-q", "--no-local", "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ".", &d]).unwrap();
+        write(&d, ".git/meanwhile.sh", format!("(cd '{d}' && {{ {script}; }}) >&2\nexec git upload-pack \"$@\"\n"));
+        git(&d, &["config", "remote.origin.uploadpack", &format!("sh '{d}/.git/meanwhile.sh'")]).unwrap();
+        d
+    }
+
+    #[test]
+    fn knows_which_refspecs_write_local_branches() {
+        for yes in ["+refs/heads/*:refs/heads/*", "+refs/*:refs/*", "refs/heads/main:refs/heads/main", "main:main", "refs/pull/*:refs/h*"] {
+            assert!(writes_local_branches(yes), "{yes}");
+        }
+        for no in ["+refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*", "refs/heads/main", "refs/heads/main:", "^refs/heads/old", "refs/pull/*:refs/pull/*"] {
+            assert!(!writes_local_branches(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_fetch_never_moves_the_current_branch() {
+        let source = repo("fetch-source");
+        write(&source, "a.txt", "one\n");
+        stage_all(&source).unwrap();
+        commit(&source, "one", false).unwrap();
+        let d = busy_clone(&source, "fetch-into-itself", "true");
+        write(&source, "a.txt", "two\n");
+        stage_all(&source).unwrap();
+        commit(&source, "two", false).unwrap();
+        git(&d, &["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"]).unwrap();
+        let head = git(&d, &["rev-parse", "HEAD"]).unwrap();
+        let refused = |remotes: &str| {
+            let error = fetch(&d).unwrap_err();
+            assert!(error.text().contains("refusing to fetch into branch"), "{remotes}: {error}");
+            assert!(git(&d, &["fetch", "--all", "--prune", "--tags"]).unwrap_err().text().contains("refusing to fetch into branch"));
+            assert_eq!(git(&d, &["rev-parse", "HEAD"]).unwrap(), head);
+            assert!(working_status(&d).unwrap().staged.is_empty());
+        };
+        refused("one");
+        add_remote(&d, "other", &source).unwrap();
+        refused("two");
+    }
+
+    /// Someone commits, or changes branch, in a terminal while a pull downloads.
+    #[test]
+    fn a_pull_stops_if_the_branch_moved_meanwhile() {
+        let source = repo("moved-source");
+        write(&source, "a.txt", "one\n");
+        stage_all(&source).unwrap();
+        commit(&source, "one", false).unwrap();
+        let clones = [("moved-commit", "git commit -q --allow-empty -m mine"), ("moved-branch", "git switch -q -c other")].map(|(name, script)| busy_clone(&source, name, script));
+        write(&source, "a.txt", "two\n");
+        stage_all(&source).unwrap();
+        commit(&source, "two", false).unwrap();
+        for d in clones {
+            assert_eq!(pull(&d, "merge").unwrap_err(), "pullMoved", "{d}");
+            assert_eq!(read(&d, "a.txt"), "one\n");
+            assert!(git(&d, &["log", "--format=%s", "HEAD"]).unwrap().lines().all(|l| l != "two"));
         }
     }
 }

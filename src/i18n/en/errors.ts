@@ -11,6 +11,7 @@ export const errors: Same<typeof spanish> = {
   localChanges: "You have uncommitted changes in the way of this operation. Commit or stash them first.",
   cancelled: "You cancelled the operation.",
   cancelledLeftovers: "You cancelled the operation, but not everything that had been downloaded could be deleted. You can delete the folder “{path}” yourself.",
+  pullMoved: "The repository changed during the download. The changes are here, but they are not joined to your branch: pull again.",
   upstreamGone: "The branch {branch} is no longer on the remote. It may have been deleted when it was merged.",
   pushRejected: "The remote has commits you don't have. Pull first, then push again.",
   branchNotMerged: "The branch has commits that are in no other branch.",

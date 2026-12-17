@@ -6,6 +6,7 @@ mod git;
 mod graph;
 mod history;
 mod images;
+mod locks;
 mod log;
 mod ops;
 mod patch;
@@ -33,7 +34,8 @@ use worktree::{DiffOpts, DiffSource};
 //
 // The ones that move HEAD go through `following`, so submodules move with it.
 //
-// The ones that can be undone go through `recorded`, inside `following`.
+// The ones that can be undone go through `recorded`, inside `following`. A pull does
+// both by itself, once it has downloaded the changes.
 //
 // The ones that wait for the network go through `tracked`, around all of that: they
 // report their progress, and `cancel` stops them.
@@ -295,7 +297,7 @@ async fn fetch(path: String, id: String, channel: Channel<Progress>) -> Result<S
 
 #[tauri::command]
 async fn pull(path: String, mode: String, id: String, channel: Channel<Progress>) -> Result<Follow> {
-    tracked(id, channel, move || following(&path, || recorded(&path, Action::Pull, || ops::pull(&path, &mode)))).await
+    tracked(id, channel, move || ops::pull(&path, &mode)).await
 }
 
 #[tauri::command]

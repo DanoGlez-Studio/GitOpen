@@ -210,6 +210,14 @@ pub fn recorded<T>(dir: &str, action: Action, work: impl FnOnce() -> Result<T>) 
     out
 }
 
+/// Run something that can't be undone, but not in the middle of an action that can.
+pub fn unrecorded<T>(dir: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let Ok(key) = key(dir) else { return work() };
+    let turn = turn(&key);
+    let _turn = hold(&turn);
+    work()
+}
+
 fn before(dir: &str, action: &Action) -> Result<(State, Watched)> {
     let files = files_at_risk(dir, action)?;
     let watched = match action {
@@ -1495,27 +1503,27 @@ mod tests {
         ops::fetch(&d).unwrap();
         write(&d, "untracked.txt", "mine\n");
         // Into a repository without commits.
-        round_trip(&d, "pull", Some("main"), Action::Pull, || ops::pull(&d, "ff"));
+        round_trip(&d, "pull", Some("main"), Action::Pull, || ops::pull_unrecorded(&d, "ff"));
         let before = photo(&d);
         recorded(&d, Action::Checkout { to: "origin/feature".into() }, || ops::checkout(&d, "origin/feature", true)).unwrap();
         undo_last(&d).unwrap();
         assert_eq!(photo(&d), before);
 
-        ops::pull(&d, "ff").unwrap();
+        ops::pull_unrecorded(&d, "ff").unwrap();
         save(&remote, "later.txt", "later\n");
         ops::fetch(&d).unwrap();
         write(&d, "main.txt", "mine\n");
         for mode in ["ff", "merge", "rebase"] {
-            round_trip(&d, "pull", Some("main"), Action::Pull, || ops::pull(&d, mode));
+            round_trip(&d, "pull", Some("main"), Action::Pull, || ops::pull_unrecorded(&d, mode));
         }
 
         // --autostash mixes the local change with the remote one: nothing to go back to.
         let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
         save(&remote, "shared.txt", &lines("a", "z"));
-        ops::pull(&d, "ff").unwrap();
+        ops::pull_unrecorded(&d, "ff").unwrap();
         save(&remote, "shared.txt", &lines("remote", "z"));
         write(&d, "shared.txt", lines("a", "mine"));
-        recorded(&d, Action::Pull, || ops::pull(&d, "ff")).unwrap();
+        recorded(&d, Action::Pull, || ops::pull_unrecorded(&d, "ff")).unwrap();
         assert_eq!(read_bytes(&d, "shared.txt").unwrap(), lines("remote", "mine").as_bytes());
         refuses(&d, LOCAL_CHANGES);
     }
@@ -2313,6 +2321,38 @@ mod tests {
         round_trip(&d, "rebase", None, Action::Rebase { onto: "onto".into() }, || ops::rebase(&d, "onto"));
     }
 
+    /// What the user does while a pull downloads is theirs: undoing it leaves it there.
+    #[test]
+    fn undoing_a_pull_keeps_what_was_done_while_it_downloaded() {
+        let remote = repo("meanwhile-remote");
+        save(&remote, ".gitignore", "*.env\n");
+        save(&remote, "a.txt", "one\n");
+        for mode in ["ff", "merge", "rebase"] {
+            let script = "echo later > local.env; echo staged > staged.txt; git add staged.txt; echo later > untracked.txt";
+            let d = ops::tests::busy_clone(&remote, &format!("meanwhile-{mode}"), script);
+            write(&d, "local.env", "before\n");
+            save(&remote, "a.txt", &format!("{mode}\n"));
+            let before = git(&d, &["rev-parse", "HEAD"]).unwrap();
+            ops::pull(&d, mode).unwrap();
+            assert_ne!(git(&d, &["rev-parse", "HEAD"]).unwrap(), before);
+            undo_last(&d).unwrap();
+            assert_eq!(git(&d, &["rev-parse", "HEAD"]).unwrap(), before);
+            for (file, text) in [("local.env", "later\n"), ("untracked.txt", "later\n"), ("staged.txt", "staged\n")] {
+                assert_eq!(read_bytes(&d, file).unwrap(), text.as_bytes(), "{mode} {file}");
+            }
+            assert_eq!(git(&d, &["diff", "--cached", "--name-only"]).unwrap(), "staged.txt", "{mode}");
+        }
+
+        // In one go with the download there is no telling them apart: nothing to undo.
+        let d = ops::tests::busy_clone(&remote, "meanwhile-whole", "echo later > local.env");
+        write(&d, "local.env", "before\n");
+        git(&d, &["config", "submodule.recurse", "true"]).unwrap();
+        save(&remote, "a.txt", "whole\n");
+        ops::pull(&d, "ff").unwrap();
+        assert_eq!(read_bytes(&d, "a.txt").unwrap(), b"whole\n");
+        assert!(last(&d).unwrap().is_none());
+    }
+
     #[test]
     fn ignored_files_a_pull_overwrote_come_back_or_there_is_no_undo() {
         let remote = repo("overwritten-remote");
@@ -2333,14 +2373,14 @@ mod tests {
         };
         force("local.env");
         for mode in ["ff", "rebase"] {
-            round_trip(&d, "pull", None, Action::Pull, || ops::pull(&d, mode));
+            round_trip(&d, "pull", None, Action::Pull, || ops::pull_unrecorded(&d, mode));
         }
         assert_eq!(read_bytes(&d, "local.env").unwrap(), b"mine\n");
 
         // No copy of these: nothing to offer.
         for file in ["big.env", "cache/x.txt"] {
             force(file);
-            recorded(&d, Action::Pull, || ops::pull(&d, "ff")).unwrap();
+            recorded(&d, Action::Pull, || ops::pull_unrecorded(&d, "ff")).unwrap();
             assert_eq!(read_bytes(&d, file).unwrap(), b"theirs\n");
             assert!(last(&d).unwrap().is_none());
         }
