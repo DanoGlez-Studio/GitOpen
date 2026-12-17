@@ -54,4 +54,11 @@ export const errors = {
   undoPartly: "Se han recuperado {done} de {total} archivos. Corrige el problema y vuelve a deshacer para terminar.",
   undoHalfway: "Una parte ya está deshecha. Corrige el problema y vuelve a deshacer para terminar.",
   undoNotRecorded: "Esta acción no se puede deshacer.",
+  conflictGone: "Ese archivo ya no está en conflicto.",
+  conflictBinary: "Es un archivo binario: elige una de las dos versiones enteras.",
+  conflictNotText: "No es un texto que se pueda editar aquí: elige una de las dos versiones enteras.",
+  conflictDeleted: "Uno de los dos lados borró el archivo: elige si conservarlo.",
+  conflictSubmodule: "Es un submódulo: ábrelo y deja puesto el commit que quieras.",
+  conflictTooLarge: "El archivo es demasiado grande para editarlo aquí.",
+  conflictChangedOnDisk: "El archivo ha cambiado en el disco desde que lo abriste. No se ha sobrescrito.",
 } as const;

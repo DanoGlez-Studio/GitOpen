@@ -1,6 +1,6 @@
 [package]
 name = "gitopen"
-version = "0.7.0"
+version = "0.8.0"
 description = "Free and open-source visual Git client"
 authors = ["DanoGlez Studio"]
 license = "MIT"

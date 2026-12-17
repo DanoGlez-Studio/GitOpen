@@ -3,7 +3,7 @@ import { api, canStage, StatusEntry, SubmoduleInfo, WorkingStatus } from "../api
 import { conflictChoices } from "../conflict";
 import { number, t } from "../i18n";
 import { DiffTarget } from "./DiffView";
-import { Button, Checkbox, FilePath, IconButton, Pill, StatusDot, useExit, useUI } from "./ui";
+import { Button, Checkbox, FilePath, IconButton, Pill, shortcut, StatusDot, useExit, useUI } from "./ui";
 
 interface Props {
   repo: string;
@@ -294,7 +294,7 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
           }}
         />
         <Checkbox checked={amend} onChange={toggleAmend} disabled={status.unborn}>{t("panels.amendCheck")}</Checkbox>
-        <Button type="submit" variant="primary" className="block" disabled={!canCommit} loading={busy} title="⌘/Ctrl + Enter">
+        <Button type="submit" variant="primary" className="block" disabled={!canCommit} loading={busy} title={shortcut("↵")}>
           {busy
             ? t("panels.committing")
             : amend

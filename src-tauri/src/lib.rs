@@ -1,3 +1,4 @@
+mod conflicts;
 mod env;
 mod error;
 mod git;
@@ -191,6 +192,18 @@ fn resolve(path: String, file: String, side: String) -> Result<()> {
     ops::resolve(&path, &file, &side)
 }
 
+/// The versions of a conflicted file, joined where they don't clash.
+#[tauri::command]
+async fn conflict_load(path: String, file: String) -> Result<conflicts::ConflictFile> {
+    blocking(move || conflicts::load(&path, &file)).await
+}
+
+/// Write the resolved file and mark it as resolved, if it is still as it was read.
+#[tauri::command]
+async fn conflict_save(path: String, file: String, text: String, disk: String) -> Result<()> {
+    blocking(move || conflicts::save(&path, &file, &text, &disk)).await
+}
+
 #[tauri::command(async)]
 fn create_tag(path: String, name: String, sha: String, message: Option<String>) -> Result<()> {
     recorded(&path, Action::CreateTag { name: name.clone() }, || ops::create_tag(&path, &name, &sha, message.as_deref()))
@@ -369,6 +382,8 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         reset,
         sequence,
         resolve,
+        conflict_load,
+        conflict_save,
         create_tag,
         delete_tag,
         push_tag,

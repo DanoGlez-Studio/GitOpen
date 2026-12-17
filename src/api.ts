@@ -115,6 +115,24 @@ export interface StatusEntry {
   gone: GoneSide | null;
 }
 
+export type ConflictSegment =
+  | { type: "clean"; lines: string[] }
+  | { type: "conflict"; base: string[]; ours: string[]; theirs: string[] };
+
+/** A conflicted file: the lines git could join, and both versions where it could not. */
+export interface ConflictFile {
+  path: string;
+  segments: ConflictSegment[];
+  /** Fingerprint of the file on disk, to save only over what was read. */
+  disk: string;
+  /** The file on disk is no longer what git left: the user has already worked on it. */
+  edited: boolean;
+  /** Only if `edited`: what it has now. Null if it was deleted or isn't text. */
+  diskText: string | null;
+  crlf: boolean;
+  finalNewline: boolean;
+}
+
 /** Whether staging an entry does something: always for a file, and for a submodule only if its commit changed. */
 export function canStage(submodule: SubmoduleChange | null): boolean {
   return !submodule || (!submodule.foreign && submodule.from !== submodule.to);
@@ -364,6 +382,9 @@ export const api = {
   reset: (path: string, sha: string, mode: ResetMode) => call<SubmoduleFollow>("reset", { path, sha, mode }),
   sequence: (path: string, action: "continue" | "abort" | "skip") => call<SubmoduleFollow>("sequence", { path, action }),
   resolve: (path: string, file: string, side: ConflictSide) => call("resolve", { path, file, side }),
+
+  conflictLoad: (path: string, file: string) => call<ConflictFile>("conflict_load", { path, file }),
+  conflictSave: (path: string, file: string, text: string, disk: string) => call("conflict_save", { path, file, text, disk }),
 
   createTag: (path: string, name: string, sha: string, message: string | null) =>
     call("create_tag", { path, name, sha, message }),

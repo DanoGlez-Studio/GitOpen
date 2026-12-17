@@ -56,4 +56,11 @@ export const errors: Same<typeof spanish> = {
   undoPartly: "{done} of {total} files are back. Fix the problem and undo again to finish.",
   undoHalfway: "Part of it is already undone. Fix the problem and undo again to finish.",
   undoNotRecorded: "This action can't be undone.",
+  conflictGone: "That file is no longer in conflict.",
+  conflictBinary: "It is a binary file: choose one of the two whole versions.",
+  conflictNotText: "It isn't text that can be edited here: choose one of the two whole versions.",
+  conflictDeleted: "One of the two sides deleted the file: choose whether to keep it.",
+  conflictSubmodule: "It is a submodule: open it and check out the commit you want.",
+  conflictTooLarge: "The file is too big to edit here.",
+  conflictChangedOnDisk: "The file has changed on disk since you opened it. It was not overwritten.",
 };

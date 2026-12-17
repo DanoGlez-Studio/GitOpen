@@ -11,7 +11,7 @@ use crate::patch;
 use crate::submodules;
 use crate::worktree::{self, DiffOpts, DiffSource, Gone};
 
-fn git_command(dir: &str) -> Command {
+pub(crate) fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
     if let Some(path) = crate::env::path() {
         cmd.env("PATH", path);
@@ -46,7 +46,7 @@ fn no_git(e: std::io::Error) -> Error {
     Error::new("gitNotFound").detail(e)
 }
 
-fn finish(out: std::process::Output) -> Result<String> {
+pub(crate) fn finish(out: std::process::Output) -> Result<String> {
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
         return Ok(stdout);

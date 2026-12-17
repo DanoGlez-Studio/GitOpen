@@ -1,4 +1,4 @@
-import { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
 import { CommandError } from "../errors";
@@ -15,8 +15,11 @@ import { RebaseDialog } from "./RebaseDialog";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
 import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
-import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
+import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
+
+// CodeMirror is only loaded when there is a conflict to resolve.
+const ConflictEditor = lazy(() => import("./ConflictEditor"));
 
 const STATE_TEXT: Record<string, Key> = {
   merge: "repo.stateMerge",
@@ -81,6 +84,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
   const [activity, setActivity] = useState(false);
   const [undoInfo, setUndoInfo] = useState<UndoInfo | null>(null);
+  /** The conflicted file where whole versions are chosen, instead of going conflict by conflict. */
+  const [wholeFile, setWholeFile] = useState<string | null>(null);
   const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -931,6 +936,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   }
 
   const empty = log.commits.length === 0;
+  const editable = ({ source, file }: DiffTarget) =>
+    source !== "commit" && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
   const canOpen = (file: string) =>
     submodules.some((s) => s.path === file && s.state !== "missing") || status.unstaged.some((e) => e.path === file && e.submodule?.foreign);
 
@@ -980,7 +987,24 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         />
         <Resizer value={sideWidth} onChange={setSideWidth} min={180} max={420} />
         <main className="history">
-          {diff ? (
+          {diff && editable(diff) ? (
+            <Suspense fallback={<SkeletonLines widths={["45%", "70%", "60%", "85%"]} />}>
+              <ConflictEditor
+                key={diff.file}
+                repo={info.path}
+                file={diff.file}
+                state={status.state}
+                onClose={() => setDiff(null)}
+                onWholeFile={() => setWholeFile(diff.file)}
+                onSaved={() => {
+                  const rest = status.conflicted.filter((e) => e.path !== diff.file);
+                  const next = rest.find((e) => e.path > diff.file) ?? rest[0];
+                  setDiff(next ? { source: "unstaged", file: next.path } : null);
+                  load();
+                }}
+              />
+            </Suspense>
+          ) : diff ? (
             <DiffView
               repo={info.path}
               target={diff}

@@ -20,7 +20,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.5.0 | Preparar y descartar líneas sueltas | Medio | Hecha |
 | 0.6.0 | Deshacer la última acción y ver el reflog | Grande | Hecha. Sacar las acciones de `RepoView.tsx` pasa a la 0.14, con el registro de acciones |
 | 0.7.0 | Interfaz en inglés y español | Grande | Hecha |
-| 0.8.0 | Editor de conflictos | Grande | Pendiente |
+| 0.8.0 | Editor de conflictos | Grande | Hecha |
 | 0.9.0 | Imágenes, contenido de stashes y comparar ramas | Medio | Pendiente |
 | 0.10.0 | Historial completo y búsqueda avanzada | Medio | Pendiente |
 | 0.11.0 | Progreso y cancelar | Medio | Pendiente |

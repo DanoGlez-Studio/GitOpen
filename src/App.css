@@ -509,6 +509,31 @@ kbd { margin-right: 4px; padding: 1px 5px; border: 1px solid var(--line); border
 .d-body .picked .ln-no, .d-body .picked .ln-sign { background: var(--acc); color: var(--acctx); opacity: 1; }
 .d-body:focus-visible { outline: none; }
 .d-body:focus-visible .at { outline: var(--focus); outline-offset: -2px; }
+/* Resolving a conflict: both versions above, the result below. */
+.cf { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cf-count { margin-right: 6px; font-size: 12px; color: var(--mut); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cf-ask { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.cf-sides { flex: 0 1 42%; min-height: 110px; display: flex; gap: 1px; border-bottom: 1px solid var(--line); background: var(--line); }
+.cf-side { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+.cf-side header, .cf-side footer { flex: none; min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; background: var(--bg2); }
+.cf-side pre { flex: 1; min-height: 0; margin: 0; padding: 8px 12px; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 21px; tab-size: 4; }
+.cf-side pre em { color: var(--mut); font-family: var(--ui); }
+.cf-side.ours pre { background: var(--ourssoft); }
+.cf-side.theirs pre { background: var(--theirssoft); }
+.cf-result-head { flex: none; min-height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--bg2); }
+.cf-editor { flex: 1 1 58%; min-height: 0; }
+.cf-editor .cm-editor { height: 100%; outline: none; background: var(--bg); color: var(--tx); font-size: 12px; }
+.cf-editor .cm-scroller { font-family: var(--mono); line-height: 21px; }
+.cf-editor .cm-content { caret-color: var(--tx); }
+.cf-editor .cm-cursor { border-left-color: var(--tx); }
+.cf-editor .cm-gutters { border-right: 1px solid var(--line); background: var(--bg); color: var(--mut); }
+.cf-editor .cm-selectionBackground, .cf-editor .cm-editor.cm-focused .cm-selectionBackground { background: var(--sel); }
+.cf-line { box-shadow: inset 3px 0 0 var(--ok); background: var(--oksoft); }
+.cf-line.cf-ours { box-shadow: inset 3px 0 0 var(--ours); background: var(--ourssoft); }
+.cf-line.cf-theirs { box-shadow: inset 3px 0 0 var(--theirs); background: var(--theirssoft); }
+.cf-empty { display: block; margin: 2px 0; padding: 2px 10px; border: 1px dashed var(--bad); border-radius: var(--r-1); background: var(--badsoft); color: var(--bad); font-family: var(--ui); font-size: 12px; }
+.diff-note.info { background: var(--accsoft); color: var(--acc); }
+
 .activity { margin: 0; padding: 4px 0; list-style: none; }
 .activity li { position: relative; min-height: 46px; display: flex; align-items: center; gap: 12px; padding: 4px 12px; border-bottom: 1px solid var(--line); }
 .activity .pill { min-width: 76px; justify-content: center; }
