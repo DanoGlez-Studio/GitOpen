@@ -1444,7 +1444,9 @@ pub(crate) mod tests {
                     let history = git(d, &["log", "--graph", "--format=%s|%T", "HEAD"]).unwrap();
                     let reflog = git(d, &["reflog", "--format=%gs"]).unwrap();
                     let reflog: Vec<String> = reflog.lines().map(|l| l.split_whitespace().filter(|w| w.len() != 40).collect::<Vec<_>>().join(" ")).collect();
-                    (st.state, st.conflicted.len(), st.staged.len(), st.unstaged.len(), history, reflog, read(d, "a.txt"), read(d, "b.txt"))
+                    // The marker of a conflict has one too.
+                    let a = read(d, "a.txt").lines().map(|l| if l.starts_with(">>>>>>> ") { ">>>>>>>" } else { l }).collect::<Vec<_>>().join("\n");
+                    (st.state, st.conflicted.len(), st.staged.len(), st.unstaged.len(), history, reflog, a, read(d, "b.txt"))
                 };
                 assert_eq!(state(&mine), state(&by_git), "{name} {mode}");
             }
