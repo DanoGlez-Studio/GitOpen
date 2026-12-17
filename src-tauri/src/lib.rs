@@ -1,3 +1,4 @@
+mod env;
 mod git;
 mod graph;
 mod history;
@@ -290,6 +291,7 @@ fn initial_path() -> Option<String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    env::warm_up();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
