@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, canStage, DiffSource, FileDiff, HunkAction } from "../api";
+import { api, canStage, ConflictSide, DiffSource, FileDiff, HunkAction, RepoState } from "../api";
+import { conflictChoices, sideNames } from "../conflict";
 import { SubmoduleDiffView } from "./SubmoduleDiffView";
 import { Spinner } from "./ui";
 
@@ -12,11 +13,13 @@ export interface DiffTarget {
 interface Props {
   repo: string;
   target: DiffTarget;
+  /** The operation in progress: it decides what the sides of a conflict are called. */
+  state: RepoState;
   /** Changes whenever the repository may have changed, to reload the diff. */
   version: number;
   onClose: () => void;
   onHunk: (hunk: number, action: HunkAction) => void;
-  onFileAction?: (action: "stage" | "unstage" | "discard" | "ours" | "theirs") => void;
+  onFileAction?: (action: "stage" | "unstage" | "discard" | ConflictSide) => void;
   /** Open the file's history or blame. */
   onFileView?: (tab: "history" | "blame") => void;
   onReveal?: () => void;
@@ -42,7 +45,7 @@ const SOURCE_LABEL: Record<DiffSource, string> = {
   commit: "Commit",
 };
 
-export function DiffView({ repo, target, version, onClose, onHunk, onFileAction, onFileView, onReveal, onOpenSubmodule }: Props) {
+export function DiffView({ repo, target, state, version, onClose, onHunk, onFileAction, onFileView, onReveal, onOpenSubmodule }: Props) {
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,6 +79,7 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
   const slash = target.file.lastIndexOf("/");
   const editable = target.source !== "commit" && !diff?.conflict;
   const submodule = diff?.submodule ?? null;
+  const names = sideNames(state);
 
   return (
     <div className="diff-view">
@@ -93,7 +97,7 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
           <strong>{target.file.slice(slash + 1)}</strong>
           {diff?.oldPath && <span className="muted"> (antes {diff.oldPath})</span>}
         </span>
-        {diff && !submodule && (
+        {diff && !submodule && !diff.conflict && (
           <span className="diff-stats">
             <span className="add">+{diff.additions}</span> <span className="del">−{diff.deletions}</span>
           </span>
@@ -106,16 +110,6 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
             {onReveal && <button className="link-btn" onClick={onReveal}>Mostrar en carpeta</button>}
           </span>
         )}
-        {diff?.conflict && onFileAction && (
-          <>
-            <span className="muted small conflict-legend">
-              <span className="sw ours" /> Tu versión <span className="sw theirs" /> La que llega
-            </span>
-            <button className="btn small" onClick={() => onFileAction("ours")}>Usar la mía</button>
-            <button className="btn small" onClick={() => onFileAction("theirs")}>Usar la suya</button>
-            <button className="btn small primary-soft" onClick={() => onFileAction("stage")} title="Ya lo editaste: marcarlo como resuelto">Marcar resuelto</button>
-          </>
-        )}
         {onFileAction && target.source === "unstaged" && diff && !diff.conflict && (
           <>
             {!submodule?.foreign && <button className="btn small" onClick={() => onFileAction("discard")}>{submodule ? "Descartar" : "Descartar archivo"}</button>}
@@ -127,13 +121,37 @@ export function DiffView({ repo, target, version, onClose, onHunk, onFileAction,
         )}
       </div>
 
+      {diff?.conflict && onFileAction && (
+        <div className="conflict-bar">
+          {diff.gone ? (
+            <span>
+              {diff.gone === "both"
+                ? "Ninguno de los dos lados tiene ya este archivo: se borró o cambió de nombre en ambos."
+                : `${names[diff.gone]} no tiene este archivo (se borró o cambió de nombre) y ${names[diff.gone === "ours" ? "theirs" : "ours"].toLowerCase()} sí.`}
+            </span>
+          ) : (
+            diff.hunks.length > 0 && (
+              <span className="conflict-legend">
+                <span className="sw ours" /> {names.ours} <span className="sw theirs" /> {names.theirs}
+              </span>
+            )
+          )}
+          <span className="conflict-actions">
+            {conflictChoices(state, diff.gone).map((c) => (
+              <button key={c.side} className="btn small" onClick={() => onFileAction(c.side)} title={c.title}>{c.label}</button>
+            ))}
+            <button className="btn small primary-soft" onClick={() => onFileAction("stage")} title="Ya lo editaste: marcarlo como resuelto">Marcar resuelto</button>
+          </span>
+        </div>
+      )}
+
       <div className="diff-body">
         {error && <div className="error">{error}</div>}
         {!diff && !error && <div className="center muted"><Spinner /></div>}
         {diff && diff.binary && <div className="center muted">Archivo binario: no se puede mostrar el diff.</div>}
         {diff && diff.tooLarge && <div className="center muted">El diff es demasiado grande para mostrarlo ({diff.additions + diff.deletions} líneas).</div>}
         {submodule && <SubmoduleDiffView diff={submodule} onOpen={onOpenSubmodule} />}
-        {diff && !submodule && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (
+        {diff && !submodule && !diff.gone && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (
           <div className="center muted">Sin cambios de contenido (puede ser un cambio de permisos o un archivo vacío).</div>
         )}
         {diff?.hunks.map((h, i) => (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, canStage, StatusEntry, SubmoduleInfo, WorkingStatus } from "../api";
+import { conflictChoices } from "../conflict";
 import { DiffTarget } from "./DiffView";
 import { useUI } from "./ui";
 
@@ -178,23 +179,22 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
                   onOpen={() => onOpenFile({ source: "unstaged", file: e.path })}
                   onMenu={(ev) =>
                     ui.menu(ev, [
-                      { label: "Usar mi versión (ours)", disabled: isSubmoduleConflict(e.path), onClick: () => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto") },
-                      { label: "Usar la otra versión (theirs)", disabled: isSubmoduleConflict(e.path), onClick: () => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto") },
+                      ...conflictChoices(status.state, e.gone).map((c) => ({
+                        label: c.label,
+                        disabled: isSubmoduleConflict(e.path),
+                        onClick: () => run(() => api.resolve(repo, e.path, c.side), "Conflicto resuelto"),
+                      })),
                       { label: "Marcar como resuelto", hint: "tras editarlo", onClick: () => run(() => api.stage(repo, [e.path])) },
                     ])
                   }
                   actions={
                     <>
-                      {!isSubmoduleConflict(e.path) && (
-                        <>
-                          <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "ours"), "Conflicto resuelto")} title="Quedarse con la versión de la rama actual">
-                            Mía
+                      {!isSubmoduleConflict(e.path) &&
+                        conflictChoices(status.state, e.gone).map((c) => (
+                          <button key={c.side} className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, c.side), "Conflicto resuelto")} title={c.title}>
+                            {c.short}
                           </button>
-                          <button className="btn tiny" onClick={() => run(() => api.resolve(repo, e.path, "theirs"), "Conflicto resuelto")} title="Quedarse con la versión que llega">
-                            Suya
-                          </button>
-                        </>
-                      )}
+                        ))}
                       <button
                         className="btn tiny"
                         onClick={() => run(() => api.stage(repo, [e.path]))}
