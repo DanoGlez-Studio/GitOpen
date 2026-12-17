@@ -37,6 +37,10 @@
     "copyright": "Copyright (c) 2026 DanoGlez Studio",
     "publisher": "DanoGlez Studio",
     "shortDescription": "Visual Git client",
-    "longDescription": "Free and open-source visual Git client for macOS, Windows and Linux."
+    "longDescription": "Free and open-source visual Git client for macOS, Windows and Linux.",
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    }
   }
 }
