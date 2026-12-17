@@ -16,7 +16,7 @@ Get the installer for your system from the [latest release](https://github.com/D
 
 GitOpen uses the `git` installed on your computer, so install [Git](https://git-scm.com/downloads) first if you don't have it.
 
-The builds are not signed by Apple or Microsoft yet. On macOS, the first time, right-click GitOpen in Applications and choose **Open**. On Windows, if SmartScreen warns about an unknown publisher, choose **More info** and then **Run anyway**.
+The Mac app is signed and notarized by Apple. The Windows installers are not signed yet: if SmartScreen warns about an unknown publisher, choose **More info** and then **Run anyway**.
 
 ## Features
 
@@ -58,7 +58,7 @@ GitOpen is a [Tauri 2](https://tauri.app) app: a Rust core and a React + TypeScr
 | Commands | `src-tauri/src/lib.rs` | What the interface calls with `invoke` |
 | Interface | `src/` | React; the commit list only renders the rows on screen |
 
-Anything that changes a repository or talks to a remote (commit, push, pull, rebase) runs your own `git`, so your credentials, SSH keys and hooks keep working as they do in the terminal. GitOpen never asks for passwords: if Git needs one, set up a credential helper or an SSH key as you would for the terminal.
+Anything that changes a repository or talks to a remote (commit, push, pull, rebase) runs your own `git`, so your credentials, SSH keys and hooks keep working as they do in the terminal, with the same `PATH` even when you open GitOpen from the Dock or a launcher. GitOpen never asks for passwords: if Git needs one, set up a credential helper or an SSH key as you would for the terminal.
 
 ## Development
 
