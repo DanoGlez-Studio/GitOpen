@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, WorkingStatus } from "../api";
+import { isReading, readRepo } from "../readRepo";
 import { CommitGraph, WIP } from "./CommitGraph";
 import { CommitPanel } from "./CommitPanel";
 import { DiffTarget, DiffView } from "./DiffView";
@@ -49,9 +50,19 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
   onLoadedRef.current = onLoaded;
   const statusKey = useRef("");
 
-  const load = useCallback(async () => {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async (fresh = true) => {
     try {
-      const [i, l, s, st] = await Promise.all([api.repoInfo(path), api.commitLog(path), api.workingStatus(path), api.stashList(path)]);
+      const [i, l, s, st] = await readRepo(path, fresh);
+      // The tab was closed while reading: don't bring it back.
+      if (!mounted.current) return;
       setInfo(i);
       setLog(l);
       setStatus(s);
@@ -61,12 +72,12 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
       setVersion((v) => v + 1);
       onLoadedRef.current(i);
     } catch (e) {
-      setError(String(e));
+      if (mounted.current) setError(String(e));
     }
   }, [path]);
 
   useEffect(() => {
-    load();
+    load(false);
   }, [load]);
 
   // Pick up changes made elsewhere (editor, terminal): on focus, and every few
@@ -74,14 +85,19 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
   useEffect(() => {
     const onFocus = () => load();
     window.addEventListener("focus", onFocus);
+    // One check at a time: in a slow repository they would pile up.
+    let checking = false;
     const timer = setInterval(async () => {
-      if (!document.hasFocus() || busy) return;
+      if (!document.hasFocus() || busy || checking || isReading(path)) return;
+      checking = true;
       try {
         const s = await api.workingStatus(path);
         const key = JSON.stringify(s);
         if (key !== statusKey.current) load();
       } catch {
         /* the full load reports errors */
+      } finally {
+        checking = false;
       }
     }, 3000);
     return () => {
@@ -492,7 +508,7 @@ export function RepoView({ path, onLoaded }: { path: string; onLoaded: (info: Re
     return (
       <div className="center">
         <div className="error">{error}</div>
-        <button className="btn" onClick={load}>Reintentar</button>
+        <button className="btn" onClick={() => load()}>Reintentar</button>
       </div>
     );
   }

@@ -10,35 +10,43 @@ use worktree::DiffSource;
 
 // Commands run off the main thread (`async`), so a large repo or a slow
 // network never freezes the window.
+//
+// The ones that can take long also leave the async runtime's few threads free,
+// through `blocking`: plugins need those threads, for example to open a folder
+// picker while a large repository loads.
 
-#[tauri::command(async)]
-fn repo_info(path: String) -> Result<git::RepoInfo> {
-    git::repo_info(&path)
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command(async)]
-fn commit_log(path: String, limit: Option<usize>) -> Result<git::CommitLog> {
-    git::commit_log(&path, limit.unwrap_or(5000))
+#[tauri::command]
+async fn repo_info(path: String) -> Result<git::RepoInfo> {
+    blocking(move || git::repo_info(&path)).await
 }
 
-#[tauri::command(async)]
-fn commit_detail(path: String, id: String) -> Result<git::CommitDetail> {
-    git::commit_detail(&path, &id)
+#[tauri::command]
+async fn commit_log(path: String, limit: Option<usize>) -> Result<git::CommitLog> {
+    blocking(move || git::commit_log(&path, limit.unwrap_or(5000))).await
 }
 
-#[tauri::command(async)]
-fn working_status(path: String) -> Result<worktree::WorkingStatus> {
-    worktree::working_status(&path)
+#[tauri::command]
+async fn commit_detail(path: String, id: String) -> Result<git::CommitDetail> {
+    blocking(move || git::commit_detail(&path, &id)).await
 }
 
-#[tauri::command(async)]
-fn file_diff(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileDiff> {
-    worktree::file_diff(&path, source, &file, commit.as_deref())
+#[tauri::command]
+async fn working_status(path: String) -> Result<worktree::WorkingStatus> {
+    blocking(move || worktree::working_status(&path)).await
 }
 
-#[tauri::command(async)]
-fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
-    worktree::stash_list(&path)
+#[tauri::command]
+async fn file_diff(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileDiff> {
+    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref())).await
+}
+
+#[tauri::command]
+async fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
+    blocking(move || worktree::stash_list(&path)).await
 }
 
 #[tauri::command(async)]
@@ -76,9 +84,9 @@ fn apply_hunk(path: String, file: String, hunk: usize, action: HunkAction) -> Re
     ops::apply_hunk(&path, &file, hunk, action)
 }
 
-#[tauri::command(async)]
-fn commit(path: String, message: String, amend: bool) -> Result<String> {
-    ops::commit(&path, &message, amend)
+#[tauri::command]
+async fn commit(path: String, message: String, amend: bool) -> Result<String> {
+    blocking(move || ops::commit(&path, &message, amend)).await
 }
 
 #[tauri::command(async)]
@@ -101,9 +109,9 @@ fn delete_branch(path: String, name: String, force: bool) -> Result<()> {
     ops::delete_branch(&path, &name, force)
 }
 
-#[tauri::command(async)]
-fn delete_remote_branch(path: String, name: String) -> Result<()> {
-    ops::delete_remote_branch(&path, &name)
+#[tauri::command]
+async fn delete_remote_branch(path: String, name: String) -> Result<()> {
+    blocking(move || ops::delete_remote_branch(&path, &name)).await
 }
 
 #[tauri::command(async)]
@@ -156,24 +164,24 @@ fn delete_tag(path: String, name: String) -> Result<()> {
     ops::delete_tag(&path, &name)
 }
 
-#[tauri::command(async)]
-fn push_tag(path: String, remote: String, name: String) -> Result<String> {
-    ops::push_tag(&path, &remote, &name)
+#[tauri::command]
+async fn push_tag(path: String, remote: String, name: String) -> Result<String> {
+    blocking(move || ops::push_tag(&path, &remote, &name)).await
 }
 
-#[tauri::command(async)]
-fn fetch(path: String) -> Result<String> {
-    ops::fetch(&path)
+#[tauri::command]
+async fn fetch(path: String) -> Result<String> {
+    blocking(move || ops::fetch(&path)).await
 }
 
-#[tauri::command(async)]
-fn pull(path: String, mode: String) -> Result<String> {
-    ops::pull(&path, &mode)
+#[tauri::command]
+async fn pull(path: String, mode: String) -> Result<String> {
+    blocking(move || ops::pull(&path, &mode)).await
 }
 
-#[tauri::command(async)]
-fn push(path: String, force: bool) -> Result<String> {
-    ops::push(&path, force)
+#[tauri::command]
+async fn push(path: String, force: bool) -> Result<String> {
+    blocking(move || ops::push(&path, force)).await
 }
 
 #[tauri::command(async)]
@@ -196,9 +204,9 @@ fn stash_action(path: String, action: String, index: usize) -> Result<String> {
     ops::stash_action(&path, &action, index)
 }
 
-#[tauri::command(async)]
-fn clone_repo(url: String, dest: String) -> Result<String> {
-    ops::clone(&url, &dest)
+#[tauri::command]
+async fn clone_repo(url: String, dest: String) -> Result<String> {
+    blocking(move || ops::clone(&url, &dest)).await
 }
 
 #[tauri::command(async)]
@@ -206,14 +214,14 @@ fn init_repo(path: String) -> Result<()> {
     ops::init(&path)
 }
 
-#[tauri::command(async)]
-fn file_history(path: String, file: String, limit: Option<usize>) -> Result<Vec<history::CommitBrief>> {
-    history::file_history(&path, &file, limit.unwrap_or(500))
+#[tauri::command]
+async fn file_history(path: String, file: String, limit: Option<usize>) -> Result<Vec<history::CommitBrief>> {
+    blocking(move || history::file_history(&path, &file, limit.unwrap_or(500))).await
 }
 
-#[tauri::command(async)]
-fn blame(path: String, file: String) -> Result<Vec<history::BlameHunk>> {
-    history::blame(&path, &file)
+#[tauri::command]
+async fn blame(path: String, file: String) -> Result<Vec<history::BlameHunk>> {
+    blocking(move || history::blame(&path, &file)).await
 }
 
 #[tauri::command(async)]
@@ -299,4 +307,31 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// More slow commands than the runtime has threads must not hold up the rest.
+    #[test]
+    fn slow_commands_leave_the_runtime_free() {
+        let slow = std::thread::available_parallelism().map_or(8, |n| n.get()) * 2;
+        let started = Instant::now();
+        let reads: Vec<_> = (0..slow)
+            .map(|_| {
+                tauri::async_runtime::spawn(blocking(|| {
+                    std::thread::sleep(Duration::from_secs(2));
+                    Ok(())
+                }))
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        tauri::async_runtime::block_on(tauri::async_runtime::spawn(async {})).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
+        for r in reads {
+            tauri::async_runtime::block_on(r).unwrap().unwrap();
+        }
+    }
 }
