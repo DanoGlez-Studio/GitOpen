@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { CommandError, Failure } from "./errors";
+import { language, t } from "./i18n";
 
 export interface BranchInfo {
   name: string;
@@ -225,8 +227,8 @@ export interface SubmoduleInfo {
 /** What happened to the submodules after an operation that moves HEAD. */
 export interface SubmoduleFollow {
   updated: string[];
-  /** Ready to show: submodules left as they were, and why. */
-  warnings: string[];
+  /** Submodules left as they were, and why. */
+  warnings: Failure[];
 }
 
 export interface CommitBrief {
@@ -309,11 +311,16 @@ export function holdCommands(): () => void {
 async function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (held) await held;
   running++;
-  return invoke<T>(cmd, args).finally(() => {
-    if (--running > 0) return;
-    idle.forEach((resolve) => resolve());
-    idle = [];
-  });
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw CommandError.from(e);
+  } finally {
+    if (--running === 0) {
+      idle.forEach((resolve) => resolve());
+      idle = [];
+    }
+  }
 }
 
 /** Resolves once no command is running, so restarting the app can't cut a Git operation short. */
@@ -403,8 +410,14 @@ export const api = {
   initRepo: (path: string) => call("init_repo", { path }),
 };
 
-const rtf = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
-const dateFmt = new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "short" });
+let formats: { lang: string; relative: Intl.RelativeTimeFormat; date: Intl.DateTimeFormat } | null = null;
+function dates() {
+  const lang = language();
+  if (formats?.lang !== lang) {
+    formats = { lang, relative: new Intl.RelativeTimeFormat(lang, { numeric: "auto" }), date: new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }) };
+  }
+  return formats;
+}
 
 export function relativeTime(seconds: number): string {
   const diff = seconds - Date.now() / 1000;
@@ -418,13 +431,13 @@ export function relativeTime(seconds: number): string {
     ["minute", 60],
   ];
   for (const [unit, size] of units) {
-    if (abs >= size) return rtf.format(Math.round(diff / size), unit);
+    if (abs >= size) return dates().relative.format(Math.round(diff / size), unit);
   }
-  return "ahora";
+  return t("app.now");
 }
 
 export function fullDate(seconds: number): string {
-  return dateFmt.format(new Date(seconds * 1000));
+  return dates().date.format(new Date(seconds * 1000));
 }
 
 /** The web page of a commit on GitHub, GitLab, Bitbucket or Codeberg, from a remote URL. */

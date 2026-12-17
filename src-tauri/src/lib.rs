@@ -1,4 +1,5 @@
 mod env;
+mod error;
 mod git;
 mod graph;
 mod history;
@@ -8,7 +9,7 @@ mod submodules;
 mod undo;
 mod worktree;
 
-use git::Result;
+use error::{Error, Result};
 use ops::{HunkAction, LinePick};
 use submodules::{Follow, following};
 use undo::{Action, recorded};
@@ -26,7 +27,7 @@ use worktree::{DiffOpts, DiffSource};
 // The ones that can be undone go through `recorded`, inside `following`.
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| Error::from(e.to_string()))?
 }
 
 #[tauri::command]

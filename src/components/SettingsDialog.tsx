@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
 import { checkForUpdate, currentVersion, useUpdate } from "../updates";
+import { languageChoice, LangChoice, setLanguage, t } from "../i18n";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
 import { AUTO_UPDATE, UpdateButton } from "./UpdateNotice";
@@ -40,7 +41,7 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
     try {
       await api.setIdentity(repoPath, name, email, !local);
       setMissing(false);
-      ui.toast("Identidad guardada", "success");
+      ui.toast(t("app.identitySaved"), "success");
     } catch (err) {
       ui.toast(String(err), "error");
     } finally {
@@ -53,24 +54,24 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
       {missing && (
         <div className="notice">
           <Icon name="triangle-alert" size={14} />
-          <span>Git no sabe quién eres: sin nombre y correo no se pueden crear commits.</span>
+          <span>{t("app.identityMissing")}</span>
         </div>
       )}
       <div className="field-row">
-        <FieldRow label="Nombre">
+        <FieldRow label={t("app.name")}>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ada Lovelace" />
         </FieldRow>
-        <FieldRow label="Correo">
+        <FieldRow label={t("app.email")}>
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ada@example.com" spellCheck={false} />
         </FieldRow>
       </div>
       <Segmented
-        label="Dónde se guarda"
+        label={t("app.identityWhere")}
         value={local ? "local" : "global"}
-        options={[["global", "Global"], ["local", "Solo este repositorio"]]}
+        options={[["global", t("app.global")], ["local", t("app.thisRepoOnly")]]}
         onChange={(v) => setLocal(v === "local")}
       />
-      <Button type="submit" disabled={!name.trim() || !email.trim()} loading={saving}>Guardar identidad</Button>
+      <Button type="submit" disabled={!name.trim() || !email.trim()} loading={saving}>{t("app.saveIdentity")}</Button>
     </form>
   );
 }
@@ -87,9 +88,9 @@ function Updates() {
   const look = async () => {
     setLooking(true);
     try {
-      if (!(await checkForUpdate())) ui.toast("Tienes la última versión", "success");
+      if (!(await checkForUpdate())) ui.toast(t("app.upToDate"), "success");
     } catch (e) {
-      ui.toast("No se ha podido buscar actualizaciones", "error", { text: "Comprueba la conexión y vuelve a intentarlo.", detail: splitError(String(e)).detail ?? String(e) });
+      ui.toast(t("app.checkFailed"), "error", { text: t("app.checkConnection"), detail: splitError(String(e)).detail ?? String(e) });
     } finally {
       setLooking(false);
     }
@@ -99,9 +100,9 @@ function Updates() {
     <>
       <div className="version-row">
         <span>GitOpen <span className="mono">{version}</span></span>
-        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>Buscar actualizaciones</Button> : <UpdateButton />}
+        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <UpdateButton />}
       </div>
-      <Checkbox checked={auto} onChange={setAuto}>Buscar versiones nuevas al abrir y una vez al día</Checkbox>
+      <Checkbox checked={auto} onChange={setAuto}>{t("app.autoUpdate")}</Checkbox>
     </>
   );
 }
@@ -111,32 +112,36 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
 
   return (
-    <Modal title="Ajustes" onClose={onClose} width={520}>
+    <Modal title={t("app.settings")} onClose={onClose} width={520}>
       <div className="modal-body settings">
         <section className="settings-section">
-          <h4>Apariencia</h4>
-          <Segmented label="Apariencia" value={theme} onChange={onTheme} options={[["system", "Sistema"], ["light", "Claro"], ["dark", "Oscuro"]]} />
+          <h4>{t("app.appearance")}</h4>
+          <Segmented label={t("app.appearance")} value={theme} onChange={onTheme} options={[["system", t("app.system")], ["light", t("app.light")], ["dark", t("app.dark")]]} />
         </section>
         <section className="settings-section">
-          <h4>Pull por defecto</h4>
-          <Segmented label="Pull por defecto" value={pullMode} onChange={setPullMode} options={[["ff", "Solo fast-forward"], ["merge", "Merge"], ["rebase", "Rebase"]]} />
+          <h4>{t("app.language")}</h4>
+          <Segmented<LangChoice> label={t("app.language")} value={languageChoice()} onChange={setLanguage} options={[["system", t("app.system")], ["es", "Español"], ["en", "English"]]} />
         </section>
         <section className="settings-section">
-          <h4>Fetch automático</h4>
-          <Segmented label="Fetch automático" value={autoFetch} onChange={setAutoFetch} options={[[0, "Nunca"], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
-          <span className="hint">Trae los cambios de los remotos en segundo plano mientras la ventana está abierta.</span>
+          <h4>{t("app.defaultPull")}</h4>
+          <Segmented label={t("app.defaultPull")} value={pullMode} onChange={setPullMode} options={[["ff", t("app.ffOnly")], ["merge", "Merge"], ["rebase", "Rebase"]]} />
         </section>
         <section className="settings-section">
-          <h4>Identidad de Git</h4>
-          {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">Abre un repositorio para ver con qué nombre firmas tus commits.</span>}
+          <h4>{t("app.autoFetch")}</h4>
+          <Segmented label={t("app.autoFetch")} value={autoFetch} onChange={setAutoFetch} options={[[0, t("app.never")], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
+          <span className="hint">{t("app.autoFetchHint")}</span>
         </section>
         <section className="settings-section">
-          <h4>Actualizaciones</h4>
+          <h4>{t("app.identity")}</h4>
+          {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">{t("app.identityNoRepo")}</span>}
+        </section>
+        <section className="settings-section">
+          <h4>{t("app.updates")}</h4>
           <Updates />
         </section>
       </div>
       <div className="modal-actions">
-        <Button onClick={onClose}>Cerrar</Button>
+        <Button onClick={onClose}>{t("app.close")}</Button>
       </div>
     </Modal>
   );

@@ -5,6 +5,7 @@ import { highlight, languageOf, Token } from "../diff/highlight";
 import { Cell, changeStarts, layout, pieces, Shown, ViewRow } from "../diff/layout";
 import { wordRanges } from "../diff/pairs";
 import { between, change, pickable, Picked, Side } from "../diff/picks";
+import { t, useLanguage } from "../i18n";
 import { IconButton } from "./ui";
 
 /** Rows are drawn in blocks, and only the blocks near the screen: a diff can have 20,000. */
@@ -272,13 +273,15 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
 
   const renderRow = (row: ViewRow, i: number) => {
     if (row.type === "head") {
-      const { header } = diff.hunks[row.hunk];
+      const { header: numbers, lines } = diff.hunks[row.hunk];
+      const conflicts = diff.conflict ? lines.filter((l) => l.kind === "=" && l.text.startsWith("<<<<<<<")).length : 0;
+      const header = !diff.conflict ? numbers : conflicts ? t("diff.conflictCount", { n: conflicts }) : t("diff.currentContent");
       return (
         <div key={i} data-row={i} className="d-head">
           {row.hidden > 0 && (
             <span className="d-more">
-              {row.hunk > 0 && <IconButton icon="arrow-down" size={24} iconSize={13} label="Mostrar más líneas debajo del bloque anterior" onClick={() => more(row.hunk, "top")} />}
-              <IconButton icon="arrow-up" size={24} iconSize={13} label="Mostrar más líneas encima de este bloque" onClick={() => more(row.hunk, "bottom")} />
+              {row.hunk > 0 && <IconButton icon="arrow-down" size={24} iconSize={13} label={t("diff.moreBelowPrevious")} onClick={() => more(row.hunk, "top")} />}
+              <IconButton icon="arrow-up" size={24} iconSize={13} label={t("diff.moreAbove")} onClick={() => more(row.hunk, "bottom")} />
             </span>
           )}
           <span className="mono" title={header}>{header}</span>
@@ -289,8 +292,8 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
     if (row.type === "tail")
       return (
         <div key={i} data-row={i} className="d-head">
-          <span className="d-more"><IconButton icon="arrow-down" size={24} iconSize={13} label="Mostrar más líneas debajo de este bloque" onClick={() => more(diff.hunks.length, "top")} /></span>
-          <span className="mono">{row.hidden === 1 ? "1 línea más" : `${row.hidden.toLocaleString("es")} líneas más`}</span>
+          <span className="d-more"><IconButton icon="arrow-down" size={24} iconSize={13} label={t("diff.moreBelow")} onClick={() => more(diff.hunks.length, "top")} /></span>
+          <span className="mono">{t("diff.hiddenLines", { n: row.hidden })}</span>
         </div>
       );
 
@@ -361,7 +364,7 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
       onScroll={look}
       onPointerDown={startPicking}
       onKeyDown={pickWithKeys}
-      {...(onPick && { tabIndex: 0, role: "listbox", "aria-multiselectable": true, "aria-label": "Líneas del diff", "aria-activedescendant": cursor !== null ? `row-${cursor}` : undefined })}
+      {...(onPick && { tabIndex: 0, role: "listbox", "aria-multiselectable": true, "aria-label": t("diff.lines"), "aria-activedescendant": cursor !== null ? `row-${cursor}` : undefined })}
     >
       <div className="d-lines">
         <div style={{ height: before }} />
@@ -376,12 +379,13 @@ const estimate = (rows: ViewRow[], block: number) =>
   rows.slice(block * BLOCK, (block + 1) * BLOCK).reduce((h, r) => h + (r.type === "head" || r.type === "tail" ? HEAD : ROW), 0);
 
 const LineText = memo(function LineText({ line, tokens, words }: { line: DiffLine; tokens?: Token[]; words?: [number, number][] }) {
+  useLanguage();
   return (
     <>
       <span className="ln-sign">{SIGN[line.kind] ?? line.kind}</span>
       <span className="ln-text selectable">
         {line.kind === "\\"
-          ? "Sin salto de línea al final del archivo"
+          ? t("diff.noNewline")
           : !line.text
             ? " "
             : pieces(line.text, tokens, words).map((p, i) =>

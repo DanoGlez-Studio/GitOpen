@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commitWebUrl, relativeTime } from "./api";
+import { setLanguage } from "./i18n";
 import { repoNameFromUrl } from "./components/CloneDialog";
 
 describe("commitWebUrl", () => {
@@ -16,6 +17,7 @@ describe("commitWebUrl", () => {
 });
 
 describe("relativeTime", () => {
+  beforeEach(() => setLanguage("es"));
   beforeEach(() => void vi.useFakeTimers({ now: new Date("2026-12-17T12:00:00Z") }));
   afterEach(() => void vi.useRealTimers());
 

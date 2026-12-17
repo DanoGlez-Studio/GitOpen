@@ -14,13 +14,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use git2::{Delta, Diff, DiffOptions, FileMode, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Repository, RepositoryState};
 use serde::Serialize;
 
-use crate::git::Result;
+use crate::error::{Error, Result};
 use crate::ops::{git, git_stdin};
 use crate::worktree;
 
-const CHANGED: &str = "El repositorio ha cambiado desde entonces, así que no se puede deshacer sin riesgo. No se ha tocado nada.";
-const NOT_LAST: &str = "Esa acción ya no es la última, así que no se puede deshacer. No se ha tocado nada.";
-const LOCAL_CHANGES: &str = "Tienes cambios sin confirmar en archivos que habría que cambiar para deshacer esto. Guárdalos antes en un stash. No se ha tocado nada.";
+/// There is no way back from this action. Nobody reads it: the action just isn't recorded.
+const NOT_RECORDED: &str = "undoNotRecorded";
+const CHANGED: &str = "undoChanged";
+const NOT_LAST: &str = "undoNotLast";
+const LOCAL_CHANGES: &str = "undoLocalChanges";
 
 const MAX_ENTRIES: usize = 50;
 /// Above this, copying the files would hold up the action for too long.
@@ -141,8 +143,8 @@ enum File {
     Link(PathBuf),
 }
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 fn open(dir: &str) -> Result<Repository> {
@@ -174,7 +176,7 @@ fn hold<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The repository's own git folder, so each worktree has its history.
 fn key(dir: &str) -> Result<PathBuf> {
-    fs::canonicalize(open(dir)?.path()).map_err(|e| e.to_string())
+    fs::canonicalize(open(dir)?.path()).map_err(Error::from)
 }
 
 /// Actions of one repository run one at a time: the state after one must not
@@ -237,7 +239,7 @@ fn compare(dir: &str, action: Action, mut before: State, watched: Watched) -> Re
     let lost = watched.rest.iter().any(|(path, stamp)| written.contains(path) || Stamp::of(&root.join(path)) != *stamp)
         || watched.folders.iter().any(|folder| written.range(folder.clone()..).next().is_some_and(|path| path.starts_with(folder)));
     if lost {
-        return Err("La acción ha sobrescrito archivos ignorados de los que no hay copia".into());
+        return Err(NOT_RECORDED.into());
     }
 
     if !changed(&action, &before, &after) {
@@ -361,7 +363,7 @@ fn read(dir: &str, action: &Action, files: Vec<(String, File)>) -> Result<State>
 fn read_refs(dir: &str, action: &Action) -> Result<State> {
     let mut repo = open(dir)?;
     if repo.state() != RepositoryState::Clean && !only_deletes(action) {
-        return Err("Hay una operación en curso".into());
+        return Err(NOT_RECORDED.into());
     }
     let mut stashes = Vec::new();
     repo.stash_foreach(|_, message, id| {
@@ -388,7 +390,7 @@ fn head(repo: &Repository) -> Result<Head> {
     match head.symbolic_target().map_err(err)? {
         None => Ok(Head { branch: None, tip: head.target() }),
         Some(name) => {
-            let branch = name.strip_prefix("refs/heads/").ok_or("HEAD no apunta a una rama")?;
+            let branch = name.strip_prefix("refs/heads/").ok_or(NOT_RECORDED)?;
             Ok(Head { branch: Some(branch.to_string()), tip: repo.refname_to_id(name).ok() })
         }
     }
@@ -410,7 +412,7 @@ fn index(repo: &Repository) -> Result<Index> {
     let intents = entries
         .iter()
         .filter(|e| e.flags_extended & IndexEntryExtendedFlag::INTENT_TO_ADD.bits() != 0)
-        .map(|e| String::from_utf8(e.path).map_err(|e| e.to_string()))
+        .map(|e| String::from_utf8(e.path).map_err(|e| Error::from(e.to_string())))
         .collect::<Result<_>>()?;
     Ok(Index { tree: Oid::from_str(&tree).map_err(err)?, intents })
 }
@@ -421,7 +423,7 @@ fn flags(repo: &Repository) -> Result<Flags> {
         let skip = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0;
         let assume = entry.flags & IndexEntryFlag::VALID.bits() != 0;
         if skip || assume {
-            let path = String::from_utf8(entry.path).map_err(|e| e.to_string())?;
+            let path = String::from_utf8(entry.path).map_err(|e| Error::from(e.to_string()))?;
             if assume {
                 out.assume_unchanged.insert(path.clone());
             }
@@ -602,7 +604,7 @@ fn files_at_risk(dir: &str, action: &Action) -> Result<Vec<(String, File)>> {
         args.extend(chunk.iter().map(|(path, _)| *path));
         let saved = git(&dir, &args)?;
         if !saved.lines().eq(chunk.iter().map(|(_, blob)| blob.to_string())) {
-            return Err("Un archivo ha cambiado mientras se copiaba".into());
+            return Err(NOT_RECORDED.into());
         }
         rest = left;
     }
@@ -620,7 +622,7 @@ fn look_at(root: &Path, paths: Vec<String>) -> Result<Vec<(String, File)>> {
     for path in &paths {
         size += fs::symlink_metadata(root.join(path)).map_or(0, |m| m.len());
         if size > MAX_BYTES {
-            return Err("Los archivos son demasiado grandes para guardar una copia".into());
+            return Err(NOT_RECORDED.into());
         }
     }
     paths.into_iter().map(|path| file_at(root, &path).map(|file| (path, file))).collect()
@@ -632,15 +634,15 @@ fn file_at(root: &Path, path: &str) -> Result<File> {
     let full = root.join(path);
     match obstacle(root, path) {
         None => return Ok(File::Missing),
-        Some(found) if found != path => return Err(format!("{found} no es una carpeta")),
+        Some(found) if found != path => return Err(NOT_RECORDED.into()),
         Some(_) => {}
     }
-    let meta = fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
+    let meta = fs::symlink_metadata(&full).map_err(|e| Error::from(e.to_string()))?;
     if meta.is_symlink() {
-        return fs::read_link(&full).map(File::Link).map_err(|e| e.to_string());
+        return fs::read_link(&full).map(File::Link).map_err(|e| Error::from(e.to_string()));
     }
     if !meta.is_file() {
-        return Err(format!("{path} no es un archivo"));
+        return Err(NOT_RECORDED.into());
     }
     let blob = Oid::hash_file(ObjectType::Blob, &full).map_err(err)?;
     Ok(File::Regular { blob, permissions: meta.permissions() })
@@ -674,7 +676,7 @@ fn discarded(dir: &str, files: &[String]) -> Result<Vec<String>> {
             if entry.is_some_and(|e| e.status == "untracked") {
                 continue;
             }
-            return Err("Lo que hay dentro de un submódulo no se puede recuperar".into());
+            return Err(NOT_RECORDED.into());
         }
         not_in_conflict(&repo, file)?;
         out.insert(file.clone());
@@ -686,7 +688,7 @@ fn discarded(dir: &str, files: &[String]) -> Result<Vec<String>> {
 fn not_in_conflict(repo: &Repository, file: &str) -> Result<()> {
     let index = repo.index().map_err(err)?;
     let conflict = (1..=3).any(|stage| index.get_path(Path::new(file), stage).is_some());
-    if conflict { Err("Un archivo en conflicto no se puede recuperar".into()) } else { Ok(()) }
+    if conflict { Err(NOT_RECORDED.into()) } else { Ok(()) }
 }
 
 /// The files `git reset --hard sha` overwrites or deletes and no commit has:
@@ -708,7 +710,7 @@ fn overwritten(dir: &str, sha: &str) -> Result<Vec<String>> {
         out.extend(paths_in(diff, |_| true)?);
     }
     for entry in index.iter().filter(|e| e.flags & IndexEntryFlag::VALID.bits() != 0 && e.mode != u32::from(FileMode::Commit)) {
-        let path = String::from_utf8(entry.path).map_err(|e| e.to_string())?;
+        let path = String::from_utf8(entry.path).map_err(|e| Error::from(e.to_string()))?;
         // One that can't be read is as good as changed: `look_at` will say no.
         if !file_at(&root, &path).is_ok_and(|file| matches!(file, File::Regular { blob, .. } if blob == entry.id)) {
             out.insert(path);
@@ -732,7 +734,7 @@ fn incoming(repo: &Repository, action: &Action) -> Result<BTreeSet<String>> {
             let mut out = BTreeSet::new();
             let targets: BTreeSet<Oid> = names.iter().filter_map(|name| commit(name).ok()).collect();
             if targets.is_empty() {
-                return Err("No se sabe a qué commit va".into());
+                return Err(NOT_RECORDED.into());
             }
             for target in targets {
                 out.extend(changed_paths(repo, head, Some(target))?);
@@ -818,7 +820,7 @@ fn watch(dir: &str) -> Result<Watched> {
         let size = fs::symlink_metadata(&full).map_or(0, |m| m.len());
         match Some(path).filter(|_| size <= left).and_then(|path| file_at(&root, path).ok()) {
             Some(file) => {
-                let bytes = if matches!(file, File::Regular { .. }) { fs::read(&full).map_err(|e| e.to_string())? } else { Vec::new() };
+                let bytes = if matches!(file, File::Regular { .. }) { fs::read(&full).map_err(|e| Error::from(e.to_string()))? } else { Vec::new() };
                 left -= size;
                 out.files.push((path.to_string(), file, bytes));
             }
@@ -834,7 +836,7 @@ fn paths_in(diff: &Diff, wanted: impl Fn(Delta) -> bool) -> Result<Vec<String>> 
         .filter(|d| wanted(d.status()) && d.old_file().mode() != FileMode::Commit && d.new_file().mode() != FileMode::Commit)
         .map(|d| {
             let bytes = d.new_file().path_bytes().or(d.old_file().path_bytes()).unwrap_or_default();
-            String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())
+            String::from_utf8(bytes.to_vec()).map_err(|e| Error::from(e.to_string()))
         })
         .collect()
 }
@@ -850,7 +852,7 @@ fn loose_obstacles(repo: &Repository, paths: impl IntoIterator<Item = String>) -
             continue;
         }
         match loose_obstacle(repo, &root, &path)? {
-            Some(found) if root.join(&found).is_dir() => return Err(format!("{found} es una carpeta con archivos sin seguimiento")),
+            Some(found) if root.join(&found).is_dir() => return Err(NOT_RECORDED.into()),
             found => out.extend(found),
         }
     }
@@ -974,8 +976,8 @@ fn state_like(dir: &str, entry: &Entry) -> Result<State> {
     read(dir, &entry.action, files_now(dir, paths)?)
 }
 
-fn halfway(message: String) -> String {
-    format!("{message}\n\nUna parte ya está deshecha. Corrige el problema y vuelve a deshacer para terminar.")
+fn halfway(e: Error) -> Error {
+    Error::new("undoHalfway").detail(e.text())
 }
 
 fn flags_before(entry: &Entry, now: &State) -> Flags {
@@ -1046,11 +1048,11 @@ fn empty_out(dir: &str, before: &State) -> Result<()> {
     git(dir, &["read-tree", "-m", "-u", "HEAD", &index.tree.to_string()]).map(drop).map_err(local_changes)
 }
 
-fn local_changes(message: String) -> String {
-    if message.contains("not uptodate") || message.contains("would be overwritten") || message.contains("would be removed") {
+fn local_changes(e: Error) -> Error {
+    if ["not uptodate", "would be overwritten", "would be removed"].iter().any(|t| e.text().contains(t)) {
         return LOCAL_CHANGES.into();
     }
-    message
+    e
 }
 
 /// Going back may bring files that aren't there now. Git protects an untracked
@@ -1061,7 +1063,7 @@ fn nothing_in_the_way(repo: &Repository, before: &State, now: &State) -> Result<
     let diff = repo.diff_tree_to_tree(from.as_ref(), to.as_ref(), None).map_err(err)?;
     for path in paths_in(&diff, |status| status == Delta::Added)? {
         if let Some(found) = loose_obstacle(repo, &root(repo), &path)? {
-            return Err(format!("Deshacer esto sobrescribiría «{found}», que no está en Git. Muévelo o cámbiale el nombre antes. No se ha tocado nada."));
+            return Err(Error::new("undoInTheWay").with("path", found));
         }
     }
     Ok(())
@@ -1076,7 +1078,7 @@ fn staged_between(repo: &Repository, from: Option<&Index>, to: Option<&Index>) -
         // A removed file has mode 0, which is how `--index-info` removes it.
         let file = delta.new_file();
         let path = file.path_bytes().or(delta.old_file().path_bytes()).unwrap_or_default();
-        let path = std::str::from_utf8(path).map_err(|e| e.to_string())?;
+        let path = std::str::from_utf8(path).map_err(|e| Error::from(e.to_string()))?;
         out.push_str(&format!("{:o} {}\t{path}\0", u32::from(file.mode()), file.id()));
     }
     Ok(out)
@@ -1149,7 +1151,7 @@ fn store_stash(dir: &str, id: Oid, message: &str) -> Result<()> {
 fn copies_exist(repo: &Repository, files: &[(String, File)]) -> Result<()> {
     let odb = repo.odb().map_err(err)?;
     let lost = files.iter().any(|(_, file)| matches!(file, File::Regular { blob, .. } if !odb.exists(*blob)));
-    if lost { Err("Git ya ha borrado la copia de los archivos, así que no se puede deshacer. No se ha tocado nada.".into()) } else { Ok(()) }
+    if lost { Err("undoCopyGone".into()) } else { Ok(()) }
 }
 
 /// Leave the files exactly as they were. The caller has checked nothing new is
@@ -1162,24 +1164,20 @@ fn put_back(repo: &Repository, root: &Path, files: &[(String, File)]) -> Result<
         if !file_at(root, path).is_ok_and(|now| now == *file)
             && let Err(e) = put_one_back(repo, root, path, file)
         {
-            failed.push(format!("{path}: {e}"));
+            failed.push(format!("{path}: {}", e.text()));
         }
     }
     if failed.is_empty() {
         return Ok(());
     }
     let done = files.len() - failed.len();
-    Err(format!(
-        "Se han restaurado {done} de {} archivos. Corrige el problema y vuelve a deshacer para terminar.\n\n{}",
-        files.len(),
-        failed.join("\n")
-    ))
+    Err(Error::new("undoPartly").with("done", done).with("total", files.len()).detail(failed.join("\n")))
 }
 
 fn put_one_back(repo: &Repository, root: &Path, path: &str, file: &File) -> Result<()> {
-    let fail = |e: std::io::Error| e.to_string();
+    let fail = Error::from;
     let full = root.join(path);
-    let folder = full.parent().ok_or("ruta no válida")?;
+    let folder = full.parent().ok_or(CHANGED)?;
     if *file == File::Missing {
         fs::remove_file(&full).map_err(fail)?;
         // Git doesn't keep empty folders either; removing one with files fails.
@@ -1733,7 +1731,7 @@ mod tests {
         assert!(merge("missing").is_err());
         merge("behind").unwrap(); // already up to date
         recorded(&d, Action::Checkout { to: "main".into() }, || ops::checkout(&d, "main", false)).unwrap();
-        assert!(merge("feature").unwrap_err().starts_with("Hay conflictos"));
+        assert_eq!(merge("feature").unwrap_err(), "conflicts");
         assert_eq!(worktree::working_status(&d).unwrap().state, "merge");
 
         // Committing a merge by hand would lose its second parent when undone.
@@ -1810,7 +1808,7 @@ mod tests {
         git(&d, &["checkout", "-q", "--", "a.txt"]).unwrap();
         write(&d, "c.txt", "new work where c.txt goes\n");
         let id = last(&d).unwrap().unwrap().id;
-        assert!(undo(&d, id).unwrap_err().contains("c.txt"));
+        assert_eq!(undo(&d, id).unwrap_err().params["path"], "c.txt");
         fs::remove_file(Path::new(&d).join("c.txt")).unwrap();
         write(&d, "b.txt", "new work, unrelated\n");
         undo(&d, id).unwrap();
@@ -1858,14 +1856,14 @@ mod tests {
 
         recorded(&d, Action::Merge { target: "fix".into() }, || ops::merge(&d, "fix", false)).unwrap();
         write(&d, "local.env", "mine\n");
-        assert!(undo_last(&d).unwrap_err().contains("local.env"));
+        assert!(undo_last(&d).unwrap_err().params["path"].contains("local.env"));
         assert_eq!(read_bytes(&d, "local.env").unwrap(), b"mine\n");
 
         fs::remove_file(Path::new(&d).join("local.env")).unwrap();
         undo_last(&d).unwrap();
         recorded(&d, Action::Checkout { to: "fix".into() }, || ops::checkout(&d, "fix", false)).unwrap();
         write(&d, "local.env", "mine\n");
-        assert!(undo_last(&d).unwrap_err().contains("local.env"));
+        assert!(undo_last(&d).unwrap_err().params["path"].contains("local.env"));
         assert_eq!(read_bytes(&d, "local.env").unwrap(), b"mine\n");
     }
 
@@ -2097,7 +2095,7 @@ mod tests {
         let files = vec!["a.txt".to_string(), "locked/new.txt".to_string()];
         read_only(&d, "locked", true);
         let error = recorded(&d, Action::Discard { files: files.clone() }, || ops::discard(&d, &files)).unwrap_err();
-        assert!(error.contains("locked/new.txt"), "{error}");
+        assert!(error.text().contains("locked/new.txt"), "{error}");
         assert_eq!(read_bytes(&d, "a.txt").unwrap(), b"one\n");
         assert_eq!(last(&d).unwrap().unwrap().subject.as_deref(), Some("a.txt"));
         undo_last(&d).unwrap();
@@ -2105,7 +2103,7 @@ mod tests {
         assert_eq!(photo(&d), before);
 
         // Nothing thrown away, nothing to undo.
-        recorded(&d, Action::Discard { files: files.clone() }, || Err::<(), _>("no".to_string())).unwrap_err();
+        recorded(&d, Action::Discard { files: files.clone() }, || Err::<(), _>("no".into())).unwrap_err();
         assert!(last(&d).unwrap().is_none());
     }
 
@@ -2133,7 +2131,7 @@ mod tests {
             read_only(&d, "z", true);
             for _ in 0..2 {
                 let error = undo(&d, id).unwrap_err();
-                assert!(error.contains("1 de 2") && error.contains("z/b.txt") && !error.contains("No se ha tocado nada"), "{error}");
+                assert!(error == "undoPartly" && error.params["done"] == "1" && error.params["total"] == "2" && error.text().contains("z/b.txt"), "{error}");
                 assert_eq!(read_bytes(&d, "a.txt").unwrap(), b"mine too\n");
                 assert_eq!(last(&d).unwrap().unwrap().id, id);
             }

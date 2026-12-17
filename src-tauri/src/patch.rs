@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 
 use git2::{Delta, ObjectType, Oid, Patch};
 
-use crate::git::Result;
+use crate::error::Result;
 use crate::ops::{self, LinePick};
 use crate::worktree::{DiffOpts, DiffSource, build_diff, delta_index, delta_paths, err, open};
 
-const STALE: &str = "El archivo ha cambiado desde que viste este diff. Revísalo y vuelve a intentarlo.";
-const NOTHING: &str = "No has elegido ninguna línea cambiada.";
-const FILTERED: &str = "Este archivo pasa por un filtro de Git, así que solo se puede preparar entero.";
+const STALE: &str = "diffStale";
+const NOTHING: &str = "noLinesChosen";
+const FILTERED: &str = "fileFiltered";
 const NO_NEWLINE: &[u8] = b"\\ No newline at end of file\n";
 
 pub struct Line<'p> {
@@ -190,7 +190,7 @@ pub fn build(dir: &str, source: DiffSource, file: &str, picks: &[LinePick], reve
     let i = delta_index(&diff, file).ok_or(STALE)?;
     let delta = diff.get_delta(i).ok_or(STALE)?;
     if delta.status() == Delta::Conflicted {
-        return Err("El archivo tiene conflictos. Resuélvelos antes de elegir líneas.".into());
+        return Err("linesInConflict".into());
     }
     // The diff has the file as it is on disk, without the filter. Staging those bytes
     // would store what the filter is there to keep out, and discarding needs its

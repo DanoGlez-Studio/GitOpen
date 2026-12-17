@@ -5,13 +5,13 @@ use std::path::Path;
 use git2::{Delta, Diff, DiffOptions, FileMode, Oid, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::git::Result;
+use crate::error::{Error, Result};
 use crate::ops;
 use crate::patch;
 use crate::submodules::{self, SubmoduleChange, SubmoduleDiff};
 
-pub fn err(e: git2::Error) -> String {
-    e.message().to_string()
+pub fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 pub fn open(path: &str) -> Result<Repository> {
@@ -274,7 +274,7 @@ pub fn build_diff<'r>(
     opts: DiffOpts,
 ) -> Result<Diff<'r>> {
     if source == DiffSource::Commit {
-        let id = commit.ok_or("Falta el commit")?;
+        let id = commit.ok_or("badCommit")?;
         let commit = repo.find_commit(Oid::from_str(id).map_err(err)?).map_err(err)?;
         let tree = commit.tree().map_err(err)?;
         let parent = commit.parent(0).ok().and_then(|p| p.tree().ok());
@@ -329,21 +329,20 @@ fn in_conflict(repo: &Repository, file: &str) -> bool {
 
 /// The working copy of a conflicted file, with the conflict sections marked.
 fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
-    let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
+    let workdir = repo.workdir().ok_or("noWorkdir")?;
     let gone = gone_side(repo, file);
     let full = workdir.join(file);
     if gone.is_some() && !full.exists() {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, ..Default::default() });
     }
-    let bytes = std::fs::read(full).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(full).map_err(Error::from)?;
     if bytes.contains(&0) {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, binary: true, ..Default::default() });
     }
     let text = String::from_utf8_lossy(&bytes);
-    let (mut lines, mut side, mut conflicts) = (Vec::new(), ' ', 0);
+    let (mut lines, mut side) = (Vec::new(), ' ');
     for (i, line) in text.lines().enumerate() {
         let kind = if line.starts_with("<<<<<<<") {
-            conflicts += 1;
             side = '<';
             '='
         } else if line.starts_with("|||||||") {
@@ -362,18 +361,12 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
         lines.push(DiffLine { kind: kind.to_string(), old_no: None, new_no: n, text: line.to_string() });
     }
     let too_large = lines.len() > MAX_DIFF_LINES;
-    let header = match conflicts {
-        // Nothing to compare: one side deleted the file and the other changed it.
-        0 if gone.is_some() => "Contenido actual del archivo".to_string(),
-        1 => "1 conflicto".to_string(),
-        n => format!("{n} conflictos"),
-    };
     Ok(FileDiff {
         path: file.into(),
         conflict: true,
         gone,
         too_large,
-        hunks: if too_large { vec![] } else { vec![DiffHunk { header, fingerprint: patch::hash(&bytes)?, lines }] },
+        hunks: if too_large { vec![] } else { vec![DiffHunk { header: String::new(), fingerprint: patch::hash(&bytes)?, lines }] },
         ..Default::default()
     })
 }

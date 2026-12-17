@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, CommitBrief, RebaseAction, SubmoduleFollow } from "../api";
+import { Key, t, tx } from "../i18n";
 import { Icon } from "./icons";
 import { Button, IconButton, Modal, SkeletonLines } from "./ui";
 
@@ -9,12 +10,12 @@ interface Row {
   message: string;
 }
 
-const ACTIONS: { value: RebaseAction; label: string; title: string }[] = [
-  { value: "pick", label: "Mantener", title: "Dejar el commit como está" },
-  { value: "reword", label: "Renombrar", title: "Cambiar su mensaje" },
-  { value: "squash", label: "Fusionar", title: "Unirlo al de arriba, juntando los mensajes" },
-  { value: "fixup", label: "Fusionar sin mensaje", title: "Unirlo al de arriba, quedándose con el mensaje de ese" },
-  { value: "drop", label: "Quitar", title: "Eliminar el commit" },
+const ACTIONS: { value: RebaseAction; label: Key; title: Key }[] = [
+  { value: "pick", label: "panels.rebasePick", title: "panels.rebasePickTitle" },
+  { value: "reword", label: "panels.rebaseReword", title: "panels.rebaseRewordTitle" },
+  { value: "squash", label: "panels.rebaseSquash", title: "panels.rebaseSquashTitle" },
+  { value: "fixup", label: "panels.rebaseFixup", title: "panels.rebaseFixupTitle" },
+  { value: "drop", label: "panels.rebaseDrop", title: "panels.rebaseDropTitle" },
 ];
 
 const SLIDE_MS = 180;
@@ -73,8 +74,8 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
     const button = pressed.current?.matches(":disabled") ? pressed.current.parentElement?.querySelector<HTMLElement>("button:not(:disabled)") : pressed.current;
     button?.focus({ preventScroll: true });
     pressed.current = null;
-    const t = setTimeout(() => setLifted(null), SLIDE_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setLifted(null), SLIDE_MS);
+    return () => clearTimeout(timer);
   }, [order]);
 
   const changed = rows?.some((r, i) => r.action !== "pick" || r.commit.id !== original[i]) ?? false;
@@ -95,7 +96,7 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
         base,
         rows.map((r) => ({ sha: r.commit.id, action: r.action, message: r.action === "reword" ? r.message : null })),
       );
-      onDone(true, "Rebase interactivo hecho", submodules);
+      onDone(true, t("panels.rebaseDone"), submodules);
     } catch (e) {
       onDone(false, String(e));
     }
@@ -103,8 +104,8 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
 
   return (
     <Modal
-      title="Rebase interactivo"
-      subtitle={<>Commits posteriores a <span className="mono">{baseLabel}</span> · el más antiguo arriba</>}
+      title={t("panels.rebaseTitle")}
+      subtitle={tx("panels.rebaseSubtitle", { base: <span className="mono">{baseLabel}</span> })}
       onClose={() => !running && onClose()}
       width={640}
     >
@@ -116,12 +117,12 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
             {rows.map((r, i) => (
               <div key={r.commit.id} data-id={r.commit.id} className={`rebase-row act-${r.action}${r.commit.id === lifted ? " lifted" : ""}`}>
                 <div className="rebase-move">
-                  <IconButton icon="chevron-up" label="Subir" size={22} iconSize={12} style={{ height: 18 }} disabled={i === 0 || running} onClick={() => move(i, -1)} />
-                  <IconButton icon="chevron-down" label="Bajar" size={22} iconSize={12} style={{ height: 18 }} disabled={i === rows.length - 1 || running} onClick={() => move(i, 1)} />
+                  <IconButton icon="chevron-up" label={t("panels.moveUp")} size={22} iconSize={12} style={{ height: 18 }} disabled={i === 0 || running} onClick={() => move(i, -1)} />
+                  <IconButton icon="chevron-down" label={t("panels.moveDown")} size={22} iconSize={12} style={{ height: 18 }} disabled={i === rows.length - 1 || running} onClick={() => move(i, 1)} />
                 </div>
                 <span className="mono muted">{r.commit.shortId}</span>
                 {r.action === "reword" ? (
-                  <input value={r.message} onChange={(e) => update(i, { message: e.target.value })} aria-label="Mensaje nuevo" autoFocus disabled={running} />
+                  <input value={r.message} onChange={(e) => update(i, { message: e.target.value })} aria-label={t("panels.rebaseMessage")} autoFocus disabled={running} />
                 ) : (
                   <span className="rebase-summary" title={r.commit.summary}>{r.commit.summary}</span>
                 )}
@@ -130,12 +131,12 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
                     value={r.action}
                     onChange={(e) => update(i, { action: e.target.value as RebaseAction })}
                     disabled={running}
-                    aria-label={`Qué hacer con ${r.commit.shortId}`}
-                    title={ACTIONS.find((a) => a.value === r.action)?.title}
+                    aria-label={t("panels.rebaseAction", { sha: r.commit.shortId })}
+                    title={t(ACTIONS.find((a) => a.value === r.action)!.title)}
                   >
                     {ACTIONS.map((a) => (
                       <option key={a.value} value={a.value} disabled={i === 0 && (a.value === "squash" || a.value === "fixup")}>
-                        {a.label}
+                        {t(a.label)}
                       </option>
                     ))}
                   </select>
@@ -148,18 +149,18 @@ export function RebaseDialog({ repo, base, baseLabel, onClose, onDone }: Props) 
         {rows && firstKept && (firstKept.action === "squash" || firstKept.action === "fixup") && (
           <div className="notice bad" role="alert">
             <Icon name="triangle-alert" size={14} />
-            <span>El primer commit que se mantiene no puede fusionarse con uno anterior.</span>
+            <span>{t("panels.rebaseInvalid")}</span>
           </div>
         )}
         <div className="notice">
           <Icon name="triangle-alert" size={14} />
-          <span>Reescribe el historial de la rama. Si alguno de estos commits ya está en el remoto, después necesitarás un push forzado.</span>
+          <span>{t("panels.rebaseWarning")}</span>
         </div>
       </div>
       <div className="modal-actions">
-        <Button onClick={onClose} disabled={running}>Cancelar</Button>
+        <Button onClick={onClose} disabled={running}>{t("panels.cancel")}</Button>
         <Button variant="primary" onClick={start} disabled={!!invalid || !changed} loading={running}>
-          {running ? "Reescribiendo…" : "Empezar rebase"}
+          {running ? t("panels.rebaseRunning") : t("panels.rebaseStart")}
         </Button>
       </div>
     </Modal>

@@ -7,10 +7,10 @@ use std::path::Path;
 use git2::{Oid, Repository, Sort};
 use serde::Serialize;
 
-use crate::git::Result;
+use crate::error::{Error, Result};
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 fn open(path: &str) -> Result<Repository> {
@@ -95,10 +95,10 @@ pub fn blame(path: &str, file: &str) -> Result<Vec<BlameHunk>> {
         .tree()
         .map_err(err)?
         .get_path(Path::new(file))
-        .map_err(|_| "El archivo no existe en el último commit".to_string())?;
+        .map_err(|_| "fileNotInHead")?;
     let blob = repo.find_blob(entry.id()).map_err(err)?;
     if blob.is_binary() {
-        return Err("Es un archivo binario".into());
+        return Err("binaryFile".into());
     }
     let text = String::from_utf8_lossy(blob.content()).into_owned();
     let lines: Vec<&str> = text.lines().collect();
@@ -137,12 +137,12 @@ pub fn rebase_commits(path: &str, base: &str) -> Result<Vec<CommitBrief>> {
     for oid in walk {
         let commit = repo.find_commit(oid.map_err(err)?).map_err(err)?;
         if commit.parent_count() > 1 {
-            return Err("Hay merges entre ese commit y HEAD: el rebase interactivo no los conserva. Elige un commit posterior al último merge.".into());
+            return Err("rebaseOverMerges".into());
         }
         out.push(brief(&commit));
     }
     if out.is_empty() {
-        return Err("No hay commits entre ese commit y HEAD".into());
+        return Err("rebaseNothing".into());
     }
     Ok(out)
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { t } from "../i18n";
 import { downloadUpdate, openDownloads, openReleaseNotes, restartIntoUpdate, useUpdate, watchForUpdates } from "../updates";
 import { below, Button, readStored, useUI } from "./ui";
 
@@ -10,13 +11,13 @@ function useUpdateSteps() {
   const ui = useUI();
   const failed = (title: string) => (e: unknown) =>
     ui.toast(title, "error", {
-      text: "Puedes volver a intentarlo o descargar el instalador de la web.",
+      text: t("app.updateFailedText"),
       detail: String(e),
-      actions: [{ label: "Ir a la descarga", onClick: openDownloads }],
+      actions: [{ label: t("app.goToDownload"), onClick: openDownloads }],
     });
   return {
-    download: () => downloadUpdate().catch(failed("No se ha podido descargar la actualización")),
-    restart: () => restartIntoUpdate().catch(failed("No se ha podido instalar la actualización")),
+    download: () => downloadUpdate().catch(failed(t("app.updateNotDownloaded"))),
+    restart: () => restartIntoUpdate().catch(failed(t("app.updateNotInstalled"))),
   };
 }
 
@@ -32,13 +33,13 @@ export function useUpdateNotice() {
   useEffect(() => {
     if (update.step !== "available" || told.current === update.version) return;
     told.current = update.version;
-    ui.toast(`GitOpen ${update.version} está disponible`, "info", {
-      text: "Se descarga en segundo plano. Para instalarla tendrás que reiniciar GitOpen.",
+    ui.toast(t("app.updateAvailable", { version: update.version }), "info", {
+      text: t("app.updateText"),
       stays: true,
       actions: [
-        { label: "Actualizar", primary: true, onClick: download },
-        { label: "Ver novedades", onClick: () => openReleaseNotes(update.version) },
-        { label: "Más tarde", onClick: () => {} },
+        { label: t("app.update"), primary: true, onClick: download },
+        { label: t("app.whatsNew"), onClick: () => openReleaseNotes(update.version) },
+        { label: t("app.later"), onClick: () => {} },
       ],
     });
   });
@@ -52,10 +53,10 @@ export function UpdateButton() {
 
   if (update.step === "none") return null;
   if (update.step === "downloading")
-    return <Button small className="update-btn" loading>{update.percent === null ? "Descargando…" : `Descargando ${update.percent} %`}</Button>;
-  if (update.step === "installing") return <Button small className="update-btn" loading>Reiniciando…</Button>;
+    return <Button small className="update-btn" loading>{update.percent === null ? t("app.downloading") : t("app.downloadingPercent", { percent: update.percent })}</Button>;
+  if (update.step === "installing") return <Button small className="update-btn" loading>{t("app.restarting")}</Button>;
   if (update.step === "ready")
-    return <Button small className="update-btn" variant="primary" icon="rotate-cw" onClick={restart} title={`Instalar GitOpen ${update.version} y volver a abrirlo`}>Reiniciar para actualizar</Button>;
+    return <Button small className="update-btn" variant="primary" icon="rotate-cw" onClick={restart} title={t("app.restartTitle", { version: update.version })}>{t("app.restart")}</Button>;
   return (
     <Button
       small
@@ -63,12 +64,12 @@ export function UpdateButton() {
       icon="download"
       onClick={(e) =>
         ui.menu(below(e.currentTarget, "right"), [
-          { label: "Descargar la actualización", icon: "download", onClick: download },
-          { label: "Ver novedades", icon: "external-link", onClick: () => openReleaseNotes(update.version) },
+          { label: t("app.downloadUpdate"), icon: "download", onClick: download },
+          { label: t("app.whatsNew"), icon: "external-link", onClick: () => openReleaseNotes(update.version) },
         ])
       }
     >
-      Actualizar a {update.version}
+      {t("app.updateTo", { version: update.version })}
     </Button>
   );
 }

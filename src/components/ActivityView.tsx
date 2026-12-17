@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fullDate, ReflogEntry, relativeTime } from "../api";
+import { t } from "../i18n";
 import { reflogAction } from "../undo";
 import { Button, EmptyState, ErrorState, IconButton, Pill, SkeletonLines } from "./ui";
 
@@ -39,36 +40,36 @@ export function ActivityView({ repo, version, onClose, onPick, onBranchHere, onR
   return (
     <div className="diff-view">
       <div className="diff-head">
-        <IconButton icon="arrow-left" label="Volver (Esc)" onClick={onClose} />
-        <strong>Actividad</strong>
-        <span className="hint">Todo lo que ha movido tu repositorio, también desde la terminal</span>
+        <IconButton icon="arrow-left" label={t("diff.back")} onClick={onClose} />
+        <strong>{t("diff.activity")}</strong>
+        <span className="hint">{t("diff.activityHint")}</span>
       </div>
       <div className="diff-body flush">
         {error ? (
-          <ErrorState title="No se ha podido leer la actividad" message={error} />
+          <ErrorState title={t("diff.activityError")} message={error} />
         ) : !entries ? (
           <SkeletonLines widths={["70%", "90%", "55%", "80%", "65%"]} />
         ) : entries.length === 0 ? (
-          <EmptyState title="Todavía no hay actividad">Aparecerá aquí con tu primer commit.</EmptyState>
+          <EmptyState title={t("diff.noActivity")}>{t("diff.noActivityHint")}</EmptyState>
         ) : (
           <ul className="activity">
             {entries.map((e, i) => (
               <li key={e.index}>
                 <Pill>{reflogAction(e)}</Pill>
                 <button className="activity-text" disabled={!e.summary} onClick={() => onPick(e.id)} title={e.message}>
-                  <span>{e.summary ?? "Este commit ya no existe"}</span>
+                  <span>{e.summary ?? t("diff.commitGone")}</span>
                   <span className="muted small">{e.message}</span>
                 </button>
                 <span className="mono muted">{e.shortId}</span>
                 <span className="muted small activity-time" title={fullDate(e.time)}>{relativeTime(e.time)}</span>
                 <span className="activity-actions">
                   {i === 0 ? (
-                    <Pill tone="accent">Estás aquí</Pill>
+                    <Pill tone="accent">{t("diff.youAreHere")}</Pill>
                   ) : (
                     e.summary && (
                       <>
-                        <Button small onClick={() => onBranchHere(e)}>Crear rama aquí</Button>
-                        <Button small onClick={() => onReturn(e)}>Volver a este punto</Button>
+                        <Button small onClick={() => onBranchHere(e)}>{t("diff.branchHere")}</Button>
+                        <Button small onClick={() => onReturn(e)}>{t("diff.returnHere")}</Button>
                       </>
                     )
                   )}

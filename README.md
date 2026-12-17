@@ -37,7 +37,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Settings**: light, dark or system theme, default pull mode, background fetch, and your Git name and email per repository or globally.
 - **Errors you can act on**: common Git failures (diverged branches, missing credentials, changes in the way, rejected pushes) come with a plain explanation before Git's own message.
 
-The interface is in Spanish for now.
+The interface is in English and Spanish. It follows the language of your system, and you can change it in Settings.
 
 ### Coming next
 
@@ -45,7 +45,7 @@ The interface is in Spanish for now.
 - Choosing a side when a submodule is in conflict, and pushing it together with its repository.
 - Git LFS.
 - Pull requests from GitHub and GitLab.
-- An interface in English and other languages.
+- More languages.
 
 ## How it is built
 

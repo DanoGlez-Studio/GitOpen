@@ -1,5 +1,6 @@
 import { CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
-import { CommitRow, GraphRow, RefLabel, relativeTime } from "../api";
+import { CommitRow, GraphRow, RefLabel, fullDate, relativeTime } from "../api";
+import { Key, t, useLanguage } from "../i18n";
 import { laneColor, laneText } from "../lanes";
 import { Icon } from "./icons";
 import { Avatar, Pill } from "./ui";
@@ -66,7 +67,7 @@ function WipCell({ width, column, connect, conflicts }: { width: number; column:
   );
 }
 
-const REF_TITLE = { head: "Rama actual", local: "Rama", remote: "Rama remota", tag: "Etiqueta" };
+const REF_TITLE: Record<RefLabel["kind"], Key> = { head: "panels.refHead", local: "panels.refLocal", remote: "panels.refRemote", tag: "panels.refTag" };
 
 /** A branch or tag, in the color of its lane. */
 function RefChip({ r, lane, pop, onContextMenu }: { r: RefLabel; lane: number; pop: boolean; onContextMenu: (e: React.MouseEvent) => void }) {
@@ -74,7 +75,7 @@ function RefChip({ r, lane, pop, onContextMenu }: { r: RefLabel; lane: number; p
     <span
       className={`ref ref-${r.kind}${pop && r.kind === "head" ? " pop" : ""}`}
       style={{ "--lane": laneColor(lane), "--lane-tx": laneText(lane) } as CSSProperties}
-      title={`${REF_TITLE[r.kind]} ${r.name}`}
+      title={t(REF_TITLE[r.kind], { name: r.name })}
       onContextMenu={onContextMenu}
     >
       {r.kind === "head" && <Icon name="check" size={11} />}
@@ -131,6 +132,7 @@ interface RowProps {
 
 // Scrolling only mounts the rows that come into view; the rest stay as they are.
 const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, isHead, belowWip, pop, fresh, handlers }: RowProps) {
+  useLanguage();
   const rest = c.refs.slice(maxRefs);
   return (
     <div
@@ -164,7 +166,7 @@ const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, is
         <Avatar name={c.author} email={c.email} size={18} />
         <span>{c.author}</span>
       </span>
-      <span className="commit-time col-time" title={new Date(c.time * 1000).toLocaleString("es")}>{relativeTime(c.time)}</span>
+      <span className="commit-time col-time" title={fullDate(c.time)}>{relativeTime(c.time)}</span>
       <span className="commit-sha col-sha">{c.shortId}</span>
     </div>
   );
@@ -178,8 +180,8 @@ function usePop(name: string | null): boolean {
     if (last.current === name) return;
     last.current = name;
     setPop(true);
-    const t = setTimeout(() => setPop(false), 700);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setPop(false), 700);
+    return () => clearTimeout(timer);
   }, [name]);
   return pop;
 }
@@ -283,9 +285,9 @@ export function CommitGraph(p: Props) {
         >
           <WipCell width={graphWidth} column={headColumn} connect={headIndex === 0} conflicts={wip.conflicts > 0} />
           <div className="commit-main">
-            <span className="wip-label">Cambios sin confirmar</span>
-            <Pill>{wip.files} {wip.files === 1 ? "archivo" : "archivos"}</Pill>
-            {wip.conflicts > 0 && <Pill tone="bad">{wip.conflicts} en conflicto</Pill>}
+            <span className="wip-label">{t("panels.uncommittedChanges")}</span>
+            <Pill>{t("panels.files", { n: wip.files })}</Pill>
+            {wip.conflicts > 0 && <Pill tone="bad">{t("panels.inConflict", { n: wip.conflicts })}</Pill>}
           </div>
         </div>,
       );
@@ -316,7 +318,7 @@ export function CommitGraph(p: Props) {
       className="commit-list"
       ref={scroller}
       role="listbox"
-      aria-label="Historial"
+      aria-label={t("panels.history")}
       aria-activedescendant={selIndex >= first && selIndex < last ? `commit-${selected}` : undefined}
       tabIndex={0}
       onKeyDown={onKeyDown}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, canStage, StatusEntry, SubmoduleInfo, WorkingStatus } from "../api";
 import { conflictChoices } from "../conflict";
+import { number, t } from "../i18n";
 import { DiffTarget } from "./DiffView";
 import { Button, Checkbox, FilePath, IconButton, Pill, StatusDot, useExit, useUI } from "./ui";
 
@@ -21,9 +22,9 @@ interface Props {
 function submoduleNote(e: StatusEntry): string | null {
   const s = e.submodule;
   if (!s) return null;
-  if (s.foreign) return "otro repositorio";
-  if (s.from === s.to) return "submódulo con cambios dentro";
-  return "submódulo";
+  if (s.foreign) return t("panels.foreignRepo");
+  if (s.from === s.to) return t("panels.submoduleInside");
+  return t("panels.submodule");
 }
 
 function FileRow({
@@ -113,14 +114,14 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
   const fileMenu = (e: React.MouseEvent, entry: StatusEntry, staged: boolean) =>
     ui.menu(e, [
       staged
-        ? { label: "Quitar de preparados", icon: "minus" as const, onClick: () => run(() => api.unstage(repo, [entry.path])) }
-        : { label: "Preparar", icon: "plus" as const, disabled: !canStage(entry.submodule), onClick: () => run(() => api.stage(repo, [entry.path])) },
-      { label: "Ver cambios", onClick: () => onOpenFile({ source: staged ? "staged" : "unstaged", file: entry.path }) },
+        ? { label: t("panels.unstage"), icon: "minus" as const, onClick: () => run(() => api.unstage(repo, [entry.path])) }
+        : { label: t("panels.stage"), icon: "plus" as const, disabled: !canStage(entry.submodule), onClick: () => run(() => api.stage(repo, [entry.path])) },
+      { label: t("panels.viewChanges"), onClick: () => onOpenFile({ source: staged ? "staged" : "unstaged", file: entry.path }) },
       "-",
-      { label: "Historial del archivo", disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "history") },
-      { label: "Blame", disabled: !!entry.submodule || entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
-      { label: "Copiar ruta", icon: "copy", onClick: () => navigator.clipboard.writeText(entry.path) },
-      ...(staged || entry.submodule?.foreign ? [] : ["-" as const, { label: "Descartar cambios…", icon: "undo-2" as const, danger: true, onClick: () => onDiscard([entry]) }]),
+      { label: t("panels.fileHistory"), disabled: entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "history") },
+      { label: t("panels.blame"), disabled: !!entry.submodule || entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
+      { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(entry.path) },
+      ...(staged || entry.submodule?.foreign ? [] : ["-" as const, { label: t("panels.discardMenu"), icon: "undo-2" as const, danger: true, onClick: () => onDiscard([entry]) }]),
     ]);
 
   const total = status.staged.length + status.unstaged.length + status.conflicted.length;
@@ -137,7 +138,7 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
     const ok = await run(async () => {
       if (willStageAll) await api.stageAll(repo);
       await api.commit(repo, message, amend);
-    }, amend ? "Commit corregido" : "Commit creado");
+    }, amend ? t("panels.commitAmended") : t("panels.commitCreated"));
     setBusy(false);
     if (ok) {
       setSummary("");
@@ -153,30 +154,30 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
   return (
     <aside className="panel">
       <div className="panel-head">
-        <div className="panel-titles panel-title">Cambios sin confirmar</div>
-        <Pill>{total} {total === 1 ? "archivo" : "archivos"}</Pill>
+        <div className="panel-titles panel-title">{t("panels.uncommittedChanges")}</div>
+        <Pill>{t("panels.files", { n: total })}</Pill>
       </div>
 
       <div className="wlists">
         {status.conflicted.length > 0 && (
           <section>
-            <div className="wsection-head conflict">En conflicto · {status.conflicted.length}</div>
+            <div className="wsection-head conflict">{t("panels.conflicted", { n: status.conflicted.length })}</div>
             <ul className="files conflicts">
               {status.conflicted.map((e) => {
                 const submodule = isSubmoduleConflict(e.path);
-                const choices = conflictChoices(status.state, e.gone).map((c) => ({ ...c, use: () => run(() => api.resolve(repo, e.path, c.side), "Conflicto resuelto") }));
+                const choices = conflictChoices(status.state, e.gone).map((c) => ({ ...c, use: () => run(() => api.resolve(repo, e.path, c.side), t("panels.conflictResolved")) }));
                 return (
                   <FileRow
                     key={e.path}
                     e={e}
-                    note={submodule ? "submódulo" : null}
+                    note={submodule ? t("panels.submodule") : null}
                     active={isOpen("unstaged", e.path)}
                     arriving={shown}
                     onOpen={() => onOpenFile({ source: "unstaged", file: e.path })}
                     onMenu={(ev) =>
                       ui.menu(ev, [
                         ...choices.map((c) => ({ label: c.label, disabled: submodule, onClick: c.use })),
-                        { label: "Marcar como resuelto", icon: "check", hint: "tras editarlo", onClick: () => run(() => api.stage(repo, [e.path])) },
+                        { label: t("panels.markResolved"), icon: "check", hint: t("panels.markResolvedHint"), onClick: () => run(() => api.stage(repo, [e.path])) },
                       ])
                     }
                     actions={
@@ -190,7 +191,7 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
                           tone="ok"
                           size={24}
                           iconSize={14}
-                          label={submodule ? "Resolver con el commit que tiene puesto ahora el submódulo" : "Ya lo he editado: marcarlo como resuelto"}
+                          label={submodule ? t("panels.resolveSubmodule") : t("panels.resolveEdited")}
                           onClick={() => run(() => api.stage(repo, [e.path]))}
                         />
                       </>
@@ -204,13 +205,13 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
 
         <section>
           <div className="wsection-head">
-            Sin preparar · {status.unstaged.length}
+            {t("panels.unstaged", { n: status.unstaged.length })}
             <span className="spacer" />
-            {discardable.length > 0 && <button className="link danger" onClick={() => onDiscard(discardable)}>Descartar todo</button>}
-            {stageable > 0 && <button className="link" onClick={() => run(() => api.stageAll(repo))}>Preparar todo</button>}
+            {discardable.length > 0 && <button className="link danger" onClick={() => onDiscard(discardable)}>{t("panels.discardAll")}</button>}
+            {stageable > 0 && <button className="link" onClick={() => run(() => api.stageAll(repo))}>{t("panels.stageAll")}</button>}
           </div>
           {status.unstaged.length === 0 ? (
-            <p className="wempty">Nada por preparar.</p>
+            <p className="wempty">{t("panels.nothingToStage")}</p>
           ) : (
             <ul className="files">
               {status.unstaged.map((e) => (
@@ -223,8 +224,8 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
                   onMenu={(ev) => fileMenu(ev, e, false)}
                   actions={
                     <>
-                      {!e.submodule?.foreign && <IconButton icon="undo-2" tone="danger" size={24} iconSize={14} label="Descartar cambios" onClick={() => onDiscard([e])} />}
-                      {canStage(e.submodule) && <IconButton icon="plus" tone="ok" size={24} iconSize={14} label="Preparar" onClick={() => run(() => api.stage(repo, [e.path]))} />}
+                      {!e.submodule?.foreign && <IconButton icon="undo-2" tone="danger" size={24} iconSize={14} label={t("panels.discard")} onClick={() => onDiscard([e])} />}
+                      {canStage(e.submodule) && <IconButton icon="plus" tone="ok" size={24} iconSize={14} label={t("panels.stage")} onClick={() => run(() => api.stage(repo, [e.path]))} />}
                     </>
                   }
                 />
@@ -235,12 +236,12 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
 
         <section>
           <div className="wsection-head">
-            Preparados · {status.staged.length}
+            {t("panels.staged", { n: status.staged.length })}
             <span className="spacer" />
-            {status.staged.length > 0 && <button className="link" onClick={() => run(() => api.unstageAll(repo))}>Quitar todo</button>}
+            {status.staged.length > 0 && <button className="link" onClick={() => run(() => api.unstageAll(repo))}>{t("panels.unstageAll")}</button>}
           </div>
           {status.staged.length === 0 ? (
-            <p className="wempty">Prepara archivos para incluirlos en el commit.</p>
+            <p className="wempty">{t("panels.nothingStaged")}</p>
           ) : (
             <ul className="files">
               {status.staged.map((e) => (
@@ -251,7 +252,7 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
                   arriving={shown}
                   onOpen={() => onOpenFile({ source: "staged", file: e.path })}
                   onMenu={(ev) => fileMenu(ev, e, true)}
-                  actions={<IconButton icon="minus" size={24} iconSize={14} label="Quitar de preparados" onClick={() => run(() => api.unstage(repo, [e.path]))} />}
+                  actions={<IconButton icon="minus" size={24} iconSize={14} label={t("panels.unstage")} onClick={() => run(() => api.unstage(repo, [e.path]))} />}
                 />
               ))}
             </ul>
@@ -269,21 +270,21 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
         <div className="commit-summary-field">
           <input
             value={summary}
-            placeholder="Resumen del commit"
-            aria-label="Resumen del commit"
+            placeholder={t("panels.summary")}
+            aria-label={t("panels.summary")}
             spellCheck
             onChange={(e) => setSummary(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) commit();
             }}
           />
-          <span className={`commit-count${summary.length > 72 ? " over" : ""}`} title="Mejor hasta 72 caracteres">{summary.length}</span>
+          <span className={`commit-count${summary.length > 72 ? " over" : ""}`} title={t("panels.summaryLength")}>{number(summary.length)}</span>
         </div>
         <textarea
           rows={4}
           value={body}
-          placeholder="Descripción (opcional)"
-          aria-label="Descripción del commit"
+          placeholder={t("panels.description")}
+          aria-label={t("panels.descriptionLabel")}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -292,17 +293,17 @@ export function WorkingPanel({ repo, status, submodules, openDiff, onOpenFile, r
             }
           }}
         />
-        <Checkbox checked={amend} onChange={toggleAmend} disabled={status.unborn}>Corregir el último commit (amend)</Checkbox>
+        <Checkbox checked={amend} onChange={toggleAmend} disabled={status.unborn}>{t("panels.amendCheck")}</Checkbox>
         <Button type="submit" variant="primary" className="block" disabled={!canCommit} loading={busy} title="⌘/Ctrl + Enter">
           {busy
-            ? "Creando commit…"
+            ? t("panels.committing")
             : amend
-              ? "Corregir el último commit"
+              ? t("panels.amend")
               : willStageAll
-                ? `Preparar todo y confirmar (${stageable})`
-                : `Confirmar ${status.staged.length} ${status.staged.length === 1 ? "archivo" : "archivos"}`}
+                ? t("panels.stageAllAndCommit", { n: stageable })
+                : t("panels.commitFiles", { n: status.staged.length })}
         </Button>
-        {status.conflicted.length > 0 && <span className="hint">Resuelve los conflictos primero</span>}
+        {status.conflicted.length > 0 && <span className="hint">{t("panels.resolveFirst")}</span>}
       </form>
     </aside>
   );

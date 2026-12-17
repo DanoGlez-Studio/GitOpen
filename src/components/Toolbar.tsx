@@ -1,13 +1,14 @@
 import { RefObject, useEffect, useRef } from "react";
 import { BranchInfo, PullMode, UndoInfo } from "../api";
+import { Key, number, t } from "../i18n";
 import { undoLabel } from "../undo";
 import { Icon, IconName } from "./icons";
 import { below, IconButton, shortcut, Spinner, useUI } from "./ui";
 
-const PULL_LABEL: Record<PullMode, string> = {
-  ff: "Solo avance rápido (fast-forward)",
-  merge: "Con merge",
-  rebase: "Con rebase",
+const PULL: Record<PullMode, { label: Key; title: Key }> = {
+  ff: { label: "panels.pullFf", title: "panels.pullTitleFf" },
+  merge: { label: "panels.pullMerge", title: "panels.pullTitleMerge" },
+  rebase: { label: "panels.pullRebase", title: "panels.pullTitleRebase" },
 };
 
 interface ToolProps {
@@ -22,10 +23,10 @@ interface ToolProps {
 
 function Tool({ icon, label, title, count = 0, primary, disabled, onClick }: ToolProps) {
   return (
-    <button className={primary ? "tool primary" : "tool"} title={title} aria-label={count ? `${label} (${count})` : label} disabled={disabled} onClick={onClick}>
+    <button className={primary ? "tool primary" : "tool"} title={title} aria-label={count ? `${label} (${number(count)})` : label} disabled={disabled} onClick={onClick}>
       <Icon name={icon} />
       <span className="tool-label">{label}</span>
-      {count > 0 && <span className="tool-badge">{count}</span>}
+      {count > 0 && <span className="tool-badge">{number(count)}</span>}
     </button>
   );
 }
@@ -88,25 +89,25 @@ export function Toolbar(p: Props) {
   }, [p.busy]);
 
   return (
-    <div className="toolbar" role="toolbar" aria-label="Acciones del repositorio">
+    <div className="toolbar" role="toolbar" aria-label={t("panels.toolbar")}>
       <div className="tool-group">
-        <Tool icon="rotate-cw" label="Fetch" title="Traer cambios de todos los remotos" disabled={off || !p.hasRemote} onClick={p.onFetch} />
+        <Tool icon="rotate-cw" label={t("panels.fetch")} title={t("panels.fetchTitle")} disabled={off || !p.hasRemote} onClick={p.onFetch} />
         <div className="split">
           <Tool
             icon="arrow-down-to-line"
-            label="Pull"
+            label={t("panels.pull")}
             count={head?.behind}
-            title={head?.upstream ? `Pull (${PULL_LABEL[p.pullMode].toLowerCase()})` : "La rama no sigue a ninguna rama remota"}
+            title={head?.upstream ? t(PULL[p.pullMode].title) : t("panels.noUpstream")}
             disabled={off || !head?.upstream}
             onClick={p.onPull}
           />
           <Caret
-            label="Opciones de pull"
+            label={t("panels.pullOptions")}
             disabled={off}
             onClick={(e) =>
               ui.menu(below(e.currentTarget), [
-                { heading: "Modo de pull" },
-                ...(Object.keys(PULL_LABEL) as PullMode[]).map((m) => ({ label: PULL_LABEL[m], checked: m === p.pullMode, onClick: () => p.onPullMode(m) })),
+                { heading: t("panels.pullMode") },
+                ...(Object.keys(PULL) as PullMode[]).map((m) => ({ label: t(PULL[m].label), checked: m === p.pullMode, onClick: () => p.onPullMode(m) })),
               ])
             }
           />
@@ -114,21 +115,21 @@ export function Toolbar(p: Props) {
         <div className="split">
           <Tool
             icon="arrow-up-from-line"
-            label="Push"
+            label={t("panels.push")}
             count={ahead}
             primary={pushFirst}
-            title={head?.upstream ? `Push a ${head.upstream}` : "Push (crea la rama en el remoto)"}
+            title={head?.upstream ? t("panels.pushTo", { upstream: head.upstream }) : t("panels.pushNew")}
             disabled={noPush}
             onClick={() => p.onPush(false)}
           />
           <Caret
-            label="Opciones de push"
+            label={t("panels.pushOptions")}
             primary={pushFirst}
             disabled={noPush}
             onClick={(e) =>
               ui.menu(below(e.currentTarget), [
-                { label: "Push", icon: "arrow-up-from-line", onClick: () => p.onPush(false) },
-                { label: "Push forzado (with lease)…", icon: "triangle-alert", danger: true, onClick: () => p.onPush(true) },
+                { label: t("panels.push"), icon: "arrow-up-from-line", onClick: () => p.onPush(false) },
+                { label: t("panels.forcePush"), icon: "triangle-alert", danger: true, onClick: () => p.onPush(true) },
               ])
             }
           />
@@ -136,18 +137,18 @@ export function Toolbar(p: Props) {
       </div>
       <span className="tool-sep" />
       <div className="tool-group">
-        <Tool icon="git-branch" label="Rama" title="Nueva rama desde HEAD" disabled={off || p.unborn} onClick={p.onNewBranch} />
-        <Tool icon="archive" label="Stash" title="Guardar los cambios en un stash" disabled={off || p.changes === 0} onClick={p.onStash} />
-        <Tool icon="archive-restore" label="Pop" title="Aplicar y borrar el último stash" disabled={off || p.stashes === 0} onClick={p.onPop} />
+        <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
+        <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
+        <Tool icon="archive-restore" label={t("panels.pop")} title={t("panels.popTitle")} disabled={off || p.stashes === 0} onClick={p.onPop} />
         <div className="split">
-          <Tool icon="undo-2" label="Deshacer" title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : "No hay nada que deshacer"} disabled={off || !p.undo} onClick={p.onUndo} />
+          <Tool icon="undo-2" label={t("panels.undo")} title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : t("panels.undoNothingTitle")} disabled={off || !p.undo} onClick={p.onUndo} />
           <Caret
-            label="Deshacer y actividad"
+            label={t("panels.undoOptions")}
             disabled={!p.ready}
             onClick={(e) =>
               ui.menu(below(e.currentTarget), [
-                { label: p.undo ? undoLabel(p.undo) : "Nada que deshacer", icon: "undo-2", disabled: off || !p.undo, onClick: p.onUndo },
-                { label: "Ver toda la actividad", icon: "list", onClick: p.onActivity },
+                { label: p.undo ? undoLabel(p.undo) : t("panels.undoNothing"), icon: "undo-2", disabled: off || !p.undo, onClick: p.onUndo },
+                { label: t("panels.activity"), icon: "list", onClick: p.onActivity },
               ])
             }
           />
@@ -169,8 +170,8 @@ export function Toolbar(p: Props) {
             if (e.key === "Enter") p.onJump(e.shiftKey ? -1 : 1);
             if (e.key === "Escape") p.onQuery("");
           }}
-          placeholder="Buscar commits"
-          aria-label="Buscar commits"
+          placeholder={t("panels.search")}
+          aria-label={t("panels.search")}
           spellCheck={false}
         />
         <div className="search-end">
@@ -178,14 +179,14 @@ export function Toolbar(p: Props) {
             <kbd>{shortcut("F")}</kbd>
           ) : (
             <>
-              <span role="status">{p.matches === 0 ? "Nada" : p.matchIndex < 0 ? p.matches : `${p.matchIndex + 1} de ${p.matches}`}</span>
-              <IconButton icon="chevron-up" label="Coincidencia anterior" size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(-1)} />
-              <IconButton icon="chevron-down" label="Coincidencia siguiente" size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(1)} />
+              <span role="status">{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
+              <IconButton icon="chevron-up" label={t("panels.previousMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(-1)} />
+              <IconButton icon="chevron-down" label={t("panels.nextMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(1)} />
             </>
           )}
         </div>
       </div>
-      <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title="Volver a leer el repositorio" aria-label="Volver a leer el repositorio">
+      <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
         <Icon name="refresh-cw" />
       </button>
       {p.busy && <div className="progress" />}

@@ -1,5 +1,6 @@
 import { CSSProperties, ReactNode, useState } from "react";
 import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo } from "../api";
+import { number, t } from "../i18n";
 import { laneColor } from "../lanes";
 import { Icon } from "./icons";
 import { IconButton, Pill, Skeleton, useStored } from "./ui";
@@ -20,7 +21,7 @@ function Section({ id, title, count, children, action }: SectionProps) {
         <button className="side-title" onClick={() => setOpen(!open)} aria-expanded={open}>
           <Icon name="chevron-down" size={12} className={open ? "chevron" : "chevron closed"} />
           {title}
-          <span className="side-count">{count}</span>
+          <span className="side-count">{number(count)}</span>
         </button>
         {action && <IconButton icon="plus" label={action.title} size={20} iconSize={13} onClick={action.onClick} />}
       </div>
@@ -50,10 +51,10 @@ function Swatch({ lane, hollow }: { lane: number | undefined; hollow?: boolean }
 }
 
 function SubmoduleBadge({ s }: { s: SubmoduleInfo }) {
-  if (s.state === "conflicted") return <Pill tone="bad">conflicto</Pill>;
-  if (s.state === "missing") return <Pill>sin descargar</Pill>;
-  if (s.state === "moved") return <Pill tone="warn">otro commit</Pill>;
-  if (s.dirty) return <Pill tone="warn">con cambios</Pill>;
+  if (s.state === "conflicted") return <Pill tone="bad">{t("panels.submoduleConflict")}</Pill>;
+  if (s.state === "missing") return <Pill>{t("panels.submoduleMissing")}</Pill>;
+  if (s.state === "moved") return <Pill tone="warn">{t("panels.submoduleMoved")}</Pill>;
+  if (s.dirty) return <Pill tone="warn">{t("panels.submoduleDirty")}</Pill>;
   return null;
 }
 
@@ -61,11 +62,14 @@ function submoduleTitle(s: SubmoduleInfo): string {
   return [
     s.path,
     s.url,
-    s.checkedOut && `En ${s.checkedOut.slice(0, 7)} (${s.branch ? `rama ${s.branch}` : "HEAD separado"})`,
-    s.state === "moved" && `Este repositorio registra ${s.recorded?.slice(0, 7)}`,
-    s.dirty && "Con cambios sin confirmar dentro",
-    s.looseCommits > 0 && `${s.looseCommits} ${s.looseCommits === 1 ? "commit" : "commits"} sin rama`,
-    s.state === "missing" ? "Doble clic para descargarlo" : "Doble clic para abrirlo en una pestaña",
+    s.checkedOut &&
+      (s.branch
+        ? t("panels.submoduleOnBranch", { sha: s.checkedOut.slice(0, 7), branch: s.branch })
+        : t("panels.submoduleDetached", { sha: s.checkedOut.slice(0, 7) })),
+    s.state === "moved" && s.recorded && t("panels.submoduleRecorded", { sha: s.recorded.slice(0, 7) }),
+    s.dirty && t("panels.submoduleDirtyInside"),
+    s.looseCommits > 0 && t("panels.submoduleLoose", { n: s.looseCommits }),
+    s.state === "missing" ? t("panels.submoduleDownloadHint") : t("panels.submoduleOpenHint"),
   ]
     .filter(Boolean)
     .join("\n");
@@ -115,25 +119,25 @@ export function Sidebar(p: Props) {
         <div className="repo-branch">
           <Icon name="git-branch" size={13} />
           <span title={head?.upstream ? `${info.head} → ${head.upstream}` : undefined}>
-            {info.head ?? <span className="warn-text">HEAD separado</span>}
+            {info.head ?? <span className="warn-text">{t("panels.detachedHead")}</span>}
             {head?.upstream && <span className="muted"> → {head.upstream}</span>}
           </span>
         </div>
         <div className="repo-stats">
-          {info.changedFiles > 0 ? <Pill tone="warn">{info.changedFiles} sin confirmar</Pill> : <Pill>Directorio limpio</Pill>}
-          {p.conflicts > 0 && <Pill tone="bad">{p.conflicts} en conflicto</Pill>}
-          {head && head.ahead > 0 && <Pill><Icon name="arrow-up" size={11} />{head.ahead} por subir</Pill>}
-          {head && head.behind > 0 && <Pill tone="warn"><Icon name="arrow-down" size={11} />{head.behind} por bajar</Pill>}
+          {info.changedFiles > 0 ? <Pill tone="warn">{t("panels.uncommitted", { n: info.changedFiles })}</Pill> : <Pill>{t("panels.clean")}</Pill>}
+          {p.conflicts > 0 && <Pill tone="bad">{t("panels.inConflict", { n: p.conflicts })}</Pill>}
+          {head && head.ahead > 0 && <Pill><Icon name="arrow-up" size={11} />{t("panels.toPush", { n: head.ahead })}</Pill>}
+          {head && head.behind > 0 && <Pill tone="warn"><Icon name="arrow-down" size={11} />{t("panels.toPull", { n: head.behind })}</Pill>}
         </div>
       </div>
 
       <div className="side-filter">
         <Icon name="search" size={13} />
-        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filtrar ramas y etiquetas" aria-label="Filtrar ramas y etiquetas" spellCheck={false} />
+        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("panels.filter")} aria-label={t("panels.filter")} spellCheck={false} />
       </div>
 
       <div className="side-scroll">
-        <Section id="local" title="Ramas locales" count={locals.length} action={{ title: "Nueva rama", onClick: p.onNewBranch }}>
+        <Section id="local" title={t("panels.localBranches")} count={locals.length} action={{ title: t("panels.newBranch"), onClick: p.onNewBranch }}>
           {locals.map((b) => (
             <button
               key={b.name}
@@ -142,18 +146,18 @@ export function Sidebar(p: Props) {
               onClick={() => p.onPick(b.target)}
               onDoubleClick={() => !b.isHead && p.onCheckout(b.name, false)}
               onContextMenu={(e) => p.onBranchMenu(e, b, false)}
-              title={`${b.name}${b.upstream ? ` → ${b.upstream}` : ""}${b.isHead ? "\nRama actual" : "\nDoble clic para cambiar a esta rama"}`}
+              title={`${b.name}${b.upstream ? ` → ${b.upstream}` : ""}${b.isHead ? `\n${t("panels.currentBranch")}` : `\n${t("panels.switchHint")}`}`}
             >
               <Swatch lane={p.laneOf(b.target)} />
               <span className="side-name">{b.name}</span>
-              {b.ahead > 0 && <span className="counter ahead" title="Commits por subir">↑{b.ahead}</span>}
-              {b.behind > 0 && <span className="counter behind" title="Commits por bajar">↓{b.behind}</span>}
+              {b.ahead > 0 && <span className="counter ahead" title={t("panels.commitsToPush")}>↑{number(b.ahead)}</span>}
+              {b.behind > 0 && <span className="counter behind" title={t("panels.commitsToPull")}>↓{number(b.behind)}</span>}
             </button>
           ))}
-          {locals.length === 0 && <div className="side-empty">{f ? "Nada coincide" : "Sin ramas todavía"}</div>}
+          {locals.length === 0 && <div className="side-empty">{f ? t("panels.noMatches") : t("panels.noBranches")}</div>}
         </Section>
 
-        <Section id="remotes" title="Remotos" count={byRemote.size} action={info.remotes.length === 0 ? { title: "Añadir remoto", onClick: p.onAddRemote } : undefined}>
+        <Section id="remotes" title={t("panels.remotes")} count={byRemote.size} action={info.remotes.length === 0 ? { title: t("panels.addRemote"), onClick: p.onAddRemote } : undefined}>
           {[...byRemote.entries()].map(([remote, branches]) => (
             <Remote key={remote} name={remote} onMenu={(e) => p.onRemoteMenu(e, remote)}>
               {branches.map((b) => (
@@ -163,29 +167,29 @@ export function Sidebar(p: Props) {
                   onClick={() => p.onPick(b.target)}
                   onDoubleClick={() => p.onCheckout(b.name, true)}
                   onContextMenu={(e) => p.onBranchMenu(e, b, true)}
-                  title={`${b.name}\nDoble clic para traerla como rama local`}
+                  title={`${b.name}\n${t("panels.trackHint")}`}
                 >
                   <Swatch lane={p.laneOf(b.target)} hollow />
                   <span className="side-name">{b.name.slice(remote.length + 1)}</span>
                 </button>
               ))}
-              {branches.length === 0 && <div className="side-empty">{f ? "Nada coincide" : "Sin ramas (haz fetch)"}</div>}
+              {branches.length === 0 && <div className="side-empty">{f ? t("panels.noMatches") : t("panels.remoteEmpty")}</div>}
             </Remote>
           ))}
-          {byRemote.size === 0 && <div className="side-empty">Sin remotos</div>}
+          {byRemote.size === 0 && <div className="side-empty">{t("panels.noRemotes")}</div>}
         </Section>
 
-        <Section id="stashes" title="Stashes" count={p.stashes.length} action={{ title: "Guardar cambios en un stash", onClick: p.onStash }}>
+        <Section id="stashes" title={t("panels.stashes")} count={p.stashes.length} action={{ title: t("panels.stashChanges"), onClick: p.onStash }}>
           {p.stashes.map((s) => (
             <button key={s.id} className="side-item" onClick={() => p.onPick(s.id)} onContextMenu={(e) => p.onStashMenu(e, s)} title={s.message}>
               <Icon name="archive" size={14} />
               <span className="side-name">{s.message.replace(/^On [^:]+: /, "").replace(/^WIP on [^:]+: /, "WIP: ")}</span>
             </button>
           ))}
-          {p.stashes.length === 0 && <div className="side-empty">Sin stashes</div>}
+          {p.stashes.length === 0 && <div className="side-empty">{t("panels.noStashes")}</div>}
         </Section>
 
-        <Section id="submodules" title="Submódulos" count={submodules.length} action={{ title: "Añadir submódulo", onClick: p.onAddSubmodule }}>
+        <Section id="submodules" title={t("panels.submodules")} count={submodules.length} action={{ title: t("panels.addSubmodule"), onClick: p.onAddSubmodule }}>
           {submodules.map((s) => (
             <button
               key={s.path}
@@ -200,17 +204,17 @@ export function Sidebar(p: Props) {
               <SubmoduleBadge s={s} />
             </button>
           ))}
-          {submodules.length === 0 && <div className="side-empty">{f ? "Nada coincide" : "Sin submódulos"}</div>}
+          {submodules.length === 0 && <div className="side-empty">{f ? t("panels.noMatches") : t("panels.noSubmodules")}</div>}
         </Section>
 
-        <Section id="tags" title="Etiquetas" count={tags.length}>
-          {tags.map((t) => (
-            <button key={t} className="side-item" onContextMenu={(e) => p.onTagMenu(e, t)} onClick={() => p.onPick(`tag:${t}`)}>
+        <Section id="tags" title={t("panels.tags")} count={tags.length}>
+          {tags.map((tag) => (
+            <button key={tag} className="side-item" onContextMenu={(e) => p.onTagMenu(e, tag)} onClick={() => p.onPick(`tag:${tag}`)}>
               <Icon name="tag" size={14} />
-              <span className="side-name">{t}</span>
+              <span className="side-name">{tag}</span>
             </button>
           ))}
-          {tags.length === 0 && <div className="side-empty">{f ? "Nada coincide" : "Sin etiquetas"}</div>}
+          {tags.length === 0 && <div className="side-empty">{f ? t("panels.noMatches") : t("panels.noTags")}</div>}
         </Section>
       </div>
     </aside>

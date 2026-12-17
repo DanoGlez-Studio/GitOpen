@@ -9,17 +9,18 @@ use std::path::Path;
 use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort};
 use serde::Serialize;
 
+use crate::error::{Error, Result};
+
 use crate::graph::{GraphBuilder, GraphRow};
 use crate::submodules;
 
-pub type Result<T> = std::result::Result<T, String>;
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 fn open(path: &str) -> Result<Repository> {
-    Repository::open(path).map_err(|e| format!("No es un repositorio Git: {}", e.message()))
+    Repository::open(path).map_err(|e| Error::new("notARepo").detail(e.message()))
 }
 
 #[derive(Serialize)]

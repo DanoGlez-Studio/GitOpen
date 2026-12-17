@@ -20,6 +20,8 @@ Also read the files in `.claude/rules/`, if there are any: they apply to every a
 - **Undo** lives in `src-tauri/src/undo.rs`. A command that changes the repository and can be taken back runs inside `undo::recorded`, itself inside `submodules::following`. Add its way back to `go_back`, with a round-trip test.
 - **Graph layout** happens in Rust (`src-tauri/src/graph.rs`). The interface only draws the segments it receives. Change the layout there and cover it with a test.
 - **Commands** exposed to the interface live in `src-tauri/src/lib.rs`. Mark them `#[tauri::command(async)]` so they run off the main thread, and run the ones that can take long (reading a repository, the network) through `blocking` so they don't hold up the rest, and keep their TypeScript types in `src/api.ts` in step.
+- **Every text is in Spanish and English**, in `src/i18n/es` and `src/i18n/en`: use `t("area.key")`, `tx` when it has elements inside, and `{ one, other }` with `{n}` for plurals. Never build a sentence by joining pieces. Rust returns error codes, not sentences; their texts are in `errors.ts`.
+- **Words**: in Spanish, commit, push, pull, fetch, merge, rebase, stash, cherry-pick, revert, reset, checkout, HEAD and blame stay in English, and the rest is translated: rama, etiqueta, remoto, preparar (stage), quitar (unstage), descartar (discard), submódulo. Address the user as «tú». In English, use Git's own words and sentence case.
 - The interface must work on macOS, Windows and Linux: no platform-only paths, fonts or shortcuts without a fallback.
 
 - The window has a content security policy (`tauri.conf.json`): no remote content, inline scripts or WebAssembly. Don't loosen it to make a library work.

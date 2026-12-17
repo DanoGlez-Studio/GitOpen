@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
-use crate::git::Result;
+use crate::error::{Error, Result};
 use crate::patch;
 use crate::submodules;
 use crate::worktree::{self, DiffOpts, DiffSource, Gone};
@@ -42,6 +42,10 @@ fn git_command(dir: &str) -> Command {
     cmd
 }
 
+fn no_git(e: std::io::Error) -> Error {
+    Error::new("gitNotFound").detail(e)
+}
+
 fn finish(out: std::process::Output) -> Result<String> {
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
@@ -58,39 +62,35 @@ fn finish(out: std::process::Output) -> Result<String> {
     Err(explain(&msg))
 }
 
-/// A plain-language note before git's own message for the failures people hit most.
-fn explain(msg: &str) -> String {
+/// A code for the failures people hit most, which the interface explains before git's own message.
+fn explain(msg: &str) -> Error {
     if msg.is_empty() {
-        return "git terminó con un error".into();
+        return Error::new("gitFailed");
     }
     let lower = msg.to_lowercase();
-    let note = if lower.contains("not possible to fast-forward") || lower.contains("diverging branches") {
-        Some("Tu rama y la remota han divergido. Elige «Con merge» o «Con rebase» en las opciones de Pull (▾).")
-    } else if lower.contains("could not read username")
-        || lower.contains("authentication failed")
-        || lower.contains("terminal prompts disabled")
-        || lower.contains("permission denied (publickey)")
-    {
-        Some("Git no pudo identificarte en el remoto. Configura un gestor de credenciales (credential helper) o una clave SSH; GitOpen usa la misma configuración que tu terminal.")
-    } else if lower.contains("would be overwritten") || lower.contains("your local changes") {
-        Some("Tienes cambios sin confirmar que chocan con esta operación. Haz commit o guárdalos en un stash antes.")
-    } else if lower.contains("[rejected]") && (lower.contains("fetch first") || lower.contains("non-fast-forward")) {
-        Some("El remoto tiene commits que tú no tienes. Haz Pull primero y vuelve a hacer Push.")
-    } else if lower.contains("conflict") {
-        Some("Hay conflictos. Resuélvelos en «Cambios sin confirmar» y pulsa Continuar, o aborta la operación.")
-    } else if lower.contains("transport 'file' not allowed") {
-        Some("Por seguridad, Git no descarga submódulos desde una carpeta de este equipo. Usa una URL https o ssh, o permítelo en tu configuración (protocol.file.allow).")
-    } else if lower.contains("not our ref") || lower.contains("did not contain") {
-        Some("El remoto del submódulo no tiene el commit que este repositorio espera. Puede que falte subirlo: pídeselo a quien lo cambió.")
-    } else if lower.contains("not a git repository") {
-        Some("Esta carpeta no es un repositorio Git.")
+    let has = |texts: &[&str]| texts.iter().any(|t| lower.contains(t));
+    let code = if has(&["not possible to fast-forward", "diverging branches"]) {
+        "diverged"
+    } else if has(&["could not read username", "authentication failed", "terminal prompts disabled", "permission denied (publickey)"]) {
+        "noCredentials"
+    } else if has(&["would be overwritten", "your local changes"]) {
+        "localChanges"
+    } else if has(&["[rejected]"]) && has(&["fetch first", "non-fast-forward"]) {
+        "pushRejected"
+    } else if has(&["not fully merged"]) {
+        "branchNotMerged"
+    } else if has(&["conflict"]) {
+        "conflicts"
+    } else if has(&["transport 'file' not allowed"]) {
+        "submoduleLocalUrl"
+    } else if has(&["not our ref", "did not contain"]) {
+        "submoduleCommitMissing"
+    } else if has(&["not a git repository"]) {
+        "notARepo"
     } else {
-        None
+        ""
     };
-    match note {
-        Some(n) => format!("{n}\n\n{msg}"),
-        None => msg.to_string(),
-    }
+    Error::new(code).detail(msg)
 }
 
 /// Run `git <args>` in `dir`. On failure the error is git's own message.
@@ -98,7 +98,7 @@ pub fn git(dir: &str, args: &[&str]) -> Result<String> {
     let out = git_command(dir)
         .args(args)
         .output()
-        .map_err(|e| format!("No se pudo ejecutar git ({e}). ¿Está instalado y en el PATH?"))?;
+        .map_err(no_git)?;
     finish(out)
 }
 
@@ -107,9 +107,9 @@ pub(crate) fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String
         .args(args)
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("No se pudo ejecutar git ({e})"))?;
-    child.stdin.take().unwrap().write_all(input).map_err(|e| e.to_string())?;
-    finish(child.wait_with_output().map_err(|e| e.to_string())?)
+        .map_err(no_git)?;
+    child.stdin.take().unwrap().write_all(input).map_err(Error::from)?;
+    finish(child.wait_with_output().map_err(Error::from)?)
 }
 
 /// Run git on some files. Their names are taken literally: "[id].tsx" is a common
@@ -124,7 +124,7 @@ fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<String> {
 
 fn check_ref_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.starts_with('-') {
-        return Err("Nombre no válido".into());
+        return Err("badName".into());
     }
     Ok(())
 }
@@ -250,7 +250,7 @@ pub struct LinePick {
 /// diff on screen: they decide what each hunk is.
 pub fn apply_lines(dir: &str, file: &str, picks: &[LinePick], action: HunkAction, opts: DiffOpts) -> Result<()> {
     if opts.ignore_whitespace {
-        return Err("Con los espacios ignorados, el diff no se puede aplicar por partes. Vuelve a mostrarlos e inténtalo de nuevo.".into());
+        return Err("whitespaceIgnored".into());
     }
     let (source, mut args) = match action {
         HunkAction::Stage => (DiffSource::Unstaged, vec!["apply", "--cached"]),
@@ -269,7 +269,7 @@ pub fn apply_lines(dir: &str, file: &str, picks: &[LinePick], action: HunkAction
 
 pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
     if message.trim().is_empty() {
-        return Err("Escribe un mensaje para el commit".into());
+        return Err("emptyMessage".into());
     }
     let mut args = vec!["commit", "-F", "-"];
     if amend {
@@ -316,7 +316,7 @@ pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
 }
 
 pub fn delete_remote_branch(dir: &str, remote_branch: &str) -> Result<()> {
-    let (remote, branch) = remote_branch.split_once('/').ok_or("Rama remota no válida")?;
+    let (remote, branch) = remote_branch.split_once('/').ok_or("badRemoteBranch")?;
     git(dir, &["push", remote, "--delete", branch]).map(drop)
 }
 
@@ -364,7 +364,7 @@ pub fn sequence(dir: &str, action: &str) -> Result<String> {
         "rebase" => "rebase",
         "cherry-pick" => "cherry-pick",
         "revert" => "revert",
-        _ => return Err("No hay ninguna operación en curso".into()),
+        _ => return Err("nothingInProgress".into()),
     };
     let flag = match action {
         "continue" if cmd == "merge" => {
@@ -374,7 +374,7 @@ pub fn sequence(dir: &str, action: &str) -> Result<String> {
         "continue" => "--continue",
         "skip" if cmd == "rebase" || cmd == "cherry-pick" => "--skip",
         "abort" => "--abort",
-        _ => return Err("Acción no válida".into()),
+        _ => return Err("badAction".into()),
     };
     git(dir, &[cmd, flag])
 }
@@ -386,9 +386,9 @@ pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
     let (flag, missing) = match side {
         "ours" => ("--ours", Gone::Ours),
         "theirs" => ("--theirs", Gone::Theirs),
-        _ => return Err("Acción no válida".into()),
+        _ => return Err("badAction".into()),
     };
-    let repo = git2::Repository::open(dir).map_err(|e| e.message().to_string())?;
+    let repo = git2::Repository::open(dir).map_err(Error::from)?;
     if submodules::in_conflict(&repo, file) {
         return Err(submodules::CONFLICT_HELP.into());
     }
@@ -414,54 +414,54 @@ pub struct RebaseStep {
 /// Run `git rebase -i base` with a prepared todo list: no editor ever opens.
 pub fn interactive_rebase(dir: &str, base: &str, steps: &[RebaseStep]) -> Result<String> {
     if steps.iter().all(|s| s.action == "drop") {
-        return Err("No puedes quitar todos los commits; usa un reset si es lo que quieres".into());
+        return Err("rebaseDropsAll".into());
     }
     if steps.first().map(|s| s.action == "squash" || s.action == "fixup").unwrap_or(false) {
-        return Err("El primer commit no se puede fusionar con uno anterior".into());
+        return Err("rebaseFirstSquash".into());
     }
     let work = std::env::temp_dir().join(format!("gitopen-rebase-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&work).map_err(Error::from)?;
     // Paths for git's shell: forward slashes and single quotes, also on Windows.
     let sh = |p: &std::path::Path| format!("'{}'", p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"));
 
     let mut todo = String::new();
     for (i, step) in steps.iter().enumerate() {
         if step.sha.is_empty() || !step.sha.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("Commit no válido".into());
+            return Err("badCommit".into());
         }
         let verb = match step.action.as_str() {
             "pick" | "reword" => "pick",
             "squash" => "squash",
             "fixup" => "fixup",
             "drop" => "drop",
-            _ => return Err("Acción no válida".into()),
+            _ => return Err("badAction".into()),
         };
         todo.push_str(&format!("{verb} {}\n", step.sha));
         if step.action == "reword" {
             let msg = step.message.as_deref().unwrap_or("").trim();
             if msg.is_empty() {
-                return Err("Falta el mensaje nuevo de un commit".into());
+                return Err("rewordEmpty".into());
             }
             let file = work.join(format!("msg-{i}.txt"));
-            std::fs::write(&file, msg).map_err(|e| e.to_string())?;
+            std::fs::write(&file, msg).map_err(Error::from)?;
             todo.push_str(&format!("exec git commit --amend --allow-empty -q -F {}\n", sh(&file)));
         }
     }
     let todo_file = work.join("todo.txt");
-    std::fs::write(&todo_file, todo).map_err(|e| e.to_string())?;
+    std::fs::write(&todo_file, todo).map_err(Error::from)?;
 
     let out = git_command(dir)
         .env("GIT_SEQUENCE_EDITOR", format!("cp {}", sh(&todo_file)))
         .args(["rebase", "-i", "--autostash", base])
         .output()
-        .map_err(|e| format!("No se pudo ejecutar git ({e})"));
+        .map_err(no_git);
     let _ = std::fs::remove_dir_all(&work);
     finish(out?)
 }
 
 pub fn set_identity(dir: &str, name: &str, email: &str, global: bool) -> Result<()> {
     if name.trim().is_empty() || email.trim().is_empty() {
-        return Err("Escribe un nombre y un correo".into());
+        return Err("identityEmpty".into());
     }
     let scope = if global { "--global" } else { "--local" };
     git(dir, &["config", scope, "user.name", name.trim()])?;
@@ -504,7 +504,7 @@ pub fn pull(dir: &str, mode: &str) -> Result<String> {
 
 /// Push the current branch, setting its upstream on the first push.
 pub fn push(dir: &str, force: bool) -> Result<String> {
-    let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "HEAD está separado: cambia a una rama para hacer push".to_string())?;
+    let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|_| "pushDetached")?;
     let has_upstream = git(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok();
     let mut args = vec!["push"];
     if force {
@@ -516,7 +516,7 @@ pub fn push(dir: &str, force: bool) -> Result<String> {
         remote = if remotes.lines().any(|r| r == "origin") {
             "origin".to_string()
         } else {
-            remotes.lines().next().ok_or("Este repositorio no tiene remotos")?.to_string()
+            remotes.lines().next().ok_or("noRemotes")?.to_string()
         };
         args.extend(["-u", remote.as_str(), branch.as_str()]);
     }
@@ -544,7 +544,7 @@ pub fn stash_save(dir: &str, message: Option<&str>, include_untracked: bool) -> 
     }
     let out = git(dir, &args)?;
     if out.contains("No local changes") {
-        return Err("No hay cambios que guardar".into());
+        return Err("nothingToStash".into());
     }
     Ok(())
 }
@@ -552,7 +552,7 @@ pub fn stash_save(dir: &str, message: Option<&str>, include_untracked: bool) -> 
 pub fn stash_action(dir: &str, action: &str, index: usize) -> Result<String> {
     let action = match action {
         "apply" | "pop" | "drop" => action,
-        _ => return Err("Acción no válida".into()),
+        _ => return Err("badAction".into()),
     };
     git(dir, &["stash", action, &format!("stash@{{{index}}}")])
 }
@@ -560,14 +560,14 @@ pub fn stash_action(dir: &str, action: &str, index: usize) -> Result<String> {
 // --- New repositories --------------------------------------------------------
 
 pub fn clone(url: &str, dest: &str) -> Result<String> {
-    let parent = std::path::Path::new(dest).parent().ok_or("Destino no válido")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = std::path::Path::new(dest).parent().ok_or("badDestination")?;
+    std::fs::create_dir_all(parent).map_err(Error::from)?;
     git(&parent.to_string_lossy(), &["clone", "--", url, dest])?;
     Ok(dest.to_string())
 }
 
 pub fn init(dir: &str) -> Result<()> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(Error::from)?;
     git(dir, &["init", "-q"]).map(drop)
 }
 
@@ -708,7 +708,7 @@ pub(crate) mod tests {
         commit(&d, "main change", false).unwrap();
 
         let err = merge(&d, "feature", false).unwrap_err();
-        assert!(err.starts_with("Hay conflictos"), "{err}");
+        assert_eq!(err, "conflicts");
         let st = working_status(&d).unwrap();
         assert_eq!(st.state, "merge");
         assert_eq!(st.conflicted[0].path, "f.txt");

@@ -1,7 +1,7 @@
 {
   "name": "gitopen",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Free and open-source visual Git client for macOS, Windows and Linux",
   "license": "MIT",
   "repository": {

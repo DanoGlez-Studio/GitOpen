@@ -9,6 +9,7 @@ import { RecentRepo, Welcome } from "./components/Welcome";
 import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
 import { UpdateButton, useUpdateNotice } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
+import { Key, t, useLanguage } from "./i18n";
 import { pickDirectory } from "./pick";
 import "./App.css";
 
@@ -29,7 +30,8 @@ function load<T>(key: string, fallback: T): T {
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-const THEME_LABEL: Record<Theme, string> = { system: "Tema del sistema", light: "Tema claro", dark: "Tema oscuro" };
+const THEMES: Theme[] = ["system", "light", "dark"];
+const THEME_LABEL: Record<Theme, Key> = { system: "app.themeSystem", light: "app.themeLight", dark: "app.themeDark" };
 const THEME_ICON: Record<Theme, IconName> = { system: "monitor", light: "sun", dark: "moon" };
 
 function useTheme(): [Theme, (t: Theme) => void] {
@@ -55,6 +57,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useTheme();
   const ui = useUI();
+  useLanguage();
   useUpdateNotice();
 
   useEffect(() => localStorage.setItem(TABS_KEY, JSON.stringify(tabs)), [tabs]);
@@ -71,20 +74,20 @@ export default function App() {
   }, []);
 
   const pickFolder = async () => {
-    const dir = await pickDirectory("Abrir repositorio");
+    const dir = await pickDirectory(t("app.openRepo"));
     if (dir) openPath(dir);
   };
 
   const initFolder = async () => {
-    const dir = await pickDirectory("Carpeta del nuevo repositorio");
+    const dir = await pickDirectory(t("app.initFolder"));
     if (!dir) return;
     try {
       await api.initRepo(dir);
       openPath(dir);
-      ui.toast("Repositorio creado", "success");
+      ui.toast(t("app.repoCreated"), "success");
     } catch (e) {
       const { note, detail } = splitError(String(e));
-      ui.toast("No se ha podido crear el repositorio", "error", { text: note ?? undefined, detail: detail ?? undefined });
+      ui.toast(t("app.repoNotCreated"), "error", { text: note ?? undefined, detail: detail ?? undefined });
     }
   };
 
@@ -144,33 +147,33 @@ export default function App() {
       <header className="tabbar">
         <div className="brand"><Logo height={22} /></div>
         <div className="tabs">
-          <div className="tab-list" role="tablist" aria-label="Repositorios abiertos" ref={tabList}>
-            {tabs.map((t) => (
+          <div className="tab-list" role="tablist" aria-label={t("app.openRepos")} ref={tabList}>
+            {tabs.map((tab) => (
               <div
-                key={t.path}
+                key={tab.path}
                 className="tab"
                 role="tab"
                 tabIndex={0}
-                aria-selected={t === current}
-                style={{ "--lane": laneColor(t.lane) } as CSSProperties}
-                title={t.path}
-                onClick={() => setActive(t.path)}
+                aria-selected={tab === current}
+                style={{ "--lane": laneColor(tab.lane) } as CSSProperties}
+                title={tab.path}
+                onClick={() => setActive(tab.path)}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
                   e.preventDefault();
-                  setActive(t.path);
+                  setActive(tab.path);
                 }}
               >
                 <span className="tab-dot" />
-                <span className="tab-name">{t.name}</span>
+                <span className="tab-name">{tab.name}</span>
                 <IconButton
                   icon="x"
-                  label={`Cerrar ${t.name}`}
+                  label={t("app.closeTab", { name: tab.name })}
                   size={22}
                   iconSize={13}
                   onClick={(e) => {
                     e.stopPropagation();
-                    closeTab(t.path);
+                    closeTab(tab.path);
                   }}
                 />
               </div>
@@ -179,19 +182,19 @@ export default function App() {
               <span className="tab-line" style={{ transform: `translateX(calc(var(--tab-w) * ${Math.max(currentIndex, 0)}))`, opacity: current ? 1 : 0 }} />
             )}
           </div>
-          <button className="bar-btn" onClick={() => setActive(null)} title="Nueva pestaña" aria-label="Nueva pestaña"><Icon name="plus" /></button>
+          <button className="bar-btn" onClick={() => setActive(null)} title={t("app.newTab")} aria-label={t("app.newTab")}><Icon name="plus" /></button>
         </div>
         <span className="spacer" />
         <UpdateButton />
-        <button className="bar-btn" onClick={() => setSettingsOpen(true)} title={`Ajustes (${shortcut(",")})`} aria-label="Ajustes"><Icon name="sliders" /></button>
+        <button className="bar-btn" onClick={() => setSettingsOpen(true)} title={t("app.settingsShortcut", { keys: shortcut(",") })} aria-label={t("app.settings")}><Icon name="sliders" /></button>
         <button
           className="bar-btn"
-          title={THEME_LABEL[theme]}
-          aria-label={THEME_LABEL[theme]}
+          title={t(THEME_LABEL[theme])}
+          aria-label={t(THEME_LABEL[theme])}
           onClick={(e) =>
             ui.menu(
               below(e.currentTarget, "right"),
-              (Object.keys(THEME_LABEL) as Theme[]).map((t) => ({ label: THEME_LABEL[t], icon: THEME_ICON[t], checked: t === theme, onClick: () => setTheme(t) })),
+              THEMES.map((x) => ({ label: t(THEME_LABEL[x]), icon: THEME_ICON[x], checked: x === theme, onClick: () => setTheme(x) })),
             )
           }
         >
@@ -218,10 +221,10 @@ export default function App() {
           onCloned={(p, submoduleError) => {
             setCloning(false);
             openPath(p);
-            ui.toast("Repositorio clonado", "success");
+            ui.toast(t("app.repoCloned"), "success");
             if (submoduleError) {
               const { note, detail } = splitError(submoduleError);
-              ui.toast("No se pudieron descargar todos los submódulos", "warn", { text: note ?? undefined, detail: detail ?? undefined });
+              ui.toast(t("app.submodulesNotDownloaded"), "warn", { text: note ?? undefined, detail: detail ?? undefined });
             }
           }}
         />
