@@ -1212,6 +1212,7 @@ name = "gitopen"
 version = "0.2.1"
 dependencies = [
  "git2",
+ "libc",
  "serde",
  "serde_json",
  "tauri",

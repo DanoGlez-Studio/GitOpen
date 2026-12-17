@@ -12,6 +12,9 @@ use crate::worktree::{self, DiffSource, Gone};
 
 fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
+    if let Some(path) = crate::env::path() {
+        cmd.env("PATH", path);
+    }
     cmd.arg("-C").arg(dir);
     // The tests' submodules live in local folders, which git refuses to clone by default.
     // Windows converts line endings on checkout, clones included; the tests compare bytes.
