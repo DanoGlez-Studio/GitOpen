@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
+import { pickDirectory } from "../pick";
 import { Modal, Spinner, useStored } from "./ui";
 
 /** Folder name git would pick for a URL: last segment without ".git". */
@@ -20,8 +20,8 @@ export function CloneDialog({ onClose, onCloned }: { onClose: () => void; onClon
   const dest = parent && name ? `${parent.replace(/[\\/]+$/, "")}${sep}${name}` : "";
 
   const choose = async () => {
-    const dir = await open({ directory: true, multiple: false, title: "Carpeta donde clonar" });
-    if (typeof dir === "string") setParent(dir);
+    const dir = await pickDirectory("Carpeta donde clonar");
+    if (dir) setParent(dir);
   };
 
   const clone = async (e: React.FormEvent) => {
