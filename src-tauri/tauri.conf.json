@@ -28,7 +28,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/DanoGlez-Studio/GitOpen/releases/latest/download/latest.json"],
-      "pubkey": "@@PUBKEY@@"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDcwMzc2M0U3QzhBQUFCMTUKUldRVnE2ckk1Mk0zY0xuTG43Tjk0d00zNjZQdTgyQUxQczVYb0Z4NkFlQTQ2cU9wOEpmajMzQjYK"
     }
   },
   "bundle": {
