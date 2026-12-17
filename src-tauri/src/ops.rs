@@ -12,6 +12,9 @@ use crate::worktree::{self, DiffSource, Gone};
 
 fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
+    if let Some(path) = crate::env::path() {
+        cmd.env("PATH", path);
+    }
     cmd.arg("-C").arg(dir);
     // The tests' submodules live in local folders, which git refuses to clone by default.
     // Windows converts line endings on checkout, clones included; the tests compare bytes.
@@ -108,10 +111,14 @@ fn git_stdin(dir: &str, args: &[&str], input: &str) -> Result<String> {
     finish(child.wait_with_output().map_err(|e| e.to_string())?)
 }
 
-fn with_paths<'a>(mut args: Vec<&'a str>, paths: &'a [String]) -> Vec<&'a str> {
-    args.push("--");
-    args.extend(paths.iter().map(String::as_str));
-    args
+/// Run git on some files. Their names are taken literally: "[id].tsx" is a common
+/// name, and as a pattern it would also match, and discard, "i.tsx".
+fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<String> {
+    let literal: Vec<String> = paths.iter().map(|p| format!(":(top,literal){p}")).collect();
+    let mut all = args.to_vec();
+    all.push("--");
+    all.extend(literal.iter().map(String::as_str));
+    git(dir, &all)
 }
 
 fn check_ref_name(name: &str) -> Result<()> {
@@ -124,7 +131,7 @@ fn check_ref_name(name: &str) -> Result<()> {
 // --- Working directory -------------------------------------------------------
 
 pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
-    git(dir, &with_paths(vec!["add", "-A"], paths)).map(drop)
+    git_on(dir, &["add", "-A"], paths).map(drop)
 }
 
 /// Stage everything except other repositories that happen to be inside this one:
@@ -146,9 +153,9 @@ pub fn stage_all(dir: &str) -> Result<()> {
 
 pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
     if worktree::working_status(dir)?.unborn {
-        return git(dir, &with_paths(vec!["rm", "--cached", "-r", "-q"], paths)).map(drop);
+        return git_on(dir, &["rm", "--cached", "-r", "-q"], paths).map(drop);
     }
-    git(dir, &with_paths(vec!["restore", "--staged"], paths)).map(drop)
+    git_on(dir, &["restore", "--staged"], paths).map(drop)
 }
 
 pub fn unstage_all(dir: &str) -> Result<()> {
@@ -174,10 +181,10 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
         .collect();
     let tracked: Vec<String> = paths.iter().filter(|p| !untracked.contains(p)).cloned().collect();
     if !tracked.is_empty() {
-        git(dir, &with_paths(vec!["restore", "--worktree"], &tracked))?;
+        git_on(dir, &["restore", "--worktree"], &tracked)?;
     }
     if !untracked.is_empty() {
-        git(dir, &with_paths(vec!["clean", "-f", "-q"], &untracked))?;
+        git_on(dir, &["clean", "-f", "-q"], &untracked)?;
     }
     for path in subs.iter().filter(|p| !status.unstaged.iter().any(|e| e.path == **p && e.status == "untracked")) {
         submodules::discard(dir, path)?;
@@ -562,6 +569,37 @@ mod tests {
 
         commit(&d, "First, amended", true).unwrap();
         assert_eq!(crate::worktree::head_message(&d).unwrap(), "First, amended");
+    }
+
+    #[test]
+    fn a_name_with_wildcards_is_only_that_file() {
+        let d = repo("literal");
+        // Not "*": Windows doesn't allow it in a file name.
+        let (odd, other) = ("[ab].txt".to_string(), "a.txt");
+        for f in [odd.as_str(), other] {
+            write(&d, f, "base\n");
+        }
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        for f in [odd.as_str(), other] {
+            write(&d, f, "mine\n");
+        }
+        stage(&d, &[odd.clone()]).unwrap();
+        assert_eq!(working_status(&d).unwrap().staged.len(), 1);
+        stage_all(&d).unwrap();
+        unstage(&d, &[odd.clone()]).unwrap();
+        assert_eq!(working_status(&d).unwrap().staged[0].path, other);
+        unstage_all(&d).unwrap();
+        discard(&d, &[odd.clone()]).unwrap();
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&d).join(other)).unwrap(), "mine\n");
+
+        // Untracked files are deleted for good, so here it matters most.
+        for f in ["[xy].log", "x.log"] {
+            write(&d, f, "new\n");
+        }
+        discard(&d, &["[xy].log".into()]).unwrap();
+        assert!(std::path::Path::new(&d).join("x.log").exists());
+        assert!(!std::path::Path::new(&d).join("[xy].log").exists());
     }
 
     #[test]
