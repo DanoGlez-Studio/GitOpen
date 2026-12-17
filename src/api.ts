@@ -99,12 +99,18 @@ export interface SubmoduleChange {
   foreign: boolean;
 }
 
+/** The sides of a conflict as git names them; `conflict.ts` has the names to show. */
+export type ConflictSide = "ours" | "theirs";
+export type GoneSide = ConflictSide | "both";
+
 export interface StatusEntry {
   path: string;
   oldPath: string | null;
   status: EntryStatus;
   /** Set when the entry is a submodule, or (if untracked) another repository inside this one. */
   submodule: SubmoduleChange | null;
+  /** For a conflicted file: the side that doesn't have it, if any. */
+  gone: GoneSide | null;
 }
 
 /** Whether staging an entry does something: always for a file, and for a submodule only if its commit changed. */
@@ -152,6 +158,8 @@ export interface FileDiff {
   /** Set when the path is a submodule; then there are no hunks. */
   submodule: SubmoduleDiff | null;
   conflict: boolean;
+  /** For a conflict: the side that doesn't have the file, if any. */
+  gone: GoneSide | null;
   oldPath: string | null;
   binary: boolean;
   tooLarge: boolean;
@@ -267,7 +275,7 @@ export const api = {
   revert: (path: string, sha: string) => call<SubmoduleFollow>("revert", { path, sha }),
   reset: (path: string, sha: string, mode: ResetMode) => call<SubmoduleFollow>("reset", { path, sha, mode }),
   sequence: (path: string, action: "continue" | "abort" | "skip") => call<SubmoduleFollow>("sequence", { path, action }),
-  resolve: (path: string, file: string, side: "ours" | "theirs") => call("resolve", { path, file, side }),
+  resolve: (path: string, file: string, side: ConflictSide) => call("resolve", { path, file, side }),
 
   createTag: (path: string, name: string, sha: string, message: string | null) =>
     call("create_tag", { path, name, sha, message }),

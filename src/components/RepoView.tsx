@@ -785,6 +785,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             <DiffView
               repo={info.path}
               target={diff}
+              state={status.state}
               version={version}
               onClose={() => setDiff(null)}
               onHunk={(i, action) => {

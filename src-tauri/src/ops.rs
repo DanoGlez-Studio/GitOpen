@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::git::Result;
 use crate::submodules;
-use crate::worktree::{self, DiffSource};
+use crate::worktree::{self, DiffSource, Gone};
 
 fn git_command(dir: &str) -> Command {
     let mut cmd = Command::new("git");
@@ -318,14 +318,26 @@ pub fn sequence(dir: &str, action: &str) -> Result<String> {
     git(dir, &[cmd, flag])
 }
 
-/// Resolve a conflicted file with one side, then mark it resolved.
+/// Resolve a conflicted file with one side, then mark it resolved. `side` is
+/// git's own "ours" or "theirs" (see `Gone`). Keeping a side that doesn't have
+/// the file deletes it.
 pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
-    if git2::Repository::open(dir).is_ok_and(|r| submodules::in_conflict(&r, file)) {
+    let (flag, missing) = match side {
+        "ours" => ("--ours", Gone::Ours),
+        "theirs" => ("--theirs", Gone::Theirs),
+        _ => return Err("Acción no válida".into()),
+    };
+    let repo = git2::Repository::open(dir).map_err(|e| e.message().to_string())?;
+    if submodules::in_conflict(&repo, file) {
         return Err(submodules::CONFLICT_HELP.into());
     }
-    let flag = if side == "theirs" { "--theirs" } else { "--ours" };
-    git(dir, &["checkout", flag, "--", file])?;
-    git(dir, &["add", "--", file]).map(drop)
+    // Literal: "[a].txt" must not match, and delete, "a.txt" too.
+    let path = format!(":(top,literal){file}");
+    if worktree::gone_side(&repo, file).is_some_and(|gone| gone == missing || gone == Gone::Both) {
+        return git(dir, &["rm", "-q", "--", &path]).map(drop);
+    }
+    git(dir, &["checkout", flag, "--", &path])?;
+    git(dir, &["add", "--", &path]).map(drop)
 }
 
 #[derive(Deserialize)]
@@ -636,6 +648,119 @@ mod tests {
         assert!(!crate::history::file_history(&d, "f.txt", 50).unwrap().is_empty());
         delete_tag(&d, "v1").unwrap();
         assert!(create_branch(&d, "-x", None, false).is_err());
+    }
+
+    fn read(dir: &str, file: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(dir).join(file)).unwrap()
+    }
+
+    /// `main` and `feature` (checked out) both change f.txt, so joining them conflicts.
+    fn diverged(name: &str) -> String {
+        let d = repo(name);
+        let save = |text: &str| {
+            write(&d, "f.txt", text);
+            stage_all(&d).unwrap();
+            commit(&d, text.trim(), false).unwrap();
+        };
+        save("base\n");
+        create_branch(&d, "feature", None, true).unwrap();
+        save("feature\n");
+        checkout(&d, "main", false).unwrap();
+        save("main\n");
+        checkout(&d, "feature", false).unwrap();
+        d
+    }
+
+    /// The interface names the sides after the operation (src/conflict.ts): this
+    /// is what each one must hold.
+    #[test]
+    fn each_side_of_a_conflict_holds_what_its_name_says() {
+        type Start = fn(&str) -> Result<String>;
+        let cases: [(&str, Start, &str, &str); 4] = [
+            // Current branch / the branch merged in.
+            ("merge", |d| merge(d, "main", false), "feature\n", "main\n"),
+            // Swapped: the branch rebased onto / your commit.
+            ("rebase", |d| rebase(d, "main"), "main\n", "feature\n"),
+            // Current branch / the commit applied.
+            ("cherry-pick", |d| cherry_pick(d, "main"), "feature\n", "main\n"),
+            // Current branch / the file without the reverted commit.
+            ("revert", |d| revert(d, "main"), "feature\n", "base\n"),
+        ];
+        for (state, start, ours, theirs) in cases {
+            for (side, expected) in [("ours", ours), ("theirs", theirs)] {
+                let d = diverged(&format!("sides-{state}-{side}"));
+                assert!(start(&d).is_err(), "{state} should conflict");
+                let st = working_status(&d).unwrap();
+                assert_eq!((st.state, st.conflicted.len(), st.conflicted[0].gone), (state, 1, None));
+                resolve(&d, "f.txt", side).unwrap();
+                assert_eq!(read(&d, "f.txt"), expected, "{state} {side}");
+                assert!(working_status(&d).unwrap().conflicted.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_a_file_that_one_side_deleted() {
+        // feature changes "[a].txt" and main deletes it; "a.txt" must never be touched.
+        let start = |name: &str| {
+            let d = repo(name);
+            write(&d, "[a].txt", "base\n");
+            write(&d, "a.txt", "other\n");
+            stage_all(&d).unwrap();
+            commit(&d, "base", false).unwrap();
+            create_branch(&d, "feature", None, true).unwrap();
+            write(&d, "[a].txt", "feature\n");
+            stage_all(&d).unwrap();
+            commit(&d, "change", false).unwrap();
+            checkout(&d, "main", false).unwrap();
+            std::fs::remove_file(std::path::Path::new(&d).join("[a].txt")).unwrap();
+            stage_all(&d).unwrap();
+            commit(&d, "delete", false).unwrap();
+            checkout(&d, "feature", false).unwrap();
+            d
+        };
+        for (op, gone, keep, delete) in [("merge", Gone::Theirs, "ours", "theirs"), ("rebase", Gone::Ours, "theirs", "ours")] {
+            for side in [keep, delete] {
+                let d = start(&format!("gone-{op}-{side}"));
+                let stopped = if op == "merge" { merge(&d, "main", false) } else { rebase(&d, "main") };
+                assert!(stopped.is_err());
+                assert_eq!(working_status(&d).unwrap().conflicted[0].gone, Some(gone));
+                assert_eq!(file_diff(&d, DiffSource::Unstaged, "[a].txt", None).unwrap().gone, Some(gone));
+                resolve(&d, "[a].txt", side).unwrap();
+                assert_eq!(std::path::Path::new(&d).join("[a].txt").exists(), side == keep, "{op} {side}");
+                if side == keep {
+                    assert_eq!(read(&d, "[a].txt"), "feature\n");
+                }
+                assert_eq!(read(&d, "a.txt"), "other\n");
+                assert!(working_status(&d).unwrap().conflicted.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_a_file_renamed_differently_on_each_side() {
+        let d = repo("renames");
+        write(&d, "old.txt", "one\ntwo\nthree\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        create_branch(&d, "feature", None, false).unwrap();
+        git(&d, &["mv", "old.txt", "main.txt"]).unwrap();
+        commit(&d, "main name", false).unwrap();
+        checkout(&d, "feature", false).unwrap();
+        git(&d, &["mv", "old.txt", "feature.txt"]).unwrap();
+        commit(&d, "feature name", false).unwrap();
+        assert!(merge(&d, "main", false).is_err());
+
+        let st = working_status(&d).unwrap();
+        let old = st.conflicted.iter().find(|e| e.path == "old.txt").unwrap();
+        assert_eq!(old.gone, Some(Gone::Both));
+        assert!(file_diff(&d, DiffSource::Unstaged, "old.txt", None).unwrap().conflict);
+        for e in &st.conflicted {
+            resolve(&d, &e.path, "ours").unwrap();
+        }
+        assert!(working_status(&d).unwrap().conflicted.is_empty());
+        let exists = |f: &str| std::path::Path::new(&d).join(f).exists();
+        assert!(exists("feature.txt") && !exists("main.txt") && !exists("old.txt"));
     }
 
     #[test]

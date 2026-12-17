@@ -25,6 +25,36 @@ pub struct StatusEntry {
     pub status: &'static str,
     /// Set when the entry is a submodule, or (if untracked) another repository inside this one.
     pub submodule: Option<SubmoduleChange>,
+    /// For a conflicted file: the side that doesn't have it, if any.
+    pub gone: Option<Gone>,
+}
+
+/// The sides of a conflict as git names them. In a rebase "ours" is the branch
+/// being rebased onto and "theirs" the user's own commit, so the interface must
+/// never call them "mine" and "the other one".
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub enum Gone {
+    Ours,
+    Theirs,
+    Both,
+}
+
+/// Which side of the conflict over `file` doesn't have it. `None` if both do,
+/// or if the file isn't in conflict.
+pub fn gone_side(repo: &Repository, file: &str) -> Option<Gone> {
+    let index = repo.index().ok()?;
+    let conflict = index
+        .conflicts()
+        .ok()?
+        .flatten()
+        .find(|c| [&c.our, &c.their, &c.ancestor].into_iter().flatten().any(|e| e.path == file.as_bytes()))?;
+    match (conflict.our, conflict.their) {
+        (Some(_), Some(_)) => None,
+        (None, Some(_)) => Some(Gone::Ours),
+        (Some(_), None) => Some(Gone::Theirs),
+        (None, None) => Some(Gone::Both),
+    }
 }
 
 #[derive(Serialize)]
@@ -69,7 +99,8 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
         let path = e.path().unwrap_or("").to_string();
 
         if s.contains(Status::CONFLICTED) {
-            conflicted.push(StatusEntry { path, old_path: None, status: "conflicted", submodule: None });
+            let gone = gone_side(&repo, &path);
+            conflicted.push(StatusEntry { path, old_path: None, status: "conflicted", submodule: None, gone });
             continue;
         }
 
@@ -96,7 +127,7 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
                 .and_then(|d| d.new_file().path().map(|p| p.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| path.clone());
             let submodule = e.head_to_index().and_then(|d| submodules::change(&repo, &d, false));
-            staged.push(StatusEntry { path: new_path, old_path, status, submodule });
+            staged.push(StatusEntry { path: new_path, old_path, status, submodule, gone: None });
         }
 
         let work = if s.contains(Status::WT_NEW) {
@@ -124,7 +155,7 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
             let submodule = e.index_to_workdir().and_then(|d| submodules::change(&repo, &d, true));
             // Git writes a repository inside this one as a folder, "vendor/lib/".
             let path = if submodule.is_some() { new_path.trim_end_matches('/').to_string() } else { new_path };
-            unstaged.push(StatusEntry { path, old_path, status, submodule });
+            unstaged.push(StatusEntry { path, old_path, status, submodule, gone: None });
         }
     }
 
@@ -185,6 +216,8 @@ pub struct FileDiff {
     /// The file has merge conflicts: `hunks` holds the working file with its
     /// sections marked "<" (ours), ">" (theirs) and "=" (marker lines).
     pub conflict: bool,
+    /// For a conflict: the side that doesn't have the file, if any.
+    pub gone: Option<Gone>,
     pub old_path: Option<String>,
     pub binary: bool,
     /// Too big to show; the hunks are left out.
@@ -239,9 +272,14 @@ fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
 /// The working copy of a conflicted file, with the conflict sections marked.
 fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
     let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
-    let bytes = std::fs::read(workdir.join(file)).map_err(|e| e.to_string())?;
+    let gone = gone_side(repo, file);
+    let full = workdir.join(file);
+    if gone.is_some() && !full.exists() {
+        return Ok(FileDiff { path: file.into(), conflict: true, gone, ..Default::default() });
+    }
+    let bytes = std::fs::read(full).map_err(|e| e.to_string())?;
     if bytes.contains(&0) {
-        return Ok(FileDiff { path: file.into(), conflict: true, binary: true, ..Default::default() });
+        return Ok(FileDiff { path: file.into(), conflict: true, gone, binary: true, ..Default::default() });
     }
     let text = String::from_utf8_lossy(&bytes);
     let (mut lines, mut side, mut conflicts) = (Vec::new(), ' ', 0);
@@ -266,10 +304,16 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
         lines.push(DiffLine { kind: kind.to_string(), old_no: None, new_no: n, text: line.to_string() });
     }
     let too_large = lines.len() > MAX_DIFF_LINES;
-    let header = format!("{conflicts} {}", if conflicts == 1 { "conflicto" } else { "conflictos" });
+    let header = match conflicts {
+        // Nothing to compare: one side deleted the file and the other changed it.
+        0 if gone.is_some() => "Contenido actual del archivo".to_string(),
+        1 => "1 conflicto".to_string(),
+        n => format!("{n} conflictos"),
+    };
     Ok(FileDiff {
         path: file.into(),
         conflict: true,
+        gone,
         too_large,
         hunks: if too_large { vec![] } else { vec![DiffHunk { header, lines }] },
         ..Default::default()

@@ -344,6 +344,9 @@ body.resizing * { pointer-events: none; }
 .ln-base { background: var(--bg-3); }
 .ln-marker { background: var(--bg-3); }
 .ln-marker .ln-text { color: var(--muted); font-weight: 700; }
+.conflict-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.conflict-bar > span:not(.conflict-actions) { color: var(--muted); }
+.conflict-actions { display: inline-flex; gap: 8px; margin-left: auto; }
 .conflict-legend { display: inline-flex; align-items: center; gap: 5px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-left: 6px; }
 .sw.ours { background: #4f9dff66; }
