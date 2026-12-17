@@ -3,15 +3,13 @@
 //! Operations that change the repository or talk to remotes will go through the
 //! user's own `git` binary, so they honour their credentials, SSH keys and hooks.
 
-use std::collections::HashMap;
 use std::path::Path;
 
-use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort};
+use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Tree};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
 
-use crate::graph::{GraphBuilder, GraphRow};
 use crate::submodules;
 
 
@@ -19,7 +17,7 @@ fn err(e: git2::Error) -> Error {
     e.into()
 }
 
-fn open(path: &str) -> Result<Repository> {
+pub(crate) fn open(path: &str) -> Result<Repository> {
     Repository::open(path).map_err(|e| Error::new("notARepo").detail(e.message()))
 }
 
@@ -53,37 +51,6 @@ pub struct RepoInfo {
     pub remote_heads: Vec<Option<String>>,
     pub stashes: usize,
     pub changed_files: usize,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct RefLabel {
-    pub name: String,
-    /// "head" | "local" | "remote" | "tag"
-    pub kind: &'static str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommitRow {
-    pub id: String,
-    pub short_id: String,
-    pub summary: String,
-    pub author: String,
-    pub email: String,
-    /// Seconds since the Unix epoch.
-    pub time: i64,
-    pub parents: Vec<String>,
-    pub refs: Vec<RefLabel>,
-    pub graph: GraphRow,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommitLog {
-    pub commits: Vec<CommitRow>,
-    /// True when the history goes on past the limit.
-    pub truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -226,94 +193,6 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
     })
 }
 
-fn ref_labels(repo: &Repository) -> Result<HashMap<Oid, Vec<RefLabel>>> {
-    let mut map: HashMap<Oid, Vec<RefLabel>> = HashMap::new();
-    let head_branch = repo.head().ok().filter(|h| h.is_branch()).and_then(|h| h.name().ok().map(str::to_string));
-
-    if let Ok(head) = repo.head() {
-        if !head.is_branch() {
-            if let Some(t) = head.target() {
-                map.entry(t).or_default().push(RefLabel { name: "HEAD".into(), kind: "head" });
-            }
-        }
-    }
-
-    for r in repo.references().map_err(err)? {
-        let Ok(r) = r else { continue };
-        let Ok(full) = r.name().map(str::to_string) else { continue };
-        let kind = if r.is_tag() {
-            "tag"
-        } else if r.is_remote() {
-            if full.ends_with("/HEAD") {
-                continue;
-            }
-            "remote"
-        } else if r.is_branch() {
-            if head_branch.as_deref() == Some(full.as_str()) { "head" } else { "local" }
-        } else {
-            continue;
-        };
-        // Annotated tags point at a tag object: label the commit behind it.
-        let Ok(commit) = r.peel_to_commit() else { continue };
-        let name = r.shorthand().unwrap_or(&full).to_string();
-        map.entry(commit.id()).or_default().push(RefLabel { name, kind });
-    }
-
-    let rank = |k: &str| match k {
-        "head" => 0,
-        "local" => 1,
-        "remote" => 2,
-        _ => 3,
-    };
-    for labels in map.values_mut() {
-        labels.sort_by_key(|l| rank(l.kind));
-    }
-    Ok(map)
-}
-
-pub fn commit_log(path: &str, limit: usize) -> Result<CommitLog> {
-    let repo = open(path)?;
-    let mut walk = repo.revwalk().map_err(err)?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME).map_err(err)?;
-
-    // Every branch, remote branch and tag, plus HEAD (which may be detached).
-    let _ = walk.push_head();
-    for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
-        walk.push_glob(glob).map_err(err)?;
-    }
-
-    let labels = ref_labels(&repo)?;
-    let mut graph = GraphBuilder::new();
-    let mut commits = Vec::with_capacity(limit.min(4096));
-    let mut truncated = false;
-
-    for oid in walk {
-        let oid = oid.map_err(err)?;
-        if commits.len() >= limit {
-            truncated = true;
-            break;
-        }
-        let commit = repo.find_commit(oid).map_err(err)?;
-        let parents: Vec<Oid> = commit.parent_ids().collect();
-        let author = commit.author();
-        let id = oid.to_string();
-
-        commits.push(CommitRow {
-            short_id: id[..7].to_string(),
-            summary: commit.summary().ok().flatten().unwrap_or("").to_string(),
-            author: author.name().unwrap_or("").to_string(),
-            email: author.email().unwrap_or("").to_string(),
-            time: commit.time().seconds(),
-            parents: parents.iter().map(Oid::to_string).collect(),
-            refs: labels.get(&oid).cloned().unwrap_or_default(),
-            graph: graph.push(oid, &parents),
-            id,
-        });
-    }
-
-    Ok(CommitLog { commits, truncated })
-}
-
 fn status_name(d: Delta) -> &'static str {
     match d {
         Delta::Added | Delta::Untracked => "added",
@@ -325,16 +204,11 @@ fn status_name(d: Delta) -> &'static str {
     }
 }
 
-pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
-    let repo = open(path)?;
-    let oid = Oid::from_str(id).map_err(err)?;
-    let commit = repo.find_commit(oid).map_err(err)?;
-    let tree = commit.tree().map_err(err)?;
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
-
+/// The files that change from one tree to another, with their renames.
+pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Result<Vec<FileChange>> {
     let mut opts = DiffOptions::new();
     let mut diff = repo
-        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))
+        .diff_tree_to_tree(from, Some(to), Some(&mut opts))
         .map_err(err)?;
     diff.find_similar(None).map_err(err)?;
 
@@ -345,7 +219,7 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
         let path = new_path.clone().or(old_path.clone()).unwrap_or_default().into_owned();
         let renamed = matches!(delta.status(), Delta::Renamed | Delta::Copied);
 
-        let submodule = submodules::change(&repo, &delta, false).is_some();
+        let submodule = submodules::change(repo, &delta, false).is_some();
         let (mut additions, mut deletions) = (0, 0);
         // A submodule's patch is a made-up line with its commit: not worth counting.
         if !submodule {
@@ -365,6 +239,16 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
             submodule,
         });
     }
+    Ok(files)
+}
+
+pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
+    let repo = open(path)?;
+    let oid = Oid::from_str(id).map_err(err)?;
+    let commit = repo.find_commit(oid).map_err(err)?;
+    let tree = commit.tree().map_err(err)?;
+    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+    let files = changed_files(&repo, parent_tree.as_ref(), &tree)?;
 
     let author = commit.author();
     let committer = commit.committer();
@@ -384,6 +268,7 @@ pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log::{RefFilter, commit_log};
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
@@ -444,10 +329,10 @@ mod tests {
         let info = repo_info(path).unwrap();
         assert_eq!((info.remotes, info.remote_heads), (vec!["origin".into(), "upstream".into()], vec![None, Some("team/main".into())]));
 
-        let log = commit_log(path, 100).unwrap();
+        let log = commit_log(path, &RefFilter::default(), None, 0, 100).unwrap();
         let summaries: Vec<_> = log.commits.iter().map(|c| c.summary.as_str()).collect();
         assert_eq!(summaries, ["merge feature", "f2", "f1", "c2", "c1"]);
-        assert!(!log.truncated);
+        assert_eq!(log.total, 5);
 
         let merge = &log.commits[0];
         assert_eq!(merge.parents.len(), 2);
@@ -463,7 +348,8 @@ mod tests {
         assert_eq!(f1.files[0].status, "added");
         assert_eq!(f1.files[0].additions, 1);
 
-        assert_eq!(commit_log(path, 2).unwrap().truncated, true);
+        let two = commit_log(path, &RefFilter::default(), None, 0, 2).unwrap();
+        assert_eq!((two.commits.len(), two.total), (2, 5));
         assert!(repo_info(std::env::temp_dir().to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

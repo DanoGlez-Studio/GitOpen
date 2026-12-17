@@ -5,7 +5,7 @@ const relaunch = vi.fn();
 let finishCommand: () => void;
 vi.mock("@tauri-apps/plugin-updater", () => ({ check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise<void>((r) => (finishCommand = r)) }));
+vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: () => new Promise<void>((r) => (finishCommand = r)) }));
 
 const found = (over = {}) => ({ version: "9.0.0", close: async () => {}, download: vi.fn(async () => {}), install: vi.fn(async () => {}), ...over });
 
@@ -35,7 +35,7 @@ describe("updates", () => {
     expect(update.install).not.toHaveBeenCalled();
 
     await u.downloadUpdate();
-    const push = api.push("/repo", false);
+    const push = api.push("/repo", false, { id: "push", onProgress: () => {} });
     const restart = u.restartIntoUpdate();
     await new Promise((r) => setTimeout(r));
     expect(update.install).not.toHaveBeenCalled();

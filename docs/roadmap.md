@@ -21,15 +21,16 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.6.0 | Deshacer la última acción y ver el reflog | Grande | Hecha, sale en la 0.8.0. Sacar las acciones de `RepoView.tsx` pasa a la 0.14, con el registro de acciones |
 | 0.7.0 | Interfaz en inglés y español | Grande | Hecha, sale en la 0.8.0 |
 | 0.8.0 | Editor de conflictos | Grande | Hecha |
-| 0.9.0 | Imágenes, contenido de stashes, comparar ramas y archivos en árbol | Medio | Pendiente |
-| 0.10.0 | Historial completo y búsqueda avanzada | Medio | Pendiente |
-| 0.11.0 | Progreso y cancelar | Medio | Pendiente |
+| 0.9.0 | Imágenes, contenido de stashes, comparar ramas y archivos en árbol | Medio | Hecha, sale en la 0.11.0 |
+| 0.10.0 | Historial completo y búsqueda avanzada | Medio | Hecha, sale en la 0.11.0 |
+| 0.11.0 | Progreso y cancelar | Medio | Hecha |
 | 0.12.0 | Crear pull requests | Pequeño | Hecha, sale en la 0.8.0 |
 | 0.13.0 | Ver pull requests y su CI | Grande | Pendiente |
 | 0.14.0 | Paleta de comandos y atajos | Medio | Pendiente |
 | 0.15.0 | Arrastrar ramas en el grafo | Medio | Pendiente |
 | 0.16.0 | Worktrees | Medio | Pendiente |
 | 0.17.0 | Git LFS | Medio | Pendiente |
+| 0.18.0 | Chino, portugués y japonés | Medio | Pendiente |
 | 1.0.0 | Estabilizar | Medio | Pendiente |
 
 Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube el último número: `0.4.1`.
@@ -55,7 +56,7 @@ Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube
 - Usa las variables de color de `App.css` y comprueba los temas claro y oscuro.
 - Dos botones visibles de la misma vista no hacen lo mismo. Los menús contextuales y los atajos no cuentan.
 - Todo lo nuevo debe funcionar con teclado y en macOS, Windows y Linux.
-- Textos en español hasta la 0.7. Desde entonces, siempre en los dos idiomas.
+- Textos en español hasta la 0.7. Desde entonces, siempre en español e inglés, y desde la 0.18, en los cinco idiomas.
 
 ### Casos que hay que probar siempre que apliquen
 Repositorio sin commits, HEAD separado, sin remotos, merge o rebase a medias, rutas con espacios, acentos y emojis, archivos con CRLF, archivos que no son UTF-8, archivo sin salto de línea final y repositorio muy grande.
@@ -137,6 +138,7 @@ Es el punto de partida: si el código ha cambiado, ajústalo. Los subchats de un
 | 0.15.0 | Arrastre y destinos válidos en `CommitGraph` | Rust: vista previa de merge y rebase | – |
 | 0.16.0 | Rust: worktrees y tests | Interfaz: lista y diálogos | Revisar lo que supone que `.git` es una carpeta |
 | 0.17.0 | Rust: detectar, seguir y descargar | Interfaz: marcas, avisos y tamaños | – |
+| 0.18.0 | Primero, el sistema de idiomas | Después, un subchat por idioma | Al final, otro distinto revisa cada traducción |
 | 1.0.0 | Pruebas del recorrido completo | Rendimiento | Documentación |
 
 ### Versiones que se pueden hacer a la vez
@@ -152,7 +154,7 @@ Cada una en su sesión y su worktree, nunca dos en la misma carpeta:
 8. 0.13 sola
 9. 0.14 sola: cambia menús y atajos en toda la app
 10. 0.15 y 0.16
-11. 0.17 y después 1.0
+11. 0.17, después 0.18 y después 1.0
 
 Aunque se programen a la vez, se fusionan y publican **en orden de número**. Cuando una entra en `main`, las demás se actualizan, resuelven conflictos y repiten las comprobaciones. La versión se sube justo antes de fusionar, para que dos ramas no choquen por el número.
 
@@ -523,11 +525,33 @@ Si una parte cuesta más explicarla que hacerla, o dos partes necesitan el mismo
 
 ---
 
+## 0.18.0: más idiomas
+
+**Objetivo:** que la mayoría de quienes usan GitHub tengan GitOpen en su idioma.
+
+**Idiomas:** inglés y español, que ya están, más **chino simplificado, portugués de Brasil y japonés**. GitHub no publica qué idioma habla su gente, así que se eligen por los países con más cuentas: Estados Unidos, India, China, Brasil, Reino Unido y Japón. El siguiente sería el alemán.
+
+Va después de la última función para traducir una sola vez, con los textos ya cerrados.
+
+- Una lista única de idiomas (código, nombre en su propio idioma y carpeta). Añadir otro es crear su carpeta y una línea, sin tocar nada más.
+- Se carga solo el idioma en uso, para que la app no crezca con cada uno.
+- El idioma del sistema se reconoce con sus variantes: `zh-Hans`, `zh-CN`, `pt-PT`. El chino tradicional usa inglés mientras no tenga su traducción.
+- Plurales con las formas de cada idioma: chino y japonés tienen una sola.
+- Con cinco idiomas, el selector de Ajustes pasa a ser un desplegable.
+- Un glosario por idioma con los términos de Git que se quedan en inglés, según lo que ya usa el Git traducido.
+- Letra del sistema para chino y japonés, y escribir con su teclado: Intro para elegir un carácter no confirma ni envía nada.
+- Guía corta en `CONTRIBUTING.md` para corregir una traducción o añadir un idioma.
+
+**Hecho cuando:** un test comprueba en los cinco idiomas las claves, las variables y los plurales, las pantallas principales se ven sin textos cortados, y cada traducción la ha revisado alguien distinto de quien la hizo.
+
+---
+
 ## 1.0.0: estable
 
 Sin funciones nuevas. Se publica cuando:
 - No queda ningún fallo conocido que pierda datos.
 - Las acciones principales se han probado en los tres sistemas con la app instalada, no solo en desarrollo.
+- Un commit que libgit2 no sabe leer (fecha o correo mal escritos) no impide abrir el historial ni hace desaparecer su rama.
 - Hay pruebas automáticas del recorrido completo: abrir, preparar, confirmar, rama, conflicto y push a un remoto local.
 - macOS y Windows están firmados, si el usuario decide pagar los certificados. Si no, el README lo explica.
 - Se ha medido y anotado el arranque, la memoria y la apertura de un repositorio de 100.000 commits.

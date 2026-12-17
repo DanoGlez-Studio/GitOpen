@@ -1,23 +1,32 @@
-import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, Task, UndoInfo, WorkingStatus } from "../api";
+import { CompareTarget, branchRef, headRef, tagRef } from "../compare";
 import { CommandError } from "../errors";
 import { commitWebUrl, requestFor } from "../forge";
+import { activeFilter, ALL_BRANCHES, canHide, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
 import { HOSTS } from "../hosts";
 import { Key, t, tx } from "../i18n";
+import { notifyAway } from "../notify";
+import { cancelOperation, follow, inBackground, isCancelled, isInBackground, useOperation } from "../operations";
+import { EMPTY_QUERY, useSearch } from "../search";
 import { undoLabel } from "../undo";
-import { isReading, readRepo } from "../readRepo";
+import { isReading, OnScreen, readRepo, RepoData } from "../readRepo";
 import { ActivityView } from "./ActivityView";
-import { CommitGraph, WIP } from "./CommitGraph";
+import { CommitGraph, GraphView, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel, PanelSkeleton } from "./CommitPanel";
-import { DiffTarget, DiffView } from "./DiffView";
+import { ComparePanel, CompareView, useComparison } from "./CompareView";
+import { DiffTarget, DiffView, inHistory } from "./DiffView";
 import { FileTab, FileView } from "./FileView";
+import { GraphFilter } from "./GraphFilter";
 import { RebaseDialog } from "./RebaseDialog";
+import { SearchView } from "./SearchView";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
+import { restoreLabel, StashPanel } from "./StashPanel";
 import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
-import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
+import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, modKey, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
 
 // CodeMirror is only loaded when there is a conflict to resolve.
@@ -57,7 +66,7 @@ interface News {
 
 interface RepoRead {
   info: RepoInfo;
-  log: CommitLog;
+  log: History;
 }
 
 // Toasts outlive the view that showed them, since each tab mounts its own: they
@@ -75,7 +84,6 @@ interface Props {
 export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const ui = useUI();
   const [info, setInfo] = useState<RepoInfo | null>(null);
-  const [log, setLog] = useState<CommitLog | null>(null);
   const [status, setStatus] = useState<WorkingStatus | null>(null);
   const [stashes, setStashes] = useState<StashEntry[]>([]);
   const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
@@ -85,12 +93,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [diff, setDiff] = useState<DiffTarget | null>(null);
   const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
   const [activity, setActivity] = useState(false);
+  const [comparing, setComparing] = useState<CompareTarget | null>(null);
+  const comparison = useComparison(path, comparing, info);
   const [undoInfo, setUndoInfo] = useState<UndoInfo | null>(null);
   /** The conflicted file where whole versions are chosen, instead of going conflict by conflict. */
   const [wholeFile, setWholeFile] = useState<string | null>(null);
   const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [working, setBusy] = useState<string | null>(null);
+  const operation = useOperation(path);
+  const busy = working ?? operation?.label ?? null;
   const [query, setQuery] = useState("");
   const [matchIndex, setMatchIndex] = useState(0);
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
@@ -103,7 +115,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   onLoadedRef.current = onLoaded;
   const statusKey = useRef("");
   const [fresh, setFresh] = useState<string[]>([]);
-  const last = useRef<RepoRead | null>(null);
+  const [log, reader] = useHistory(path, () => load());
+  const data = useRef<RepoData | null>(null);
+  const read = (): RepoRead | null => data.current && reader.current && { info: data.current.info, log: reader.current };
+  const [refFilter, setRefFilter] = useStored<RefFilter>(`gitopen.graph.${path}`, ALL_BRANCHES);
+  const graphView = useRef<GraphView>({ row: 0, id: null, shift: 0, revealed: null });
+  const search = useSearch(path);
+  const [searching, setSearching] = useState(false);
 
   const mounted = useRef(false);
   useEffect(() => {
@@ -123,58 +141,77 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     return isNew ? info : null;
   }, [path]);
 
+  const onScreen = useRef<() => OnScreen>(null!);
+  onScreen.current = () => ({
+    last: data.current,
+    filter: refFilter,
+    // What is on screen and selected; while searching, everything that was being searched.
+    keep: [graphView.current.id, selected, query && lastOf(reader.current)?.id].filter((id): id is string => !!id && !!commitOf(reader.current, id)),
+  });
+
   const load = useCallback(async (fresh = true) => {
     readUndo();
     try {
-      const [i, l, s, st, subs] = await readRepo(path, fresh);
+      const now = await readRepo(path, fresh, () => onScreen.current());
       // The tab was closed while reading: don't bring it back.
       if (!mounted.current) return false;
-      setInfo(i);
-      setLog(l);
-      setStatus(s);
-      statusKey.current = JSON.stringify(s);
-      setStashes(st);
-      setSubmodules(subs);
+      data.current = now;
+      setInfo(now.info);
+      reader.show(now.history);
+      setStatus(now.status);
+      statusKey.current = JSON.stringify(now.status);
+      setStashes(now.stashes);
+      setSubmodules(now.submodules);
       setError(null);
       setVersion((v) => v + 1);
-      last.current = { info: i, log: l };
-      onLoadedRef.current(i, l.commits.find((c) => c.id === i.headTarget)?.graph.color);
+      onLoadedRef.current(now.info, commitOf(now.history, now.info.headTarget)?.graph.color);
       return true;
     } catch (e) {
       if (mounted.current) setError(String(e));
       return false;
     }
-  }, [path, readUndo]);
+  }, [path, readUndo, reader]);
 
   useEffect(() => {
     load(false);
   }, [load]);
+
+  // Another filter is another graph. `afterFilter` goes to the commit that the one before was hiding.
+  const afterFilter = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data.current) return;
+    load().then(() => {
+      if (afterFilter.current && mounted.current) pickRef.current(afterFilter.current);
+      afterFilter.current = null;
+    });
+  }, [refFilter, load]);
 
   /**
    * Reload, and find out which commits the remote branches have that they didn't in `before`.
    * Null if there are none; undefined if there is no telling (the reload failed, or the tab was closed).
    */
   const loadNews = useCallback(async (before: RepoRead | null): Promise<News | null | undefined> => {
-    const read = await load();
-    const after = last.current;
-    if (!read || !before || !after) return undefined;
+    const done = await load();
+    const after = read();
+    if (!done || !before || !after) return undefined;
     const heads = new Map(before.info.remoteBranches.map((b) => [b.name, b.target]));
     const moved = after.info.remoteBranches.filter((b) => heads.get(b.name) !== b.target);
     // From the new heads back to what was there. A merge or a rebase made by the pull stays out: it is ours.
-    const known = new Set(before.log.commits.map((c) => c.id));
-    const oldest = before.log.truncated ? before.log.commits[before.log.commits.length - 1]?.time ?? 0 : 0;
-    const byId = new Map(after.log.commits.map((c) => [c.id, c]));
+    const known = before.log.index;
+    const oldest = before.log.commits.length < before.log.total ? lastOf(before.log)?.time ?? 0 : 0;
     const found = new Set<string>();
     const queue = moved.map((b) => b.target);
     for (let id = queue.pop(); id; id = queue.pop()) {
-      const c = byId.get(id);
+      const c = commitOf(after.log, id);
       // Older than anything read before: it was beyond the limit of the history, not new.
       if (!c || known.has(id) || found.has(id) || c.time < oldest) continue;
       found.add(id);
       queue.push(...c.parents);
     }
-    if (found.size === 0) return null;
-    const ids = after.log.commits.filter((c) => found.has(c.id)).map((c) => c.id);
+    // They may be in a branch that the graph doesn't show.
+    if (found.size === 0) return moved.length > 0 && isFiltering(after.log.filter) ? undefined : null;
+    const place = after.log.index;
+    const ids = [...found].sort((a, b) => place.get(a)! - place.get(b)!);
     setFresh(ids);
     return { ids, text: t("repo.newCommits", { n: ids.length, where: moved.length === 1 ? moved[0].name : t("repo.severalBranches", { count: moved.length }) }) };
   }, [load]);
@@ -222,11 +259,11 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     if (!hasRemotes) return;
     const timer = setInterval(async () => {
       const minutes = Number(localStorage.getItem("gitopen.autoFetchMinutes") ?? "10");
-      if (!minutes || busyRef.current || Date.now() - lastFetch.current < minutes * 60_000) return;
+      if (!minutes || busyRef.current || isInBackground(path) || Date.now() - lastFetch.current < minutes * 60_000) return;
       lastFetch.current = Date.now();
-      const before = last.current;
+      const before = read();
       try {
-        await api.fetch(path);
+        await inBackground(path, (task) => api.fetch(path, task));
         const news = await loadNews(before);
         if (news && mounted.current) ui.toast(news.text, "info", { text: t("repo.byAutoFetch") });
       } catch {
@@ -235,6 +272,24 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     }, 30_000);
     return () => clearInterval(timer);
   }, [hasRemotes, path, loadNews, ui]);
+
+  // One started here before leaving the tab and coming back: who started it can't reload this view.
+  const left = operation !== null && working === null;
+  const wasLeft = useRef(left);
+  useEffect(() => {
+    if (wasLeft.current && !left) load();
+    wasLeft.current = left;
+  }, [left, load]);
+
+  /** How something the user started ended: a toast, and a notification if they are elsewhere. */
+  const tell = useCallback(
+    (title: string, kind: "success" | "error", options?: ToastOptions) => {
+      ui.toast(title, kind, options);
+      const repo = data.current?.info.name;
+      notifyAway(title, [repo, options?.text].filter((x) => typeof x === "string").join("\n"));
+    },
+    [ui],
+  );
 
   /** Say which submodules moved with the repository, and which could not. */
   const noteSubmodules = useCallback(
@@ -261,19 +316,38 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       try {
         const result = await fn();
         const undo = await readUndo();
-        if (success) ui.toast(success, "success", { actions: undoAction(undo) });
+        if (success) tell(success, "success", { actions: undoAction(undo) });
         if (isFollow(result)) noteSubmodules(result);
         return true;
       } catch (e) {
-        ui.toast(failure, "error", errorToast(e));
+        if (isCancelled(e)) ui.toast(t("sync.cancelled"));
+        else tell(failure, "error", errorToast(e));
         return false;
       } finally {
         setBusy(null);
         await load();
       }
     },
-    [ui, load, noteSubmodules, readUndo],
+    [ui, load, noteSubmodules, readUndo, tell],
   );
+
+  /** `run` for what waits for a remote: with its progress, and it can be cancelled. */
+  const runRemote = (work: (task: Task) => Promise<unknown>, success: string, label: string) => run(() => follow(path, label, work), success, { label });
+
+  /** `runRemote` for what changes the remote, which may have received it before it was cancelled. */
+  const runPush = (work: (task: Task) => Promise<unknown>, success: string, label: string) =>
+    runRemote(
+      (task) =>
+        work(task).catch((e) => {
+          if (isCancelled(e)) {
+            ui.toast(t("sync.mayHaveArrived"), "warn");
+            inBackground(path, (task) => api.fetch(path, task)).then(() => load(), () => {});
+          }
+          throw e;
+        }),
+      success,
+      label,
+    );
 
   const undo = async (info: UndoInfo) => {
     if (
@@ -302,14 +376,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const remoteName = info?.remotes.length === 1 ? info.remotes[0] : t("repo.theRemotes");
 
   const doFetch = async () => {
-    const before = last.current;
-    setBusy(t("repo.fetchingFrom", { remote: remoteName }));
+    const before = read();
+    const label = t("repo.fetchingFrom", { remote: remoteName });
+    setBusy(label);
     try {
-      await api.fetch(path);
+      await follow(path, label, (task) => api.fetch(path, task));
       const news = await loadNews(before);
-      ui.toast(t("repo.fetched"), "success", { text: news ? t("repo.sentence", { text: news.text }) : news === null ? t("repo.noNewCommits") : undefined });
+      tell(t("repo.fetched"), "success", { text: news ? t("repo.sentence", { text: news.text }) : news === null ? t("repo.noNewCommits") : undefined });
     } catch (e) {
-      ui.toast(t("repo.fetchFailed"), "error", errorToast(e));
+      if (isCancelled(e)) ui.toast(t("sync.fetchCancelled"));
+      else tell(t("repo.fetchFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
@@ -317,36 +393,49 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   };
 
   const doPull = async (mode = pullMode) => {
-    const before = last.current;
-    setBusy(t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName }));
+    const before = read();
+    const label = t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName });
+    setBusy(label);
     try {
-      const follow = await api.pull(path, mode);
+      const moved = await follow(path, label, (task) => api.pull(path, mode, task));
       const undo = await readUndo();
       const news = await loadNews(before);
-      ui.toast(t("repo.pulled"), "success", { text: news ? t("repo.sentence", { text: news.text }) : undefined, actions: undoAction(undo) });
-      if (isFollow(follow)) noteSubmodules(follow);
+      tell(t("repo.pulled"), "success", { text: news ? t("repo.sentence", { text: news.text }) : undefined, actions: undoAction(undo) });
+      if (isFollow(moved)) noteSubmodules(moved);
     } catch (e) {
-      ui.toast(t("repo.pullFailed"), "error", errorToast(e));
+      if (isCancelled(e)) ui.toast(t("sync.pullCancelled"), "info", { text: t("sync.pullCancelledText") });
+      else tell(t("repo.pullFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
     }
   };
 
+  /** After cancelling a push: the remote may have received it before that. */
+  const checkPush = async (sha: string, target: string) => {
+    const label = t("sync.checkingPush");
+    setBusy(label);
+    const checked = await follow(path, label, (task) => api.fetch(path, task)).then(() => load(), () => false);
+    const there = data.current?.info.remoteBranches.find((b) => b.name === target)?.target === sha;
+    ui.toast(t("sync.pushCancelled"), checked && !there ? "info" : "warn", { text: !checked ? t("sync.pushUnknown") : there ? t("sync.pushArrived", { target }) : t("sync.pushNotArrived", { target }) });
+  };
+
   const doPush = async (force: boolean) => {
     const ahead = head?.ahead ?? 0;
     const target = head?.upstream;
-    setBusy(t("repo.pushingTo", { remote: target ?? remoteName }));
+    const label = t("repo.pushingTo", { remote: target ?? remoteName });
+    setBusy(label);
     try {
-      await api.push(path, force);
+      await follow(path, label, (task) => api.push(path, force, task));
       // The first push of a branch is usually to propose it.
       const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => void openUrl(request.url) }] : undefined;
-      ui.toast(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
+      tell(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
       return true;
     } catch (e) {
+      if (isCancelled(e) && head) return void (await checkPush(head.target, target ?? `${info?.remotes.includes("origin") ? "origin" : info?.remotes[0]}/${head.name}`));
       const rejected = e instanceof CommandError && e.code === "pushRejected";
       const canPull = rejected && !force && !!target;
-      ui.toast(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
+      tell(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
         ...errorToast(e),
         actions: !canPull
           ? undefined
@@ -393,7 +482,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   // A working-copy diff whose file no longer has changes there closes itself.
   useEffect(() => {
-    if (!diff || diff.source === "commit" || !status) return;
+    if (!diff || inHistory(diff.source) || !status) return;
     const list = diff.source === "staged" ? status.staged : [...status.unstaged, ...status.conflicted];
     if (!list.some((e) => e.path === diff.file)) setDiff(null);
   }, [status, diff]);
@@ -402,13 +491,35 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const conflictCount = status?.conflicted.length ?? 0;
   const lastConflicts = useRef(0);
   useEffect(() => {
-    if (conflictCount > 0 && lastConflicts.current === 0) setSelected(WIP);
+    if (conflictCount > 0 && lastConflicts.current === 0) {
+      setSelected(WIP);
+      setComparing(null);
+    }
     lastConflicts.current = conflictCount;
   }, [conflictCount]);
 
+  // A stash that is gone (popped, dropped) takes its panel and its diff with it.
+  const stashOnShow = !comparing && stashes.some((s) => s.id === selected) ? selected : null;
+  const lastStash = useRef<string | null>(null);
+  useEffect(() => {
+    const id = lastStash.current;
+    lastStash.current = stashOnShow;
+    if (!id || id !== selected || stashes.some((s) => s.id === id)) return;
+    setSelected(null);
+    setDiff((d) => (d?.source === "commit" ? null : d));
+  }, [stashes, stashOnShow, selected]);
+
+  // A branch moved while one of its files is open: show what it is now.
+  useEffect(() => {
+    const now = comparison.data;
+    if (!now) return;
+    setDiff((d) => (d?.source === "compare" && (d.base !== now.base || d.commit !== now.to.id) ? { ...d, base: now.base, commit: now.to.id } : d));
+  }, [comparison.data]);
+
   // --- Search --------------------------------------------------------------
+  const typed = useDeferredValue(query);
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = typed.trim().toLowerCase();
     if (!q || !log) return null;
     return log.commits.filter(
       (c) =>
@@ -418,24 +529,82 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         c.id.startsWith(q) ||
         c.refs.some((r) => r.name.toLowerCase().includes(q)),
     );
-  }, [query, log]);
+  }, [typed, log]);
   const matchSet = useMemo(() => (matches ? new Set(matches.map((c) => c.id)) : null), [matches]);
 
-  const pick = (id: string) => {
-    if (id.startsWith("tag:")) {
-      const tag = id.slice(4);
-      const c = log?.commits.find((c) => c.refs.some((r) => r.kind === "tag" && r.name === tag));
-      if (!c) return;
-      id = c.id;
+  const picks = useRef(0);
+  const [reaching, setReaching] = useState(false);
+  /** Select a commit, or a tag as `tag:name`, and go to it in the graph. What isn't loaded yet is loaded up to there. */
+  const pick = async (target: string) => {
+    const turn = ++picks.current;
+    const latest = () => turn === picks.current && mounted.current;
+    const tag = target.startsWith("tag:") ? `refs/tags/${target.slice(4)}` : null;
+    const choose = (id: string) => {
+      setSelected(id);
+      setComparing(null);
+      if (diff && inHistory(diff.source) && diff.commit !== id) setDiff(null);
+    };
+    if (!tag) choose(target);
+    setReaching(false);
+    if (commitOf(reader.current, target)) return setReveal({ id: target });
+    const slow = setTimeout(() => latest() && setReaching(true), 150);
+    try {
+      const place = await reader.reach(tag ?? target);
+      if (!place || !latest()) return;
+      if (tag) choose(place.id);
+      if (place.shown) setReveal({ id: place.id });
+      else if (isFiltering(filter) && !stashes.some((s) => s.id === place.id))
+        ui.toast(t("history.notShown"), "info", {
+          actions: [{
+            label: t("history.showAndGo"),
+            onClick: () => {
+              afterFilter.current = place.id;
+              setRefFilter(ALL_BRANCHES);
+            },
+          }],
+        });
+    } catch (e) {
+      if (latest()) ui.toast(t("history.jumpFailed"), "error", errorToast(e));
+    } finally {
+      clearTimeout(slow);
+      if (latest()) setReaching(false);
     }
-    setSelected(id);
-    setReveal({ id });
-    if (diff?.source === "commit" && diff.commit !== id) setDiff(null);
   };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
 
   const select = (id: string) => {
+    picks.current++;
+    setReaching(false);
     setSelected(id);
-    if (diff && (id === WIP ? diff.source === "commit" : diff.commit !== id)) setDiff(null);
+    if (diff && (id === WIP ? inHistory(diff.source) : diff.commit !== id)) setDiff(null);
+  };
+
+  // --- Comparing -----------------------------------------------------------
+  const compareHead = info && headRef(info);
+  const compare = (from: string, to: string, mode: CompareTarget["mode"]) => {
+    setDiff(null);
+    setFileView(null);
+    setActivity(false);
+    setComparing({ from, to, mode });
+  };
+
+  /** Two commits, with the oldest first; the current one goes by the name of its branch. */
+  const compareCommits = async (a: string, b: string) => {
+    const turn = ++picks.current;
+    setReaching(false);
+    const name = (id: string) => (id === info?.headTarget && compareHead ? compareHead : id);
+    try {
+      const [from, to] = await api.olderFirst(path, a, b);
+      if (turn === picks.current && mounted.current) compare(name(from), name(to), "direct");
+    } catch (e) {
+      if (mounted.current) ui.toast(t("repo.failed"), "error", errorToast(e));
+    }
+  };
+
+  const compareClick = (id: string) => {
+    if (selected && selected !== id && log?.commits.some((c) => c.id === selected)) compareCommits(selected, id);
+    else select(id);
   };
 
   const jumpMatch = (dir: 1 | -1) => {
@@ -542,9 +711,25 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     return ok && run(() => api.discard(path, entries.map((e) => e.path)), t("repo.discarded"));
   };
 
+  /** Bring one file back from a stash, after asking if that writes over something. */
+  const restoreFile = async (f: StashFile) => {
+    const changed = await api.fileChanged(path, f.path).catch(() => true);
+    if (changed) {
+      const back = await api.canRestore(path, [f.path]).catch(() => false);
+      const ok = await ui.confirm({
+        title: t("inspect.overwriteAsk"),
+        message: <>{tx("inspect.overwriteText", { path: <code>{f.path}</code> })} {back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}</>,
+        confirm: t("inspect.overwrite"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    run(() => api.restoreFile(path, f.commit, f.path), t(f.status === "deleted" ? "inspect.restoredDeleted" : "inspect.restored", { name: f.path.split("/").pop()! }));
+  };
+
   // --- Submodules ----------------------------------------------------------
   const downloadSubmodules = (files: string[]) =>
-    run(() => api.submoduleUpdate(path, files), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), { label: t("repo.downloadingSubmodules") });
+    runRemote((task) => api.submoduleUpdate(path, files, task), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), t("repo.downloadingSubmodules"));
 
   const openSubmodule = (s: SubmoduleInfo) => {
     if (s.state === "missing") downloadSubmodules([s.path]);
@@ -574,7 +759,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     });
     if (!v?.url.trim()) return;
     const dest = v.dest.trim() || repoNameFromUrl(v.url);
-    run(() => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null), t("repo.submoduleAdded", { name: dest }), { label: t("repo.downloadingSubmodule") });
+    runRemote((task) => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null, task), t("repo.submoduleAdded", { name: dest }), t("repo.downloadingSubmodule"));
   };
 
   const removeSubmodule = async (s: SubmoduleInfo) => {
@@ -606,6 +791,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         label: t("repo.viewChanges"),
         disabled: !changed,
         onClick: () => {
+          setComparing(null);
           setSelected(WIP);
           setDiff({ source: "unstaged", file: s.path });
         },
@@ -616,14 +802,14 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         hint: s.recorded?.slice(0, 7),
         disabled: s.state !== "moved" || !s.url,
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleUpdate(path, [s.path]), t("repo.submoduleBack", { name: s.path, sha: s.recorded?.slice(0, 7) ?? "" }), { label: t("repo.updatingSubmodule") });
+          if (await canLeave(s)) runRemote((task) => api.submoduleUpdate(path, [s.path], task), t("repo.submoduleBack", { name: s.path, sha: s.recorded?.slice(0, 7) ?? "" }), t("repo.updatingSubmodule"));
         },
       },
       {
         label: t("repo.updateToLatest"),
         disabled: !s.url || s.state === "conflicted",
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleLatest(path, s.path), t("repo.submoduleLatest", { name: s.path }), { label: t("repo.updatingSubmodule") });
+          if (await canLeave(s)) runRemote((task) => api.submoduleLatest(path, s.path, task), t("repo.submoduleLatest", { name: s.path }), t("repo.updatingSubmodule"));
         },
       },
       "-",
@@ -658,6 +844,24 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     load();
   };
 
+  const filter = info ? activeFilter(refFilter, info) : ALL_BRANCHES;
+
+  /** What the branch's menu says about the graph. */
+  const graphMenu = (b: BranchInfo, remote: boolean): MenuEntry[] => {
+    const ref = refName(b.name, remote);
+    // Its own remote branch would keep the same commits in the graph.
+    const refs = !remote && b.upstream?.endsWith(`/${b.name}`) ? [ref, refName(b.upstream, true)] : [ref];
+    const only = filter.only.length > 0;
+    const own = only ? [ref] : refs;
+    return [
+      isShown(filter, ref)
+        ? { label: t("history.hide"), icon: "filter", disabled: (!remote && b.isHead && !only) || !canHide(filter, ref), onClick: () => setRefFilter(hideRefs(filter, own)) }
+        : { label: t("history.show"), icon: "filter", onClick: () => setRefFilter(showRefs(filter, own)) },
+      { label: t("history.onlyThis"), disabled: only && filter.only.length === 1 && filter.only[0] === ref, onClick: () => setRefFilter({ only: [ref], hidden: [] }) },
+      ...(isFiltering(filter) ? [{ label: t("history.showAll"), onClick: () => setRefFilter(ALL_BRANCHES) }] : []),
+    ];
+  };
+
   const branchMenu = (e: React.MouseEvent, b: BranchInfo, remote: boolean): void => {
     const isHead = !remote && b.isHead;
     const items: MenuEntry[] = [
@@ -666,6 +870,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       { label: t("repo.mergeInto", { from: b.name, into: headName }), icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), t("repo.merged"), { label: t("repo.merging") }) },
       { label: t("repo.rebaseOnto", { branch: headName, onto: b.name }), icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), t("repo.rebased"), { label: t("repo.rebasing") }) },
       "-",
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: isHead || !compareHead, onClick: () => compareHead && compare(compareHead, branchRef(b.name, remote), "contribution") },
       { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(b.name, b.name) },
     ];
     if (!remote) {
@@ -689,7 +894,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         onClick: () => createRequest(b),
       });
     }
-    items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
+    items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-", ...graphMenu(b, remote), "-");
     if (remote) {
       items.push({
         label: t("repo.deleteFromRemote"),
@@ -697,7 +902,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         danger: true,
         onClick: async () => {
           const ok = await ui.confirm({ title: t("repo.deleteRemoteAsk", { name: b.name }), message: t("repo.deleteRemoteText"), confirm: t("repo.delete"), danger: true });
-          if (ok) run(() => api.deleteRemoteBranch(path, b.name), t("repo.remoteDeleted", { name: b.name }), { label: t("repo.deleting") });
+          if (ok) runPush((task) => api.deleteRemoteBranch(path, b.name, task), t("repo.remoteDeleted", { name: b.name }), t("repo.deleting"));
         },
       });
     } else {
@@ -709,7 +914,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const tagMenu = (e: React.MouseEvent, tag: string) => {
     const remote = info?.remotes.includes("origin") ? "origin" : info?.remotes[0];
     ui.menu(e, [
-      { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), t("repo.tagPushed", { name: tag }), { label: t("repo.pushing") }) },
+      { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && runPush((task) => api.pushTag(path, remote, tag, task), t("repo.tagPushed", { name: tag }), t("repo.pushing")) },
+      // From the tag, to see what came after it: a tag is usually behind.
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: !compareHead, onClick: () => compareHead && compare(tagRef(tag), compareHead, "contribution") },
       { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
       { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(tag) },
       "-",
@@ -725,20 +932,18 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     ]);
   };
 
+  const stashAction = async (s: StashEntry, action: "apply" | "pop" | "drop") => {
+    if (action === "drop" && !(await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true }))) return;
+    const done = { apply: "repo.stashApplied", pop: "repo.stashPopped", drop: "repo.stashDropped" } as const;
+    run(() => api.stashAction(path, action, s.id), t(done[action]));
+  };
+
   const stashMenu = (e: React.MouseEvent, s: StashEntry) =>
     ui.menu(e, [
-      { label: t("repo.apply"), icon: "archive-restore", onClick: () => run(() => api.stashAction(path, "apply", s.index), t("repo.stashApplied")) },
-      { label: t("repo.pop"), onClick: () => run(() => api.stashAction(path, "pop", s.index), t("repo.stashPopped")) },
+      { label: t("repo.apply"), icon: "archive-restore", onClick: () => stashAction(s, "apply") },
+      { label: t("repo.pop"), onClick: () => stashAction(s, "pop") },
       "-",
-      {
-        label: t("repo.dropMenu"),
-        icon: "trash-2",
-        danger: true,
-        onClick: async () => {
-          const ok = await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true });
-          if (ok) run(() => api.stashAction(path, "drop", s.index), t("repo.stashDropped"));
-        },
-      },
+      { label: t("repo.dropMenu"), icon: "trash-2", danger: true, onClick: () => stashAction(s, "drop") },
     ]);
 
   const addRemote = async () => {
@@ -778,13 +983,14 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const commitMenu = (e: MenuPoint, c: { id: string; summary: string; parents?: string[] }) => {
     const short = c.id.slice(0, 7);
     const isHead = c.id === info?.headTarget;
-    const parents = c.parents ?? log?.commits.find((x) => x.id === c.id)?.parents ?? [];
+    const parents = c.parents ?? commitOf(log, c.id)?.parents ?? [];
     const url = webUrl(c.id);
     const host = url ? new URL(url).hostname.replace(/^www\./, "") : "";
     ui.menu(e, [
       { label: t("repo.checkoutCommit"), icon: "square-check", hint: t("repo.detached"), disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), t("repo.headAt", { sha: short }), { label: t("repo.switchingShort") }) },
       { label: t("repo.branchHere"), icon: "git-branch", onClick: () => newBranch(c.id, short) },
       { label: t("repo.tagHere"), icon: "tag", onClick: () => newTag(c.id) },
+      { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", hint: t("inspect.compareClick", { key: modKey }), disabled: isHead || !info?.headTarget, onClick: () => info?.headTarget && compareCommits(c.id, info.headTarget) },
       "-",
       ...(isHead
         ? [
@@ -885,13 +1091,14 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     doPush(force);
   };
 
-  const lanes = useMemo(() => new Map(log?.commits.map((c) => [c.id, c.graph.color])), [log]);
   const ready = info !== null && log !== null && status !== null;
 
   const toolbar = (
     <Toolbar
       ready={ready}
       busy={busy}
+      operation={operation}
+      onCancel={() => cancelOperation(path)}
       head={head}
       hasRemote={hasRemotes}
       onBranch={!!info?.head}
@@ -907,12 +1114,14 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onRequest={() => head && createRequest(head)}
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
-      onPop={() => run(() => api.stashAction(path, "pop", 0), t("repo.stashApplied"))}
+      onPop={() => stashes[0] && run(() => api.stashAction(path, "pop", stashes[0].id), t("repo.stashApplied"))}
       undo={undoInfo}
       onUndo={() => undoInfo && undo(undoInfo)}
       onActivity={() => {
         setDiff(null);
         setFileView(null);
+        setComparing(null);
+        setSearching(false);
         setActivity(true);
       }}
       onRefresh={() => run(async () => {}, undefined, { label: t("repo.refreshing") })}
@@ -922,6 +1131,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       matches={matches && matches.length}
       matchIndex={matchIndex}
       onJump={jumpMatch}
+      loaded={log && log.commits.length < log.total ? log.commits.length : null}
+      searching={searching && !diff && !fileView}
+      onSearchAll={() => {
+        // What was typed in the quick search is a good start.
+        if (search.phase === "idle" && query.trim()) search.setQuery({ ...EMPTY_QUERY, ...search.query, message: query.trim() });
+        setDiff(null);
+        setFileView(null);
+        setActivity(false);
+        setSearching(true);
+      }}
     />
   );
 
@@ -974,7 +1193,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   // Uncommitted changes are what you most likely came for, until you choose a commit.
   const showChanges = empty || (wipFiles > 0 && (selected === null || selected === WIP));
   const editable = ({ source, file }: DiffTarget) =>
-    source !== "commit" && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
+    !inHistory(source) && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
   const openNextConflict = (after: string) => {
     const rest = status.conflicted.filter((e) => e.path !== after);
     const next = rest.find((e) => e.path > after) ?? rest[0];
@@ -1023,11 +1242,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           stashes={stashes}
           submodules={submodules}
           conflicts={status.conflicted.length}
-          laneOf={(id) => lanes.get(id)}
+          laneOf={(id) => commitOf(log, id)?.graph.color}
+          inGraph={(branch, remote) => isShown(filter, refName(branch, remote))}
           onPick={pick}
           onCheckout={checkout}
           onBranchMenu={branchMenu}
           onTagMenu={tagMenu}
+          stash={stashOnShow}
           onStashMenu={stashMenu}
           onRemoteMenu={remoteMenu}
           onAddRemote={addRemote}
@@ -1080,6 +1301,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               onTab={(tab) => setFileView({ ...fileView, tab })}
               onClose={() => setFileView(null)}
               onOpenCommit={(c) => {
+                setComparing(null);
                 setSelected(c.id);
                 setDiff({ source: "commit", file: fileView.file, commit: c.id });
               }}
@@ -1107,6 +1329,19 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 if (ok) run(() => api.reset(path, e.id, "keep"), t("repo.returned", { branch: headName, sha: e.shortId }));
               }}
             />
+          ) : comparing ? (
+            <CompareView target={comparing} info={info} state={comparison} onChange={setComparing} onClose={() => setComparing(null)} onPick={pick} />
+          ) : searching ? (
+            <SearchView
+              search={search}
+              selected={selected}
+              onClose={() => setSearching(false)}
+              onOpen={select}
+              onPick={(id) => {
+                setSearching(false);
+                pick(id);
+              }}
+            />
           ) : empty && wipFiles === 0 ? (
             <EmptyState
               title={t("repo.noCommits")}
@@ -1122,15 +1357,19 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             </EmptyState>
           ) : (
             <>
+              <GraphFilter filter={filter} onShowAll={() => setRefFilter(ALL_BRANCHES)} />
               {columns}
               <CommitGraph
-                commits={log.commits}
+                log={log}
+                view={graphView}
+                onNeed={(index) => reader.need(index, (e, retry) => ui.toast(t("history.loadFailed"), "error", { ...errorToast(e), actions: [{ label: t("history.retry"), onClick: retry }] }))}
                 headTarget={info.headTarget}
                 headName={info.head}
                 fresh={fresh}
                 wip={wipFiles > 0 ? { files: wipFiles, conflicts: status.conflicted.length } : null}
-                selected={selected ?? (showChanges ? WIP : null)}
+                selected={selected ?? (showChanges && !comparing && !stashOnShow ? WIP : null)}
                 onSelect={select}
+                onCompare={compareClick}
                 reveal={reveal}
                 matches={matchSet}
                 onCommitMenu={commitMenu}
@@ -1139,12 +1378,35 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 onActivate={activate}
                 key={path}
               />
-              {log.truncated && <div className="history-foot">{t("repo.truncated", { count: log.commits.length })}</div>}
+              {reaching && <div className="history-foot" role="status">{t("history.loading")}</div>}
             </>
           )}
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
-        {showChanges ? (
+        {comparing ? (
+          <ComparePanel
+            target={comparing}
+            state={comparison}
+            activeFile={diff?.source === "compare" ? diff.file : null}
+            onOpenFile={(f, { base, to }) => setDiff({ source: "compare", file: f.path, base, commit: to.id })}
+            onFileMenu={(e, f, { base, to }) => fileMenu(e, f.path, f.submodule, [{ label: t("repo.viewChanges"), onClick: () => setDiff({ source: "compare", file: f.path, base, commit: to.id }) }, "-"])}
+          />
+        ) : stashOnShow ? (
+          <StashPanel
+            key={stashOnShow}
+            repo={info.path}
+            id={stashOnShow}
+            isActive={(f) => diff?.source === "commit" && diff.file === f.path && diff.commit === f.commit}
+            onOpenFile={(f) => setDiff({ source: "commit", file: f.path, commit: f.commit, label: t("inspect.stash") })}
+            onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: restoreLabel(f), icon: "archive-restore", disabled: f.submodule, onClick: () => restoreFile(f) }, "-"])}
+            onRestore={restoreFile}
+            onAction={(action) => {
+              const s = stashes.find((s) => s.id === stashOnShow);
+              if (s) stashAction(s, action);
+            }}
+            onPick={pick}
+          />
+        ) : showChanges ? (
           <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
         ) : selected && selected !== WIP ? (
           <CommitPanel
@@ -1155,7 +1417,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
             onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: t("repo.viewChanges"), onClick: () => setDiff({ source: "commit", file: f.path, commit: selected }) }, "-"])}
             onMenu={(e) => {
-              const c = log.commits.find((x) => x.id === selected);
+              const c = commitOf(log, selected);
               commitMenu(below(e.currentTarget, "right"), c ?? { id: selected, summary: "" });
             }}
           />

@@ -868,7 +868,8 @@ mod tests {
 
         git(&d, &["switch", "-q", "main"]).unwrap();
         git(&d, &["config", "merge.conflictStyle", "zdiff3"]).unwrap();
-        ops::merge(&d, "feature", false).unwrap_err();
+        // The exact reason: failing for another one would look like a merge without conflicts.
+        assert_eq!(ops::merge(&d, "feature", false).unwrap_err(), "conflicts");
 
         let in_conflict = list(&d).unwrap();
         assert!(in_conflict.len() > 120, "{}", in_conflict.len());

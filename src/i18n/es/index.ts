@@ -4,3 +4,6 @@ export { panels } from "./panels";
 export { repo } from "./repo";
 export { errors } from "./errors";
 export { conflict } from "./conflict";
+export { inspect } from "./inspect";
+export { history } from "./history";
+export { sync } from "./sync";

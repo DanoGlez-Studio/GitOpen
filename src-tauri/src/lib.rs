@@ -1,18 +1,27 @@
+mod compare;
 mod conflicts;
 mod env;
 mod error;
 mod git;
 mod graph;
 mod history;
+mod images;
+mod locks;
+mod log;
 mod ops;
 mod patch;
+mod progress;
+mod search;
+mod stash;
 mod submodules;
 mod undo;
 mod worktree;
 
 use error::{Error, Result};
 use ops::{HunkAction, LinePick};
+use progress::Progress;
 use submodules::{Follow, following};
+use tauri::ipc::Channel;
 use undo::{Action, recorded};
 use worktree::{DiffOpts, DiffSource};
 
@@ -25,10 +34,25 @@ use worktree::{DiffOpts, DiffSource};
 //
 // The ones that move HEAD go through `following`, so submodules move with it.
 //
-// The ones that can be undone go through `recorded`, inside `following`.
+// The ones that can be undone go through `recorded`, inside `following`. A pull does
+// both by itself, once it has downloaded the changes.
+//
+// The ones that wait for the network go through `tracked`, around all of that: they
+// report their progress, and `cancel` stops them.
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tauri::async_runtime::spawn_blocking(work).await.map_err(|e| Error::from(e.to_string()))?
+}
+
+async fn tracked<T: Send + 'static>(id: String, channel: Channel<Progress>, work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    let send = move |progress| drop(channel.send(progress));
+    blocking(move || progress::tracked(&id, send, work)).await
+}
+
+/// Stop the operation that the interface started as `id`. False if it is too late.
+#[tauri::command(async)]
+fn cancel(id: String) -> bool {
+    progress::cancel(&id)
 }
 
 #[tauri::command]
@@ -37,8 +61,20 @@ async fn repo_info(path: String) -> Result<git::RepoInfo> {
 }
 
 #[tauri::command]
-async fn commit_log(path: String, limit: Option<usize>) -> Result<git::CommitLog> {
-    blocking(move || git::commit_log(&path, limit.unwrap_or(5000))).await
+async fn commit_log(path: String, filter: Option<log::RefFilter>, refs: Option<String>, from: Option<usize>, count: Option<usize>) -> Result<log::CommitLog> {
+    blocking(move || log::commit_log(&path, &filter.unwrap_or_default(), refs.as_deref(), from.unwrap_or(0), count.unwrap_or(5000))).await
+}
+
+/// Where these commits are in the history, loaded or not.
+#[tauri::command]
+async fn commit_places(path: String, filter: Option<log::RefFilter>, refs: String, targets: Vec<String>) -> Result<Vec<Option<log::Place>>> {
+    blocking(move || log::commit_places(&path, &filter.unwrap_or_default(), &refs, &targets)).await
+}
+
+/// While it is the same, the history and the branches don't need to be read again.
+#[tauri::command]
+async fn refs_state(path: String) -> Result<String> {
+    blocking(move || log::refs_state(&path)).await
 }
 
 #[tauri::command]
@@ -57,19 +93,54 @@ async fn file_diff(
     source: DiffSource,
     file: String,
     commit: Option<String>,
+    base: Option<String>,
     opts: Option<DiffOpts>,
 ) -> Result<worktree::FileDiff> {
-    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), opts.unwrap_or_default())).await
+    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), base.as_deref(), opts.unwrap_or_default())).await
 }
 
 #[tauri::command]
-async fn file_sides(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileSides> {
-    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref())).await
+async fn file_sides(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    base: Option<String>,
+) -> Result<worktree::FileSides> {
+    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref(), base.as_deref())).await
+}
+
+/// The two versions of a file whose diff is better seen than read.
+#[tauri::command]
+async fn file_image(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    base: Option<String>,
+) -> Result<images::ImageSides> {
+    blocking(move || images::sides(&path, source, &file, commit.as_deref(), base.as_deref())).await
+}
+
+/// The commits and files that differ between two branches, tags or commits.
+#[tauri::command]
+async fn compare(path: String, from: String, to: String, mode: compare::Mode) -> Result<compare::Comparison> {
+    blocking(move || compare::compare(&path, &from, &to, mode)).await
+}
+
+#[tauri::command]
+async fn older_first(path: String, a: String, b: String) -> Result<[String; 2]> {
+    blocking(move || compare::older_first(&path, &a, &b)).await
 }
 
 #[tauri::command]
 async fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
     blocking(move || worktree::stash_list(&path)).await
+}
+
+#[tauri::command]
+async fn stash_detail(path: String, id: String) -> Result<stash::StashDetail> {
+    blocking(move || stash::detail(&path, &id)).await
 }
 
 #[tauri::command(async)]
@@ -140,8 +211,8 @@ fn delete_branch(path: String, name: String, force: bool) -> Result<()> {
 }
 
 #[tauri::command]
-async fn delete_remote_branch(path: String, name: String) -> Result<()> {
-    blocking(move || ops::delete_remote_branch(&path, &name)).await
+async fn delete_remote_branch(path: String, name: String, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || ops::delete_remote_branch(&path, &name)).await
 }
 
 #[tauri::command(async)]
@@ -215,23 +286,23 @@ fn delete_tag(path: String, name: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn push_tag(path: String, remote: String, name: String) -> Result<String> {
-    blocking(move || ops::push_tag(&path, &remote, &name)).await
+async fn push_tag(path: String, remote: String, name: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::push_tag(&path, &remote, &name)).await
 }
 
 #[tauri::command]
-async fn fetch(path: String) -> Result<String> {
-    blocking(move || ops::fetch(&path)).await
+async fn fetch(path: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::fetch(&path)).await
 }
 
 #[tauri::command]
-async fn pull(path: String, mode: String) -> Result<Follow> {
-    blocking(move || following(&path, || recorded(&path, Action::Pull, || ops::pull(&path, &mode)))).await
+async fn pull(path: String, mode: String, id: String, channel: Channel<Progress>) -> Result<Follow> {
+    tracked(id, channel, move || ops::pull(&path, &mode)).await
 }
 
 #[tauri::command]
-async fn push(path: String, force: bool) -> Result<String> {
-    blocking(move || ops::push(&path, force)).await
+async fn push(path: String, force: bool, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::push(&path, force)).await
 }
 
 #[tauri::command(async)]
@@ -250,14 +321,28 @@ fn stash_save(path: String, message: Option<String>, include_untracked: bool) ->
 }
 
 #[tauri::command(async)]
-fn stash_action(path: String, action: String, index: usize) -> Result<String> {
-    let run = || ops::stash_action(&path, &action, index);
-    if action == "drop" { recorded(&path, Action::DropStash { index }, run) } else { run() }
+fn stash_action(path: String, action: String, id: String) -> Result<String> {
+    stash::act(&path, &action, &id)
+}
+
+/// Bring one file back from a stash. What it overwrites is protected as in a discard.
+#[tauri::command]
+async fn restore_file(path: String, commit: String, file: String) -> Result<()> {
+    blocking(move || {
+        recorded(&path, Action::Discard { files: vec![file.clone()] }, || ops::restore_file(&path, &commit, &file))
+    })
+    .await
+}
+
+/// Whether writing over this file may lose something.
+#[tauri::command(async)]
+fn file_changed(path: String, file: String) -> Result<bool> {
+    worktree::file_changed(&path, &file)
 }
 
 #[tauri::command]
-async fn clone_repo(url: String, dest: String) -> Result<String> {
-    blocking(move || ops::clone(&url, &dest)).await
+async fn clone_repo(url: String, dest: String, id: String, channel: Channel<Progress>) -> Result<String> {
+    tracked(id, channel, move || ops::clone(&url, &dest)).await
 }
 
 #[tauri::command(async)]
@@ -301,18 +386,18 @@ async fn submodules(path: String) -> Result<Vec<submodules::SubmoduleInfo>> {
 }
 
 #[tauri::command]
-async fn submodule_add(path: String, url: String, dest: String, branch: Option<String>) -> Result<()> {
-    blocking(move || submodules::add(&path, &url, &dest, branch.as_deref())).await
+async fn submodule_add(path: String, url: String, dest: String, branch: Option<String>, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::add(&path, &url, &dest, branch.as_deref())).await
 }
 
 #[tauri::command]
-async fn submodule_update(path: String, files: Vec<String>) -> Result<()> {
-    blocking(move || submodules::update(&path, &files)).await
+async fn submodule_update(path: String, files: Vec<String>, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::update(&path, &files)).await
 }
 
 #[tauri::command]
-async fn submodule_latest(path: String, file: String) -> Result<()> {
-    blocking(move || submodules::latest(&path, &file)).await
+async fn submodule_latest(path: String, file: String, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || submodules::latest(&path, &file)).await
 }
 
 #[tauri::command(async)]
@@ -342,6 +427,22 @@ async fn reflog(path: String, limit: Option<usize>) -> Result<Vec<undo::ReflogEn
     blocking(move || undo::reflog(&path, limit.unwrap_or(500))).await
 }
 
+/// Look for commits in the whole history. The results come with `search_next`.
+#[tauri::command]
+async fn search_start(path: String, query: search::Query) -> Result<u64> {
+    blocking(move || search::start(&path, &query)).await
+}
+
+#[tauri::command]
+async fn search_next(id: u64) -> Result<search::Found> {
+    blocking(move || search::next(id)).await
+}
+
+#[tauri::command(async)]
+fn search_cancel(id: u64) {
+    search::cancel(id)
+}
+
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -354,13 +455,22 @@ fn initial_path() -> Option<String> {
 #[doc(hidden)]
 pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
+        cancel,
         repo_info,
         commit_log,
+        commit_places,
+        refs_state,
         commit_detail,
         working_status,
         file_diff,
         file_sides,
+        file_image,
+        compare,
+        older_first,
         stash_list,
+        stash_detail,
+        restore_file,
+        file_changed,
         head_message,
         stage,
         stage_all,
@@ -412,6 +522,9 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         undo_run,
         can_restore,
         reflog,
+        search_start,
+        search_next,
+        search_cancel,
     ])
 }
 
@@ -420,6 +533,7 @@ pub fn run() {
     env::warm_up();
     with_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

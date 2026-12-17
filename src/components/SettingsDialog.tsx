@@ -4,6 +4,7 @@ import { checkForUpdate, currentVersion, useUpdate } from "../updates";
 import { languageChoice, LangChoice, setLanguage, t } from "../i18n";
 import { remotePage, Service } from "../forge";
 import { HOSTS } from "../hosts";
+import { NOTIFICATIONS } from "../notify";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
 import { AUTO_UPDATE } from "./UpdateNotice";
@@ -138,6 +139,7 @@ function Updates() {
 export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath: string | null; theme: Theme; onTheme: (t: Theme) => void; onClose: () => void }) {
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
+  const [notify, setNotify] = useStored<boolean>(...NOTIFICATIONS);
 
   return (
     <Modal title={t("app.settings")} onClose={onClose} width={520}>
@@ -158,6 +160,10 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
           <h4>{t("app.autoFetch")}</h4>
           <Segmented label={t("app.autoFetch")} value={autoFetch} onChange={setAutoFetch} options={[[0, t("app.never")], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
           <span className="hint">{t("app.autoFetchHint")}</span>
+        </section>
+        <section className="settings-section">
+          <h4>{t("sync.notifications")}</h4>
+          <Checkbox checked={notify} onChange={setNotify}>{t("sync.notifyWhenDone")}</Checkbox>
         </section>
         <section className="settings-section">
           <h4>{t("app.identity")}</h4>

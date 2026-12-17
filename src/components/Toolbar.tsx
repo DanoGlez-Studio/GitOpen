@@ -2,9 +2,11 @@ import { RefObject, useEffect, useRef } from "react";
 import { BranchInfo, PullMode, UndoInfo } from "../api";
 import { Key, number, t } from "../i18n";
 import { Service } from "../forge";
+import { Operation, progressText } from "../operations";
 import { undoLabel } from "../undo";
 import { Icon, IconName } from "./icons";
-import { below, IconButton, shortcut, Spinner, useUI } from "./ui";
+import { ProgressBar } from "./ProgressBar";
+import { below, Button, IconButton, shortcut, Spinner, useUI } from "./ui";
 
 const PULL: Record<PullMode, { label: Key; title: Key }> = {
   ff: { label: "panels.pullFf", title: "panels.pullTitleFf" },
@@ -45,6 +47,9 @@ interface Props {
   ready: boolean;
   /** What is being done, or null. */
   busy: string | null;
+  /** The one waiting for the remote, if that is what is being done. */
+  operation: Operation | null;
+  onCancel: () => void;
   head: BranchInfo | null;
   hasRemote: boolean;
   /** HEAD is on a branch. */
@@ -76,6 +81,10 @@ interface Props {
   /** Position among the matches, from 0; -1 before jumping to one. */
   matchIndex: number;
   onJump: (dir: 1 | -1) => void;
+  /** The quick search only goes through this many commits, if there are more. */
+  loaded: number | null;
+  searching: boolean;
+  onSearchAll: () => void;
 }
 
 export function Toolbar(p: Props) {
@@ -85,6 +94,7 @@ export function Toolbar(p: Props) {
   const ahead = head?.ahead ?? 0;
   const noPush = off || !p.hasRemote || !p.onBranch;
   const pushFirst = ahead > 0 && p.ready;
+  const progress = p.operation?.progress ?? null;
 
   // The text stays while it fades out.
   const lastBusy = useRef("");
@@ -139,7 +149,7 @@ export function Toolbar(p: Props) {
         </div>
       </div>
       <span className="tool-sep" />
-      <div className="tool-group">
+      <div className="tool-group second">
         {p.request && <Tool icon="git-pull-request" label={t(p.request === "gitlab" ? "panels.newMergeRequest" : "panels.newPullRequest")} title={t("panels.newRequestTitle")} disabled={off} onClick={p.onRequest} />}
         <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
         <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
@@ -151,6 +161,15 @@ export function Toolbar(p: Props) {
         {p.busy && <Spinner />}
         <span>{p.busy ?? lastBusy.current}</span>
       </span>
+      {p.operation && (
+        <>
+          {/* Apart from the status, or screen readers would read out every step. */}
+          {progressText(progress) && <span className="tool-progress" title={progress?.transfer ?? undefined}>{progressText(progress)}</span>}
+          {progress?.cancellable !== false && (
+            <Button small className="tool-cancel" disabled={p.operation.cancelling} onClick={p.onCancel}>{t(p.operation.cancelling ? "sync.cancelling" : "sync.cancel")}</Button>
+          )}
+        </>
+      )}
       <span className="spacer" />
       <div className={p.matches === null ? "search" : "search on"} role="search">
         <Icon name="search" size={14} />
@@ -172,17 +191,23 @@ export function Toolbar(p: Props) {
             <kbd>{shortcut("F")}</kbd>
           ) : (
             <>
-              <span role="status">{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
+              <span role="status" title={p.loaded === null ? undefined : t("history.loadedOnly", { count: p.loaded })}>{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
               <IconButton icon="chevron-up" label={t("panels.previousMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(-1)} />
               <IconButton icon="chevron-down" label={t("panels.nextMatch")} size={22} iconSize={13} disabled={!p.matches} onClick={() => p.onJump(1)} />
             </>
           )}
         </div>
       </div>
+      {/* The search has its own way out. */}
+      {!p.searching && (
+        <button className="tool icon-only" onClick={p.onSearchAll} disabled={!p.ready} title={t("history.searchAll")} aria-label={t("history.searchAll")}>
+          <Icon name="filter" />
+        </button>
+      )}
       <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
         <Icon name="refresh-cw" />
       </button>
-      {p.busy && <div className="progress" />}
+      {p.busy && <ProgressBar progress={progress} label={p.busy} />}
     </div>
   );
 }

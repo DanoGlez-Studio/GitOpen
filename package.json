@@ -1,7 +1,7 @@
 {
   "name": "gitopen",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.11.0",
   "description": "Free and open-source visual Git client for macOS, Windows and Linux",
   "license": "MIT",
   "repository": {
@@ -23,6 +23,7 @@
     "@codemirror/view": "^6.44.3",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "~2.9.0",
+    "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",

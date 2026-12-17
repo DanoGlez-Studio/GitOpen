@@ -1,0 +1,33 @@
+// What waits for a remote: its progress, cancelling it, and the notifications.
+export const sync = {
+  percent: "{phase}: {percent} %",
+  count: "{phase}: {n}",
+  enumerating: "Buscando objetos",
+  counting: "Contando objetos",
+  compressing: "Comprimiendo objetos",
+  receiving: "Recibiendo objetos",
+  resolving: "Resolviendo diferencias",
+  unpacking: "Desempaquetando objetos",
+  writing: "Enviando objetos",
+  checking: "Comprobando objetos",
+  updating: "Escribiendo archivos",
+  filtering: "Filtrando contenido",
+
+  cancel: "Cancelar",
+  cancelling: "Cancelando…",
+  cancelled: "Operación cancelada",
+  fetchCancelled: "Fetch cancelado",
+  pullCancelled: "Pull cancelado",
+  pullCancelledText: "Tu rama sigue como estaba.",
+  pushCancelled: "Push cancelado",
+  checkingPush: "Comprobando si el remoto lo ha recibido…",
+  pushArrived: "El remoto ya lo había recibido: {target} tiene tus commits.",
+  pushNotArrived: "Por ahora, {target} no tiene tus commits.",
+  pushUnknown: "Puede que el remoto ya lo hubiera recibido, y no se ha podido comprobar. Haz fetch para saberlo.",
+  mayHaveArrived: "Puede que el remoto ya lo hubiera recibido",
+  cloneCancelled: "Clonado cancelado. Se ha borrado lo que se había descargado.",
+  cloneFailed: "No se ha podido clonar",
+
+  notifications: "Notificaciones",
+  notifyWhenDone: "Avisar al terminar una operación si GitOpen está en segundo plano",
+} as const;

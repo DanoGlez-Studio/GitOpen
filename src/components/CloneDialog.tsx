@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { api } from "../api";
 import { t, tx } from "../i18n";
+import { notifyAway } from "../notify";
+import { cancelOperation, CLONE, follow, isCancelled, progressText, useOperation } from "../operations";
 import { pickDirectory } from "../pick";
 import { Icon } from "./icons";
+import { ProgressBar } from "./ProgressBar";
 import { Button, Checkbox, FieldRow, Modal, splitError, useStored } from "./ui";
 
 /** Folder name git would pick for a URL: last segment without ".git". */
@@ -24,6 +27,10 @@ export function CloneDialog({ onClose, onCloned }: Props) {
   const [step, setStep] = useState<"clone" | "submodules" | null>(null);
   const cloning = step !== null;
   const [error, setError] = useState<string | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  const operation = useOperation(CLONE);
+  const progress = operation?.progress ?? null;
+  const stepLabel = step === "submodules" ? t("app.downloadingSubmodules") : t("app.cloningLong");
 
   const name = repoNameFromUrl(url);
   const sep = parent.includes("\\") ? "\\" : "/";
@@ -39,19 +46,22 @@ export function CloneDialog({ onClose, onCloned }: Props) {
     if (!dest || cloning) return;
     setStep("clone");
     setError(null);
+    setCancelled(false);
     let path: string;
     try {
-      path = await api.cloneRepo(url.trim(), dest);
+      path = await follow(CLONE, t("app.cloning"), (task) => api.cloneRepo(url.trim(), dest, task));
     } catch (err) {
-      setError(String(err));
       setStep(null);
+      if (isCancelled(err)) return setCancelled(true);
+      setError(String(err));
+      notifyAway(t("sync.cloneFailed"), name);
       return;
     }
     // A separate step: if a submodule fails, the repository is still there to open.
     if (submodules) {
       setStep("submodules");
       try {
-        await api.submoduleUpdate(path);
+        await follow(CLONE, t("app.downloadingSubmodules"), (task) => api.submoduleUpdate(path, [], task));
       } catch (err) {
         return onCloned(path, String(err));
       }
@@ -88,15 +98,19 @@ export function CloneDialog({ onClose, onCloned }: Props) {
           <Checkbox checked={submodules} onChange={setSubmodules} disabled={cloning}>{t("app.cloneSubmodules")}</Checkbox>
           {cloning && (
             <div className="clone-progress" role="status">
-              <div className="progress" />
-              <span className="hint">{step === "submodules" ? t("app.downloadingSubmodules") : t("app.cloningLong")}</span>
+              <ProgressBar progress={progress} label={stepLabel} />
+              <span className="hint">{stepLabel}</span>
             </div>
           )}
+          {progressText(progress) && <span className="hint clone-phase">{progressText(progress)}{progress?.transfer && <span className="mono">{progress.transfer}</span>}</span>}
+          {cancelled && <span className="hint" role="status">{t("sync.cloneCancelled")}</span>}
           {detail && <pre className="error-block" role="alert">{detail}</pre>}
           {note && (detail ? <span className="hint">{note}</span> : <div className="notice bad" role="alert"><Icon name="triangle-alert" size={14} /><span>{note}</span></div>)}
         </div>
         <div className="modal-actions">
-          <Button onClick={onClose} disabled={cloning}>{t("app.cancel")}</Button>
+          <Button onClick={cloning ? () => cancelOperation(CLONE) : onClose} disabled={cloning && (!operation || operation.cancelling || progress?.cancellable === false)}>
+            {t(operation?.cancelling ? "sync.cancelling" : "sync.cancel")}
+          </Button>
           <Button type="submit" variant="primary" disabled={!dest} loading={cloning}>{cloning ? t("app.cloning") : t("app.clone")}</Button>
         </div>
       </form>

@@ -1,0 +1,71 @@
+import type { Same } from "..";
+import type { inspect as spanish } from "../es/inspect";
+
+// Lists of files, images, what a stash holds, and comparisons.
+export const inspect: Same<typeof spanish> = {
+  // Lists of files
+  asTree: "Show as folders",
+  files: "Changed files",
+  stageFolder: "Stage the whole folder",
+  unstageFolder: "Unstage the whole folder",
+  discardFolder: "Discard the changes in the folder",
+  discardFolderMenu: "Discard the changes in the folder…",
+
+  // Images
+  before: "Before",
+  after: "After",
+  added: "New",
+  deleted: "Deleted",
+  dimensions: "{width} × {height} px",
+  bytes: { one: "{n} byte", other: "{n} bytes" },
+  kilobytes: "{size} KB",
+  megabytes: "{size} MB",
+  notAnImage: "This version is not an image",
+  imageBroken: "This image can't be shown: it is damaged or its format is not supported",
+  imageError: "Can't show the image",
+  imageMode: "How to compare the images",
+  sideBySide: "Side by side",
+  overlaid: "Overlaid",
+  divider: "Divider between before and after",
+  svgMode: "Show the SVG as",
+  asImage: "Image",
+  asText: "Text",
+
+  // Stashes
+  stash: "Stash",
+  stashError: "Couldn't read the stash",
+  branch: "Branch",
+  date: "Date",
+  madeOn: "Made on",
+  noBranch: "No branch (detached HEAD)",
+  stashEmpty: "This stash has no files.",
+  restore: "Restore this file",
+  restoreDeleted: "Delete this file, as in the stash",
+  overwriteAsk: "Replace your version of the file?",
+  overwriteText: "{path} has uncommitted changes. The version in the stash will replace it.",
+  overwrite: "Replace",
+  restored: "{name} restored",
+  restoredDeleted: "{name} deleted, as in the stash",
+
+  // Comparisons
+  compare: "Compare",
+  compareWith: "Compare with {name}",
+  compareClick: "or {key}+click another",
+  from: "From",
+  to: "To",
+  swap: "Swap the sides",
+  compareMode: "What to compare",
+  contribution: "What this branch brings",
+  direct: "Direct difference",
+  contributionHint: "What {to} has changed since it split from {from}, at {base}.",
+  directHint: "Everything that changes from {from} to {to}, as they are now.",
+  noAncestor: "{from} and {to} have no commit in common, so only the direct difference can be shown.",
+  compareError: "Couldn't compare",
+  commitsOnlyIn: { one: "{n} commit only in {name}", other: "{n} commits only in {name}" },
+  firstCommitsOnlyIn: "The latest {n} commits only in {name}",
+  noCommitsOnlyIn: "{name} has no commits that aren't in {other}",
+  sameTitle: "No differences",
+  sameText: "{from} and {to} point to the same commit.",
+  nothingNew: "{to} brings nothing that isn't already in {from}. Try swapping the sides.",
+  sameFiles: "The files are the same.",
+};

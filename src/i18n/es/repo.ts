@@ -218,7 +218,6 @@ export const repo = {
   returned: "{branch} vuelve a {sha}",
   noCommits: "Todavía no hay commits",
   noCommitsText: "Crea o copia archivos en la carpeta del repositorio. Aparecerán en Cambios sin confirmar y podrás hacer el primer commit.",
-  truncated: "Se muestran los {count} commits más recientes.",
   undone: "{action}: hecho",
   chooseCommit: "Elige un commit para ver sus cambios.",
   rebaseStopped: "El rebase no ha terminado",

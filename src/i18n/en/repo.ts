@@ -221,7 +221,6 @@ export const repo: Same<typeof spanish> = {
   returned: "{branch} is back at {sha}",
   noCommits: "No commits yet",
   noCommitsText: "Create or copy files into the repository's folder. They will show up in Uncommitted changes, and you can make the first commit.",
-  truncated: "Showing the {count} most recent commits.",
   undone: "{action}: done",
   chooseCommit: "Choose a commit to see its changes.",
   rebaseStopped: "The rebase hasn't finished",

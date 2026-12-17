@@ -13,7 +13,8 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
-use crate::ops::git;
+use crate::ops::{self, git};
+use crate::progress;
 
 /// Mode git gives a submodule in its trees and index.
 const GITLINK: u32 = 0o160000;
@@ -255,12 +256,14 @@ pub fn add(dir: &str, url: &str, path: &str, branch: Option<&str>) -> Result<()>
     if url.is_empty() || path.is_empty() {
         return Err("submoduleEmpty".into());
     }
-    let mut args = vec!["submodule", "add"];
+    let mut args = vec!["submodule", "add", "--progress"];
     if let Some(b) = branch.map(str::trim).filter(|b| !b.is_empty()) {
         args.extend(["-b", b]);
     }
     args.extend(["--", url, path]);
-    git(&root_of(dir)?, &args).map(drop)
+    // Cancelled, it could leave the submodule listed but not added.
+    progress::no_way_back()?;
+    progress::git(&root_of(dir)?, &args).map(drop)
 }
 
 /// Download the given submodules (all of them if `paths` is empty), with the
@@ -273,22 +276,72 @@ pub fn update(dir: &str, paths: &[String]) -> Result<()> {
     // One at a time: given them all, git stops at the first it can't download.
     let failed: Vec<(String, Error)> = targets
         .filter_map(|s| {
-            let e = git(&root, &["submodule", "update", "--init", "--recursive", "--", &s.path]).err()?;
+            let e = download(dir, &root, &s).err()?;
             Some((s.path, e))
         })
         .collect();
+    if let Some((_, e)) = failed.iter().find(|(_, e)| *e == progress::CANCELLED || *e == "cancelledLeftovers") {
+        return Err(e.clone());
+    }
     // They usually fail for the same reason, such as the credentials.
     let Some((_, first)) = failed.first() else { return Ok(()) };
     let all: Vec<String> = failed.iter().map(|(path, e)| format!("{path}: {}", e.text())).collect();
     Err(Error::new(first.code).detail(all.join("\n\n")))
 }
 
+/// Bring one submodule to its recorded commit. What can be cancelled is the download,
+/// and not moving one that is already here to another commit.
+fn download(dir: &str, root: &str, s: &SubmoduleInfo) -> Result<()> {
+    let args = ["submodule", "update", "--progress", "--init", "--recursive", "--", &s.path];
+    let folder = Path::new(root).join(&s.path);
+    if s.state != State::Missing {
+        let recorded = s.recorded.as_deref().and_then(|id| Oid::from_str(id).ok());
+        if recorded.is_some_and(|id| Repository::open(&folder).is_ok_and(|r| r.find_commit(id).is_err())) {
+            fetch(&folder)?;
+        }
+        return progress::in_one_go(|| progress::git(root, &args)).map(drop);
+    }
+    // Git keeps its repository here, also from an earlier download.
+    let stored = Repository::open(dir)?.path().join("modules").join(&s.name);
+    let is_empty = !folder.exists() || std::fs::read_dir(&folder).is_ok_and(|mut d| d.next().is_none());
+    if stored.exists() || !is_empty {
+        return progress::in_one_go(|| progress::git(root, &args)).map(drop);
+    }
+    let settings = ["url", "active"].map(|key| format!("submodule.{}.{key}", s.name));
+    let new_settings: Vec<&String> = settings.iter().filter(|key| git(root, &["config", "--local", "--get", key]).is_err()).collect();
+    let result = progress::git(root, &args);
+    if result.as_ref().is_err_and(|e| *e == progress::CANCELLED) {
+        // As it was: with its URL in the settings, it would be downloaded by itself later on.
+        for key in new_settings {
+            let _ = git(root, &["config", "--local", "--unset", key]);
+        }
+        if !(ops::clear(&folder, false) & ops::clear(&stored, true)) {
+            return Err(Error::new("cancelledLeftovers").with("path", &s.path));
+        }
+    }
+    result.map(drop)
+}
+
+/// Ahead of `git submodule update`, which then finds everything here. If it fails, that
+/// command has another way to get the commit, and explains the error better.
+fn fetch(sub: &Path) -> Result<()> {
+    match progress::git(&sub.to_string_lossy(), &["fetch", "--progress"]) {
+        Err(e) if e == progress::CANCELLED => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Move a submodule to the latest commit of its remote branch.
 pub fn latest(dir: &str, path: &str) -> Result<()> {
     let root = root_of(dir)?;
-    git(&root, &["submodule", "update", "--init", "--remote", "--", path])?;
+    let sub = sub_dir(&root, path);
+    if Repository::open(&sub).is_ok() {
+        fetch(Path::new(&sub))?;
+    }
+    progress::no_way_back()?;
+    progress::git(&root, &["submodule", "update", "--progress", "--init", "--remote", "--", path])?;
     // The submodules inside it go where its new commit says, not to their own latest.
-    git(&sub_dir(&root, path), &["submodule", "update", "--init", "--recursive"]).map(drop)
+    progress::git(&sub, &["submodule", "update", "--progress", "--init", "--recursive"]).map(drop)
 }
 
 /// Take a submodule out of the repository, leaving the removal staged. Its own
@@ -665,17 +718,17 @@ mod tests {
         assert_eq!(st.unstaged.len(), 1);
         assert_eq!(st.unstaged[0].submodule, Some(change));
 
-        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert!(d.known && d.change.dirty && d.removed.is_empty());
         assert_eq!(d.added.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["a.txt: two"]);
 
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None, None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.to.as_ref(), d.change.dirty), (Some(&s.v2), false));
         ops::unstage(&s.app, &["vendor/my lib".into()]).unwrap();
 
         let next = git(&s.app, &["rev-parse", "next"]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next), DiffOpts::default()).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next), None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.from, d.change.to), (Some(s.v1.clone()), Some(s.v2.clone())));
         let files = crate::git::commit_detail(&s.app, &next).unwrap().files;
         assert!(files[0].submodule && files[0].additions == 0);
@@ -787,11 +840,52 @@ mod tests {
         assert_eq!((info.state, info.checked_out), (State::Conflicted, Some(v3.clone())));
         let conflicted: Vec<_> = working_status(&s.app).unwrap().conflicted.into_iter().map(|e| e.path).collect();
         assert_eq!(conflicted, ["readme.txt", "vendor/my lib"]);
-        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).err().unwrap(), CONFLICT_HELP);
+        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, None, DiffOpts::default()).err().unwrap(), CONFLICT_HELP);
         assert_eq!(ops::resolve(&s.app, "vendor/my lib", "ours").unwrap_err(), CONFLICT_HELP);
         ops::resolve(&s.app, "readme.txt", "ours").unwrap();
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();
         ops::sequence(&s.app, "continue").unwrap();
         assert_eq!((only(&s.app).state, only(&s.app).recorded), (State::Current, Some(v3)));
+    }
+
+    /// Cancelling a download leaves the submodule as it was, so it can be tried again.
+    #[test]
+    fn a_cancelled_download_can_be_tried_again() {
+        let s = setup("cancel");
+        let copy = format!("{}-copy", s.app);
+        ops::clone(&s.app, &copy).unwrap();
+        let state = || list(&copy).unwrap()[0].state;
+        let settings = || git(&copy, &["config", "--local", "--list"]).unwrap();
+        let silent = crate::progress::tests::Silent::new();
+        let listed = std::fs::read_to_string(Path::new(&copy).join(".gitmodules")).unwrap();
+        git(&copy, &["config", "-f", ".gitmodules", "submodule.vendor/my lib.url", &silent.url]).unwrap();
+        let before = settings();
+
+        let dir = copy.clone();
+        assert_eq!(silent.cancels("submodule", move || update(&dir, &[])).unwrap_err(), progress::CANCELLED);
+        assert_eq!(state(), State::Missing);
+        assert_eq!(settings(), before);
+        assert!(!Path::new(&copy).join(".git/modules/vendor/my lib").exists());
+
+        write(&copy, ".gitmodules", &listed);
+        update(&copy, &[]).unwrap();
+        assert_eq!(state(), State::Current);
+
+        // One that is here: what is cancelled is the download of its new commit.
+        let sub = sub_dir(&copy, "vendor/my lib");
+        let before = head_id(&Repository::open(&sub).unwrap());
+        save(&s.lib, "a.txt", "three\n");
+        let v3 = git(&s.lib, &["rev-parse", "HEAD"]).unwrap();
+        git(&copy, &["update-index", "--cacheinfo", &format!("160000,{v3},vendor/my lib")]).unwrap();
+        git(&sub, &["remote", "set-url", "origin", &silent.url]).unwrap();
+        for latest_too in [false, true] {
+            let dir = copy.clone();
+            let work = move || if latest_too { latest(&dir, "vendor/my lib") } else { update(&dir, &[]) };
+            assert_eq!(silent.cancels("submodule", work).unwrap_err(), progress::CANCELLED);
+            assert_eq!(head_id(&Repository::open(&sub).unwrap()), before);
+        }
+        git(&sub, &["remote", "set-url", "origin", &s.lib]).unwrap();
+        update(&copy, &[]).unwrap();
+        assert_eq!(state(), State::Current);
     }
 }
