@@ -1,4 +1,5 @@
 import { CommitBrief, relativeTime, SubmoduleDiff } from "../api";
+import { Button, Pill } from "./ui";
 
 const commits = (n: number) => `${n} ${n === 1 ? "commit" : "commits"}`;
 
@@ -37,7 +38,7 @@ export function SubmoduleDiffView({ diff, onOpen }: { diff: SubmoduleDiff; onOpe
   return (
     <div className="sub-diff">
       <div className="sub-diff-head">
-        <span className="sub-tag">{diff.foreign ? "otro repositorio" : "submódulo"}</span>
+        <Pill tone="accent">{diff.foreign ? "otro repositorio" : "submódulo"}</Pill>
         <span className="mono selectable">
           {diff.foreign ? <>En {to ?? "ningún commit"}</>
             : !from ? <>Se añade en {to}</>
@@ -46,7 +47,7 @@ export function SubmoduleDiffView({ diff, onOpen }: { diff: SubmoduleDiff; onOpe
             : <>{from} → {to}</>}
         </span>
         <span className="spacer" />
-        {onOpen && <button className="btn small" onClick={onOpen}>Abrir en una pestaña</button>}
+        {onOpen && <Button small onClick={onOpen}>Abrir en una pestaña</Button>}
       </div>
       {direction && <p className={direction.warn ? "warn-text" : undefined}>{direction.text}</p>}
       {diff.foreign && (

@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { api, RepoInfo } from "./api";
 import { CloneDialog } from "./components/CloneDialog";
+import { Icon, IconName } from "./components/icons";
+import { Logo } from "./components/Logo";
 import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
-import { useStored, useUI } from "./components/ui";
+import { RecentRepo, Welcome } from "./components/Welcome";
+import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
+import { laneColor } from "./lanes";
 import { pickDirectory } from "./pick";
 import "./App.css";
 
-interface Tab {
-  path: string;
-  name: string;
-}
+type Tab = RecentRepo;
 
 const TABS_KEY = "gitopen.tabs";
 const RECENT_KEY = "gitopen.recent";
@@ -27,8 +28,8 @@ function load<T>(key: string, fallback: T): T {
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-const THEME_LABEL: Record<Theme, string> = { system: "Tema del sistema", dark: "Tema oscuro", light: "Tema claro" };
-const THEME_ICON: Record<Theme, string> = { system: "◐", dark: "☾", light: "☀" };
+const THEME_LABEL: Record<Theme, string> = { system: "Tema del sistema", light: "Tema claro", dark: "Tema oscuro" };
+const THEME_ICON: Record<Theme, IconName> = { system: "monitor", light: "sun", dark: "moon" };
 
 function useTheme(): [Theme, (t: Theme) => void] {
   const [theme, setTheme] = useStored<Theme>("gitopen.theme", "system");
@@ -80,7 +81,8 @@ export default function App() {
       openPath(dir);
       ui.toast("Repositorio creado", "success");
     } catch (e) {
-      ui.toast(String(e), "error");
+      const { note, detail } = splitError(String(e));
+      ui.toast("No se ha podido crear el repositorio", "error", { text: note ?? undefined, detail: detail ?? undefined });
     }
   };
 
@@ -93,7 +95,8 @@ export default function App() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
-        setSettingsOpen(true);
+        // Not on top of another dialog: it would take the focus behind it.
+        if (!document.querySelector(".overlay:not(.ghost)")) setSettingsOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -111,9 +114,10 @@ export default function App() {
 
   // Once a repo loads, remember it. The tab may have been opened on a subfolder:
   // switch it to the repo root so the same repo never gets two tabs.
-  const onLoaded = useCallback((opened: string, info: RepoInfo) => {
-    const tab = { path: info.path, name: info.name };
+  const onLoaded = useCallback((opened: string, info: RepoInfo, lane: number | undefined) => {
+    const tab = { path: info.path, name: info.name, lane };
     setRecent((r) => [tab, ...r.filter((x) => x.path !== info.path)].slice(0, 12));
+    setTabs((t) => (t.some((x) => x.path === info.path && x.lane !== lane) ? t.map((x) => (x.path === info.path ? tab : x)) : t));
     if (opened !== info.path) {
       setTabs((t) => {
         const others = t.filter((x) => x.path !== opened && x.path !== info.path);
@@ -126,95 +130,83 @@ export default function App() {
   }, []);
 
   const current = tabs.find((t) => t.path === active) ?? null;
+  const currentIndex = current ? tabs.indexOf(current) : -1;
+
+  const tabList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabList.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active]);
 
   return (
     <div className="app">
       <header className="tabbar">
-        <div className="brand">GitOpen</div>
+        <div className="brand"><Logo height={22} /></div>
         <div className="tabs">
-          {tabs.map((t) => (
-            <div key={t.path} className={`tab${t.path === current?.path ? " active" : ""}`} onClick={() => setActive(t.path)} title={t.path}>
-              <span>{t.name}</span>
-              <button
-                className="tab-close"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(t.path);
+          <div className="tab-list" role="tablist" aria-label="Repositorios abiertos" ref={tabList}>
+            {tabs.map((t) => (
+              <div
+                key={t.path}
+                className="tab"
+                role="tab"
+                tabIndex={0}
+                aria-selected={t === current}
+                style={{ "--lane": laneColor(t.lane) } as CSSProperties}
+                title={t.path}
+                onClick={() => setActive(t.path)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                  e.preventDefault();
+                  setActive(t.path);
                 }}
-                aria-label={`Cerrar ${t.name}`}
               >
-                ×
-              </button>
-            </div>
-          ))}
-          <button className="tab-new" onClick={() => setActive(null)} title="Nueva pestaña" aria-label="Nueva pestaña">+</button>
+                <span className="tab-dot" />
+                <span className="tab-name">{t.name}</span>
+                <IconButton
+                  icon="x"
+                  label={`Cerrar ${t.name}`}
+                  size={22}
+                  iconSize={13}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(t.path);
+                  }}
+                />
+              </div>
+            ))}
+            {tabs.length > 0 && (
+              <span className="tab-line" style={{ transform: `translateX(calc(var(--tab-w) * ${Math.max(currentIndex, 0)}))`, opacity: current ? 1 : 0 }} />
+            )}
+          </div>
+          <button className="bar-btn" onClick={() => setActive(null)} title="Nueva pestaña" aria-label="Nueva pestaña"><Icon name="plus" /></button>
         </div>
         <span className="spacer" />
-        <button className="theme-btn" onClick={() => setSettingsOpen(true)} title="Ajustes (⌘,)" aria-label="Ajustes">
-          ⚙
-        </button>
+        <button className="bar-btn" onClick={() => setSettingsOpen(true)} title={`Ajustes (${shortcut(",")})`} aria-label="Ajustes"><Icon name="sliders" /></button>
         <button
-          className="theme-btn"
+          className="bar-btn"
           title={THEME_LABEL[theme]}
           aria-label={THEME_LABEL[theme]}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
+          onClick={(e) =>
             ui.menu(
-              { clientX: r.right - 200, clientY: r.bottom + 4 },
-              (Object.keys(THEME_LABEL) as Theme[]).map((t) => ({ label: `${t === theme ? "✓ " : "   "}${THEME_LABEL[t]}`, onClick: () => setTheme(t) })),
-            );
-          }}
+              below(e.currentTarget, "right"),
+              (Object.keys(THEME_LABEL) as Theme[]).map((t) => ({ label: THEME_LABEL[t], icon: THEME_ICON[t], checked: t === theme, onClick: () => setTheme(t) })),
+            )
+          }
         >
-          {THEME_ICON[theme]}
+          <Icon name={THEME_ICON[theme]} />
         </button>
       </header>
 
       {current ? (
-        <RepoView key={current.path} path={current.path} onLoaded={(info) => onLoaded(current.path, info)} onOpenRepo={openPath} />
+        <RepoView key={current.path} path={current.path} onLoaded={(info, lane) => onLoaded(current.path, info, lane)} onOpenRepo={openPath} />
       ) : (
-        <div className="welcome">
-          <h1>GitOpen</h1>
-          <p className="muted">Un cliente de Git visual y libre.</p>
-          <div className="welcome-actions">
-            <button className="welcome-card" onClick={pickFolder}>
-              <span className="welcome-icon">📂</span>
-              <strong>Abrir</strong>
-              <span className="muted small">Un repositorio de tu equipo · ⌘O</span>
-            </button>
-            <button className="welcome-card" onClick={() => setCloning(true)}>
-              <span className="welcome-icon">⤓</span>
-              <strong>Clonar</strong>
-              <span className="muted small">Desde GitHub, GitLab o cualquier URL</span>
-            </button>
-            <button className="welcome-card" onClick={initFolder}>
-              <span className="welcome-icon">✦</span>
-              <strong>Iniciar</strong>
-              <span className="muted small">Un repositorio nuevo en una carpeta</span>
-            </button>
-          </div>
-          {recent.length > 0 && (
-            <div className="recent">
-              <h2>Recientes</h2>
-              {recent.map((r) => (
-                <div key={r.path} className="recent-item" onClick={() => openPath(r.path)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && openPath(r.path)}>
-                  <span className="recent-name">{r.name}</span>
-                  <span className="recent-path">{r.path}</span>
-                  <button
-                    className="recent-remove"
-                    title="Quitar de recientes"
-                    aria-label={`Quitar ${r.name} de recientes`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRecent((all) => all.filter((x) => x.path !== r.path));
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        <Welcome
+          recent={recent}
+          onOpen={pickFolder}
+          onClone={() => setCloning(true)}
+          onInit={initFolder}
+          onOpenRecent={openPath}
+          onForget={(path) => setRecent((all) => all.filter((x) => x.path !== path))}
+        />
       )}
       {settingsOpen && <SettingsDialog repoPath={current?.path ?? null} theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
       {cloning && (
@@ -224,7 +216,10 @@ export default function App() {
             setCloning(false);
             openPath(p);
             ui.toast("Repositorio clonado", "success");
-            if (submoduleError) ui.toast(`No se pudieron descargar todos los submódulos.\n${submoduleError}`, "warn");
+            if (submoduleError) {
+              const { note, detail } = splitError(submoduleError);
+              ui.toast("No se pudieron descargar todos los submódulos", "warn", { text: note ?? undefined, detail: detail ?? undefined });
+            }
           }}
         />
       )}

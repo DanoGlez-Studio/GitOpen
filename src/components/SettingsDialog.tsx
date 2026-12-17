@@ -1,20 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
-import { Modal, Spinner, useStored, useUI } from "./ui";
+import { Icon } from "./icons";
+import { Button, FieldRow, Modal, Segmented, SkeletonLines, useStored, useUI } from "./ui";
 
 export type Theme = "system" | "dark" | "light";
-
-function Seg<T extends string | number>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
-  return (
-    <div className="seg-group" role="radiogroup">
-      {options.map(([v, label]) => (
-        <button key={String(v)} role="radio" aria-checked={v === value} className={`seg${v === value ? " active" : ""}`} onClick={() => onChange(v)}>
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function IdentityForm({ repoPath }: { repoPath: string }) {
   const ui = useUI();
@@ -41,7 +30,7 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
     );
   }, [repoPath, ui]);
 
-  if (!loaded) return <Spinner />;
+  if (!loaded) return <SkeletonLines widths={["100%", "45%"]} />;
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,28 +47,28 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
   };
 
   return (
-    <form className="modal-form" onSubmit={save}>
-      {missing && <div className="notice">Git no sabe quién eres: sin nombre y correo no se pueden crear commits.</div>}
+    <form onSubmit={save}>
+      {missing && (
+        <div className="notice">
+          <Icon name="triangle-alert" size={14} />
+          <span>Git no sabe quién eres: sin nombre y correo no se pueden crear commits.</span>
+        </div>
+      )}
       <div className="field-row">
-        <label className="field">
-          <span>Nombre</span>
+        <FieldRow label="Nombre">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ada Lovelace" />
-        </label>
-        <label className="field">
-          <span>Correo</span>
+        </FieldRow>
+        <FieldRow label="Correo">
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ada@example.com" spellCheck={false} />
-        </label>
+        </FieldRow>
       </div>
-      <div className="field-row center-y">
-        <label className="check">
-          <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} />
-          Solo para este repositorio
-        </label>
-        <span className="spacer" />
-        <button type="submit" className="btn primary small" disabled={!name.trim() || !email.trim() || saving}>
-          {saving ? <Spinner /> : "Guardar identidad"}
-        </button>
-      </div>
+      <Segmented
+        label="Dónde se guarda"
+        value={local ? "local" : "global"}
+        options={[["global", "Global"], ["local", "Solo este repositorio"]]}
+        onChange={(v) => setLocal(v === "local")}
+      />
+      <Button type="submit" disabled={!name.trim() || !email.trim()} loading={saving}>Guardar identidad</Button>
     </form>
   );
 }
@@ -90,25 +79,27 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
 
   return (
     <Modal title="Ajustes" onClose={onClose} width={520}>
-      <section className="settings-section">
-        <h4>Apariencia</h4>
-        <Seg value={theme} onChange={onTheme} options={[["system", "Sistema"], ["dark", "Oscuro"], ["light", "Claro"]]} />
-      </section>
-      <section className="settings-section">
-        <h4>Pull por defecto</h4>
-        <Seg value={pullMode} onChange={setPullMode} options={[["ff", "Solo fast-forward"], ["merge", "Merge"], ["rebase", "Rebase"]]} />
-      </section>
-      <section className="settings-section">
-        <h4>Fetch automático</h4>
-        <Seg value={autoFetch} onChange={setAutoFetch} options={[[0, "Nunca"], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
-        <p className="muted small hint">Trae los cambios de los remotos en segundo plano mientras la ventana está abierta.</p>
-      </section>
-      <section className="settings-section">
-        <h4>Identidad de Git</h4>
-        {repoPath ? <IdentityForm repoPath={repoPath} /> : <p className="muted small">Abre un repositorio para ver con qué nombre firmas tus commits.</p>}
-      </section>
+      <div className="modal-body settings">
+        <section className="settings-section">
+          <h4>Apariencia</h4>
+          <Segmented label="Apariencia" value={theme} onChange={onTheme} options={[["system", "Sistema"], ["light", "Claro"], ["dark", "Oscuro"]]} />
+        </section>
+        <section className="settings-section">
+          <h4>Pull por defecto</h4>
+          <Segmented label="Pull por defecto" value={pullMode} onChange={setPullMode} options={[["ff", "Solo fast-forward"], ["merge", "Merge"], ["rebase", "Rebase"]]} />
+        </section>
+        <section className="settings-section">
+          <h4>Fetch automático</h4>
+          <Segmented label="Fetch automático" value={autoFetch} onChange={setAutoFetch} options={[[0, "Nunca"], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
+          <span className="hint">Trae los cambios de los remotos en segundo plano mientras la ventana está abierta.</span>
+        </section>
+        <section className="settings-section">
+          <h4>Identidad de Git</h4>
+          {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">Abre un repositorio para ver con qué nombre firmas tus commits.</span>}
+        </section>
+      </div>
       <div className="modal-actions">
-        <button className="btn" onClick={onClose}>Cerrar</button>
+        <Button onClick={onClose}>Cerrar</Button>
       </div>
     </Modal>
   );

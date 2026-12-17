@@ -1,10 +1,26 @@
-// Shared building blocks: toasts, dialogs and context menus, reached through useUI().
+// Shared building blocks: buttons, fields, dialogs, menus, toasts and empty states.
+// Dialogs, menus and toasts are reached through useUI().
 
-import { createContext, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ButtonHTMLAttributes, createContext, CSSProperties, ReactNode, RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Icon, IconName } from "./icons";
 
 // --- Types -------------------------------------------------------------------
 
 export type ToastKind = "info" | "success" | "warn" | "error";
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+  primary?: boolean;
+}
+
+export interface ToastOptions {
+  /** A second line under the title. */
+  text?: string;
+  /** Git's own message, shown as code. */
+  detail?: string;
+  actions?: ToastAction[];
+}
 
 export interface Field {
   name: string;
@@ -14,6 +30,10 @@ export interface Field {
   /** Renders a checkbox; its value comes back as "true" or "". */
   checkbox?: boolean;
   multiline?: boolean;
+  /** Names, paths and URLs: monospaced. */
+  mono?: boolean;
+  /** What is wrong with a value, or null. An invalid field can't be submitted. */
+  validate?: (value: string) => string | null;
 }
 
 export interface PromptOptions {
@@ -37,16 +57,29 @@ export interface MenuItem {
   danger?: boolean;
   disabled?: boolean;
   hint?: string;
+  icon?: IconName;
+  /** Set on every item of a group to pick from: the chosen one gets a check mark. */
+  checked?: boolean;
 }
 
-/** `"-"` draws a separator. */
-export type MenuEntry = MenuItem | "-";
+/** `"-"` draws a separator and `heading` a small title. */
+export type MenuEntry = MenuItem | { heading: string } | "-";
+
+/** Where a menu opens: at the pointer, or next to a button (see `below`). */
+export interface MenuPoint {
+  clientX: number;
+  clientY: number;
+  /** The menu's right edge goes at `clientX`, instead of its left one. */
+  alignRight?: boolean;
+  preventDefault?: () => void;
+  currentTarget?: EventTarget | null;
+}
 
 interface UI {
-  toast: (message: string, kind?: ToastKind) => void;
+  toast: (title: string, kind?: ToastKind, options?: ToastOptions) => void;
   prompt: (opts: PromptOptions) => Promise<Record<string, string> | null>;
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
-  menu: (e: { clientX: number; clientY: number; preventDefault?: () => void }, items: MenuEntry[]) => void;
+  menu: (at: MenuPoint, items: MenuEntry[]) => void;
 }
 
 const UIContext = createContext<UI | null>(null);
@@ -57,11 +90,91 @@ export function useUI(): UI {
   return ui;
 }
 
+/** The point to open a menu right under a button. */
+export function below(el: Element, align: "left" | "right" = "left"): MenuPoint {
+  const r = el.getBoundingClientRect();
+  return { clientX: align === "right" ? r.right : r.left, clientY: r.bottom + 4, alignRight: align === "right", currentTarget: el };
+}
+
+const isMac = /mac/i.test(navigator.platform);
+
+/** How this system writes ⌘/Ctrl + a key. */
+export const shortcut = (key: string) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
+
+/** Errors come as a plain explanation, a blank line and git's own message; or just git's message. */
+export function splitError(message: string): { note: string | null; detail: string | null } {
+  const i = message.indexOf("\n\n");
+  if (i > 0) return { note: message.slice(0, i), detail: message.slice(i + 2) };
+  return /\n|fatal:|error:|^\S*!|class=/.test(message) ? { note: null, detail: message } : { note: message, detail: null };
+}
+
+// --- Leaving -----------------------------------------------------------------
+
+const GHOST_MS = 120;
+let ghosts = 0;
+
+/**
+ * Play an exit animation without holding anything up: when the element leaves
+ * the page, a copy that can't be clicked fades out in its place.
+ * `within`: only if this ancestor stays, so closing a whole panel doesn't send off each row.
+ */
+export function useExit(ref: RefObject<HTMLElement | null>, within?: string) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    return () => {
+      if (ghosts > 12) return;
+      const r = el.getBoundingClientRect();
+      const host = within ? el.closest(within) : document.body;
+      const ghost = el.cloneNode(true) as HTMLElement;
+      const fields = el.querySelectorAll<HTMLInputElement>("input, textarea, select");
+      ghosts++;
+      queueMicrotask(() => {
+        if (el.isConnected || !host?.isConnected || !r.width) {
+          ghosts--;
+          return;
+        }
+        ghost.querySelectorAll<HTMLInputElement>("input, textarea, select").forEach((f, i) => {
+          f.value = fields[i].value;
+          f.checked = fields[i].checked;
+          f.removeAttribute("autofocus");
+        });
+        ghost.classList.add("ghost");
+        ghost.inert = true;
+        ghost.setAttribute("aria-hidden", "true");
+        ghost.removeAttribute("role");
+        Object.assign(ghost.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+        document.body.append(ghost);
+        setTimeout(() => {
+          ghost.remove();
+          ghosts--;
+        }, GHOST_MS);
+      });
+    };
+  }, [ref, within]);
+}
+
+/** Run `onEscape` before any other Escape handler, and instead of them. */
+function useEscape(onEscape: () => void) {
+  const latest = useRef(onEscape);
+  latest.current = onEscape;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      latest.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+
 // --- Provider ----------------------------------------------------------------
 
-interface Toast {
+interface Toast extends ToastOptions {
   id: number;
-  message: string;
+  title: string;
   kind: ToastKind;
 }
 
@@ -73,27 +186,27 @@ let nextId = 1;
 
 export function UIProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
+  const [dialog, setDialog] = useState<(Dialog & { id: number }) | null>(null);
+  const [menu, setMenu] = useState<{ id: number; at: MenuPoint; items: MenuEntry[]; owner: Element | null } | null>(null);
 
-  const toast = useCallback((message: string, kind: ToastKind = "info") => {
+  const toast = useCallback((title: string, kind: ToastKind = "info", options: ToastOptions = {}) => {
     const id = nextId++;
-    setToasts((t) => [...t.slice(-3), { id, message, kind }]);
-    // Errors and warnings stay until dismissed: they are often worth reading in full.
-    if (kind !== "error" && kind !== "warn") setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+    setToasts((t) => [...t.slice(-3), { ...options, id, title, kind }]);
   }, []);
+  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
   const prompt = useCallback(
-    (opts: PromptOptions) => new Promise<Record<string, string> | null>((resolve) => setDialog({ kind: "prompt", opts, resolve })),
+    (opts: PromptOptions) => new Promise<Record<string, string> | null>((resolve) => setDialog({ id: nextId++, kind: "prompt", opts, resolve })),
     [],
   );
   const confirm = useCallback(
-    (opts: ConfirmOptions) => new Promise<boolean>((resolve) => setDialog({ kind: "confirm", opts, resolve })),
+    (opts: ConfirmOptions) => new Promise<boolean>((resolve) => setDialog({ id: nextId++, kind: "confirm", opts, resolve })),
     [],
   );
-  const openMenu = useCallback<UI["menu"]>((e, items) => {
-    e.preventDefault?.();
-    setMenu({ x: e.clientX, y: e.clientY, items });
+  const openMenu = useCallback<UI["menu"]>((at, items) => {
+    at.preventDefault?.();
+    const { clientX, clientY, alignRight } = at;
+    setMenu({ id: nextId++, at: { clientX, clientY, alignRight }, items, owner: at.currentTarget instanceof Element ? at.currentTarget : null });
   }, []);
 
   const ui = useRef<UI>({ toast, prompt, confirm, menu: openMenu }).current;
@@ -101,9 +214,10 @@ export function UIProvider({ children }: { children: ReactNode }) {
   return (
     <UIContext.Provider value={ui}>
       {children}
-      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu key={menu.id} {...menu} onClose={() => setMenu(null)} />}
       {dialog?.kind === "prompt" && (
         <PromptDialog
+          key={dialog.id}
           opts={dialog.opts}
           onDone={(v) => {
             dialog.resolve(v);
@@ -113,6 +227,7 @@ export function UIProvider({ children }: { children: ReactNode }) {
       )}
       {dialog?.kind === "confirm" && (
         <PromptDialog
+          key={dialog.id}
           opts={{ ...dialog.opts, fields: [] }}
           onDone={(v) => {
             dialog.resolve(v !== null);
@@ -120,32 +235,233 @@ export function UIProvider({ children }: { children: ReactNode }) {
           }}
         />
       )}
-      <div className="toasts" role="status">
+      <div className="toasts" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
-            <span className="toast-text">{t.message}</span>
-            <button className="toast-close" aria-label="Cerrar aviso" onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}>
-              ×
-            </button>
-          </div>
+          <ToastCard key={t.id} toast={t} onClose={dismiss} />
         ))}
       </div>
     </UIContext.Provider>
   );
 }
 
-// --- Modal -------------------------------------------------------------------
+// --- Toasts ------------------------------------------------------------------
 
-export function Modal({ title, children, onClose, width = 420 }: { title: string; children: ReactNode; onClose: () => void; width?: number }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+const TOAST_ICON: Record<ToastKind, IconName> = { info: "info", success: "check", warn: "triangle-alert", error: "alert" };
+
+function ToastCard({ toast: t, onClose }: { toast: Toast; onClose: (id: number) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useExit(ref);
+  // Errors and warnings stay until dismissed: they are often worth reading in full.
+  const stays = t.kind === "error" || t.kind === "warn";
+  const close = () => onClose(t.id);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ width }} role="dialog" aria-label={title}>
-        <h3 className="modal-title">{title}</h3>
+    <div ref={ref} className={`toast ${t.kind}`} role={stays ? "alert" : "status"}>
+      <span className="toast-icon"><Icon name={TOAST_ICON[t.kind]} size={12} /></span>
+      <div className="toast-text">
+        <strong>{t.title}</strong>
+        {t.text && <span>{t.text}</span>}
+        {t.detail && <pre className="error-block">{t.detail}</pre>}
+        {(t.actions?.length || t.detail) && (
+          <div className="toast-actions">
+            {t.actions?.map((a) => (
+              <Button
+                key={a.label}
+                small
+                variant={a.primary ? "primary" : undefined}
+                onClick={() => {
+                  close();
+                  a.onClick();
+                }}
+              >
+                {a.label}
+              </Button>
+            ))}
+            {t.detail && <Button small onClick={() => navigator.clipboard.writeText(t.detail!)}>Copiar error</Button>}
+          </div>
+        )}
+      </div>
+      <IconButton icon="x" label="Cerrar aviso" size={22} iconSize={13} onClick={close} />
+      {/* The line is also the timer: hovering the toast pauses both. */}
+      {!stays && <span className="toast-life" onAnimationEnd={close} />}
+    </div>
+  );
+}
+
+// --- Buttons -----------------------------------------------------------------
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: "primary" | "danger" | "quiet";
+  small?: boolean;
+  icon?: IconName;
+  /** Shows a spinner and disables the button. */
+  loading?: boolean;
+}
+
+export function Button({ variant, small, icon, loading, className, children, disabled, type = "button", ...rest }: ButtonProps) {
+  const cls = ["btn", variant, small && "small", className].filter(Boolean).join(" ");
+  return (
+    <button type={type} className={cls} disabled={disabled || loading} {...rest}>
+      {loading ? <Spinner /> : icon && <Icon name={icon} size={14} />}
+      {children}
+    </button>
+  );
+}
+
+interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> {
+  icon: IconName;
+  /** Read out by screen readers, and the tooltip unless `title` says more. */
+  label: string;
+  size?: number;
+  iconSize?: number;
+  tone?: "ok" | "danger";
+}
+
+export function IconButton({ icon, label, size = 28, iconSize = 16, tone, title, className, style, ...rest }: IconButtonProps) {
+  return (
+    <button
+      type="button"
+      className={["icon-btn", tone, className].filter(Boolean).join(" ")}
+      aria-label={label}
+      title={title ?? label}
+      style={{ width: size, height: size, ...style }}
+      {...rest}
+    >
+      <Icon name={icon} size={iconSize} />
+    </button>
+  );
+}
+
+/** Copies `text`, and shows a check mark for a moment. */
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1400);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <IconButton
+      icon={copied ? "check" : "copy"}
+      label={copied ? "Copiado" : label}
+      size={24}
+      iconSize={13}
+      className={copied ? "copied" : undefined}
+      onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true))}
+    />
+  );
+}
+
+// --- Form controls -----------------------------------------------------------
+
+/** A label on top of a control, with an optional hint or error under it. */
+export function FieldRow({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string | null; children: ReactNode }) {
+  return (
+    <label className={`field${error ? " invalid" : ""}`}>
+      <span className="field-label">{label}</span>
+      {children}
+      {error ? <span className="hint bad" role="alert">{error}</span> : hint && <span className="hint">{hint}</span>}
+    </label>
+  );
+}
+
+export function Checkbox({ checked, onChange, disabled, children }: { checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; children: ReactNode }) {
+  return (
+    <label className={`check${disabled ? " disabled" : ""}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      {children}
+    </label>
+  );
+}
+
+/** Pick one of a few options; the highlight slides to the chosen one. */
+export function Segmented<T extends string | number>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  const group = useRef<HTMLDivElement>(null);
+  const [thumb, setThumb] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    const el = group.current?.querySelector<HTMLElement>("[aria-checked=true]");
+    setThumb(el ? { width: el.offsetWidth, transform: `translateX(${el.offsetLeft}px)` } : null);
+  }, [value, options.length]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const i = options.findIndex(([v]) => v === value);
+    const next = (i + step + options.length) % options.length;
+    onChange(options[next][0]);
+    (group.current?.querySelectorAll("button")[next] as HTMLElement | undefined)?.focus();
+  };
+
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label} ref={group} onKeyDown={onKeyDown}>
+      {thumb && <span className="segmented-thumb" style={thumb} />}
+      {options.map(([v, text]) => (
+        <button key={String(v)} type="button" role="radio" aria-checked={v === value} tabIndex={v === value ? 0 : -1} onClick={() => onChange(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// --- Dialogs -----------------------------------------------------------------
+
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
+const focusable = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(":disabled, [tabindex='-1']") && el.getClientRects().length > 0);
+
+interface ModalProps {
+  title: string;
+  subtitle?: ReactNode;
+  children: ReactNode;
+  onClose: () => void;
+  width?: number;
+  /** For actions that lose something: a warning sign, and no close button to mistake for "no". */
+  danger?: boolean;
+}
+
+/**
+ * A dialog: traps the focus while open and gives it back on closing.
+ * Its content goes in a `.modal-body` and its buttons in a `.modal-actions`.
+ * Focus starts on `[data-autofocus]`, or on the first control after the close button.
+ */
+export function Modal({ title, subtitle, children, onClose, width = 460, danger }: ModalProps) {
+  const overlay = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useExit(overlay);
+  useEscape(onClose);
+
+  useLayoutEffect(() => {
+    const root = overlay.current!;
+    const before = document.activeElement as HTMLElement | null;
+    if (!root.contains(before)) {
+      const first = root.querySelector<HTMLElement>("[data-autofocus]") ?? focusable(root).find((el) => !el.closest(".modal-head")) ?? focusable(root)[0];
+      first?.focus();
+    }
+    return () => before?.focus?.();
+  }, []);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab") return;
+    const all = focusable(overlay.current!);
+    const edge = e.shiftKey ? all[0] : all[all.length - 1];
+    if (all.length && (document.activeElement === edge || !overlay.current!.contains(document.activeElement))) {
+      e.preventDefault();
+      (e.shiftKey ? all[all.length - 1] : all[0]).focus();
+    }
+  };
+
+  return (
+    <div className="overlay" ref={overlay} onKeyDown={onKeyDown} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal${danger ? " danger" : ""}`} style={{ width }} role={danger ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby={titleId}>
+        <div className="modal-head">
+          {danger && <span className="modal-sign"><Icon name="triangle-alert" /></span>}
+          <div className="modal-titles">
+            <h3 id={titleId}>{title}</h3>
+            {subtitle && <div className="hint">{subtitle}</div>}
+          </div>
+          {!danger && <IconButton icon="x" label="Cerrar" onClick={onClose} />}
+        </div>
         {children}
       </div>
     </div>
@@ -157,53 +473,46 @@ function PromptDialog({ opts, onDone }: { opts: PromptOptions; onDone: (v: Recor
     Object.fromEntries(opts.fields.map((f) => [f.name, f.value ?? ""])),
   );
   const firstText = opts.fields.find((f) => !f.checkbox)?.name;
+  const errorOf = (f: Field) => (values[f.name].trim() && f.validate?.(values[f.name].trim())) || null;
+  const invalid = opts.fields.some(errorOf);
+  const set = (name: string, value: string) => setValues({ ...values, [name]: value });
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    onDone(values);
+    if (!invalid) onDone(values);
   };
   return (
-    <Modal title={opts.title} onClose={() => onDone(null)}>
-      <form onSubmit={submit} className="modal-form">
-        {opts.message && <div className="modal-message">{opts.message}</div>}
-        {opts.fields.map((f) =>
-          f.checkbox ? (
-            <label key={f.name} className="check">
-              <input
-                type="checkbox"
-                checked={values[f.name] === "true"}
-                onChange={(e) => setValues({ ...values, [f.name]: e.target.checked ? "true" : "" })}
-              />
-              {f.label}
-            </label>
-          ) : (
-            <label key={f.name} className="field">
-              <span>{f.label}</span>
-              {f.multiline ? (
-                <textarea
-                  rows={3}
-                  value={values[f.name]}
-                  placeholder={f.placeholder}
-                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-                />
-              ) : (
-                <input
-                  autoFocus={f.name === firstText}
-                  spellCheck={false}
-                  value={values[f.name]}
-                  placeholder={f.placeholder}
-                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
-                />
-              )}
-            </label>
-          ),
-        )}
+    <Modal title={opts.title} danger={opts.danger} width={opts.danger ? 440 : 460} onClose={() => onDone(null)}>
+      <form onSubmit={submit}>
+        <div className="modal-body">
+          {opts.message && <div className="modal-message">{opts.message}</div>}
+          {opts.fields.map((f) => {
+            if (f.checkbox) {
+              return (
+                <Checkbox key={f.name} checked={values[f.name] === "true"} onChange={(on) => set(f.name, on ? "true" : "")}>
+                  {f.label}
+                </Checkbox>
+              );
+            }
+            const shared = {
+              value: values[f.name],
+              placeholder: f.placeholder,
+              className: f.mono ? "mono" : undefined,
+              "data-autofocus": f.name === firstText ? "" : undefined,
+              onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(f.name, e.target.value),
+            };
+            return (
+              <FieldRow key={f.name} label={f.label} error={errorOf(f)}>
+                {f.multiline ? <textarea rows={3} {...shared} /> : <input spellCheck={false} aria-invalid={!!errorOf(f)} {...shared} />}
+              </FieldRow>
+            );
+          })}
+        </div>
         <div className="modal-actions">
-          <button type="button" className="btn" onClick={() => onDone(null)}>
-            Cancelar
-          </button>
-          <button type="submit" className={`btn ${opts.danger ? "danger" : "primary"}`} autoFocus={!firstText}>
+          {/* A dangerous button never starts with the focus. */}
+          <Button onClick={() => onDone(null)} data-autofocus={opts.danger && !firstText ? "" : undefined}>Cancelar</Button>
+          <Button type="submit" variant={opts.danger ? "danger" : "primary"} disabled={invalid} data-autofocus={!opts.danger && !firstText ? "" : undefined}>
             {opts.confirm ?? "Aceptar"}
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
@@ -212,67 +521,168 @@ function PromptDialog({ opts, onDone }: { opts: PromptOptions; onDone: (v: Recor
 
 // --- Context menu ------------------------------------------------------------
 
-function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuEntry[]; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x, y });
+const EDGE = 6;
 
-  // Keep the menu inside the window.
+function ContextMenu({ at, items, owner, onClose }: { at: MenuPoint; items: MenuEntry[]; owner: Element | null; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<CSSProperties>({ left: at.clientX, top: at.clientY });
+  const close = useRef(onClose);
+  close.current = onClose;
+  useExit(ref);
+  useEscape(onClose);
+
+  // Open away from the edges of the window, growing from the corner next to the pointer.
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    setPos({
-      x: Math.min(x, window.innerWidth - r.width - 6),
-      y: Math.min(y, window.innerHeight - r.height - 6),
-    });
-  }, [x, y]);
+    const el = ref.current!;
+    const { offsetWidth: w, offsetHeight: h } = el;
+    const { clientX: x, clientY: y } = at;
+    const left = at.alignRight || x + w > window.innerWidth - EDGE;
+    const up = y + h > window.innerHeight - EDGE;
+    const fit = (v: number, size: number, max: number) => Math.max(EDGE, Math.min(v, max - size - EDGE));
+    const px = fit(left ? x - w : x, w, window.innerWidth);
+    const py = fit(up ? y - h : y, h, window.innerHeight);
+    setPlace({ left: px, top: py, transformOrigin: `${x - px}px ${y - py}px` });
+  }, [at]);
+
+  // The arrows work right away; what opened the menu looks pressed and gets the focus back.
+  useLayoutEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    ref.current!.focus({ preventScroll: true });
+    owner?.setAttribute("data-menu-open", "");
+    return () => {
+      owner?.removeAttribute("data-menu-open");
+      if (!ref.current || ref.current.contains(document.activeElement) || document.activeElement === document.body) before?.focus?.({ preventScroll: true });
+    };
+  }, [owner]);
 
   useEffect(() => {
-    const close = (e: Event) => {
-      if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+    const leave = (e: Event) => {
       if (e.type === "mousedown" && ref.current?.contains(e.target as Node)) return;
-      onClose();
+      close.current();
     };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", close);
-    window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", close);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("resize", close);
-    };
-  }, [onClose]);
+    const events = ["mousedown", "blur", "resize"];
+    events.forEach((n) => window.addEventListener(n, leave));
+    return () => events.forEach((n) => window.removeEventListener(n, leave));
+  }, []);
 
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const all = [...ref.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const i = all.indexOf(document.activeElement as HTMLButtonElement);
+    const next = { ArrowDown: (i + 1) % all.length, ArrowUp: i <= 0 ? all.length - 1 : i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (next === undefined && e.key !== "Tab") return;
+    e.preventDefault();
+    if (next !== undefined) all[next]?.focus();
+  };
+
+  const hasIcons = items.some((it) => it !== "-" && "icon" in it);
   return (
-    <div className="menu" ref={ref} style={{ left: pos.x, top: pos.y }} role="menu" onContextMenu={(e) => e.preventDefault()}>
-      {items.map((it, i) =>
-        it === "-" ? (
-          <div key={i} className="menu-sep" />
-        ) : (
+    <div className="menu" ref={ref} style={place} role="menu" tabIndex={-1} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+      {items.map((it, i) => {
+        if (it === "-") return <div key={i} className="menu-sep" role="separator" />;
+        if ("heading" in it) return <div key={i} className="menu-heading">{it.heading}</div>;
+        const pickable = it.checked !== undefined;
+        return (
           <button
             key={i}
-            role="menuitem"
+            type="button"
+            role={pickable ? "menuitemradio" : "menuitem"}
+            aria-checked={pickable ? it.checked : undefined}
             className={`menu-item${it.danger ? " danger" : ""}`}
             disabled={it.disabled}
+            onMouseMove={(e) => e.currentTarget !== document.activeElement && e.currentTarget.focus({ preventScroll: true })}
             onClick={() => {
               onClose();
               it.onClick?.();
             }}
           >
-            <span>{it.label}</span>
+            {pickable && <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>}
+            {it.icon ? <Icon name={it.icon} size={15} /> : hasIcons && <span className="menu-no-icon" />}
+            <span className="menu-label">{it.label}</span>
             {it.hint && <span className="menu-hint">{it.hint}</span>}
           </button>
-        ),
-      )}
+        );
+      })}
+    </div>
+  );
+}
+
+// --- States ------------------------------------------------------------------
+
+/** The middle of an area with nothing to show: what happens and what to do next. */
+export function EmptyState({ art, title, children, action }: { art?: ReactNode; title?: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="state">
+      {art}
+      {title && <h3>{title}</h3>}
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  );
+}
+
+export function ErrorState({ title, message, onRetry }: { title: string; message: string; onRetry?: () => void }) {
+  const { note, detail } = splitError(message);
+  return (
+    <div className="state" role="alert">
+      <span className="state-sign"><Icon name="triangle-alert" size={24} /></span>
+      <h3>{title}</h3>
+      {note && <p>{note}</p>}
+      {detail && <pre className="error-block">{detail}</pre>}
+      {onRetry && <Button variant="primary" icon="rotate-cw" onClick={onRetry}>Reintentar</Button>}
+    </div>
+  );
+}
+
+/** The shape of content on its way. Shows up only if the wait is noticeable. */
+export function Skeleton({ width, height = 12, round, style }: { width: number | string; height?: number; round?: boolean; style?: CSSProperties }) {
+  return <span className="skeleton" style={{ width, height, borderRadius: round ? "50%" : undefined, ...style }} />;
+}
+
+/** A few skeleton lines, for text. */
+export function SkeletonLines({ widths }: { widths: (number | string)[] }) {
+  return (
+    <div className="skeleton-lines" role="status" aria-label="Cargando">
+      {widths.map((w, i) => <Skeleton key={i} width={w} />)}
     </div>
   );
 }
 
 // --- Small pieces ------------------------------------------------------------
 
-const AVATAR_COLORS = ["#4f9dff", "#f5a524", "#3fcf8e", "#f06595", "#a78bfa", "#22c5d6", "#ff7b54", "#94a3b8"];
+export function Pill({ tone, children }: { tone?: "warn" | "bad" | "accent"; children: ReactNode }) {
+  return <span className={`pill${tone ? ` ${tone}` : ""}`}>{children}</span>;
+}
+
+const STATUS: Record<string, [letter: string, name: string]> = {
+  added: ["A", "Nuevo"],
+  deleted: ["D", "Borrado"],
+  modified: ["M", "Modificado"],
+  renamed: ["R", "Renombrado"],
+  copied: ["C", "Copiado"],
+  typechange: ["T", "Cambio de tipo"],
+  untracked: ["U", "Sin seguimiento"],
+  conflicted: ["!", "En conflicto"],
+};
+
+/** A file's status: a letter besides the color. */
+export function StatusDot({ status }: { status: string }) {
+  const [letter, name] = STATUS[status] ?? ["?", status];
+  return <span className={`status st-${status}`} title={name}>{letter}</span>;
+}
+
+/** File name first, then its folder in a quieter tone. */
+export function FilePath({ path }: { path: string }) {
+  const slash = path.lastIndexOf("/");
+  return (
+    <>
+      <span className="file-name">{path.slice(slash + 1)}</span>
+      <span className="file-dir">{slash > 0 ? path.slice(0, slash) : ""}</span>
+    </>
+  );
+}
+
+// All of them can carry white text.
+const AVATAR_COLORS = ["#2563eb", "#c2540a", "#13874e", "#c2416b", "#7c3aed", "#0e7c90", "#a16207", "#5b6472"];
 
 function hash(s: string): number {
   let h = 0;
@@ -292,7 +702,7 @@ export function Avatar({ name, email, size = 20 }: { name: string; email: string
     <span
       className="avatar"
       title={`${name} <${email}>`}
-      style={{ width: size, height: size, fontSize: size * 0.42, background: AVATAR_COLORS[hash(email || name) % AVATAR_COLORS.length] }}
+      style={{ width: size, height: size, fontSize: size * 0.43, background: AVATAR_COLORS[hash(email || name) % AVATAR_COLORS.length] }}
     >
       {initials}
     </span>
@@ -300,7 +710,7 @@ export function Avatar({ name, email, size = 20 }: { name: string; email: string
 }
 
 export function Spinner() {
-  return <span className="spinner" aria-label="Cargando" />;
+  return <span className="spinner" aria-hidden="true" />;
 }
 
 /** A draggable divider that resizes the panel next to it. */
@@ -325,19 +735,38 @@ export function Resizer({ value, onChange, min, max, invert = false }: { value: 
   return <div className="resizer" onMouseDown={start} role="separator" aria-orientation="vertical" />;
 }
 
-/** A value kept in localStorage. */
+/** Whether a media query matches, kept up to date. */
+export function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      const media = matchMedia(query);
+      media.addEventListener("change", changed);
+      return () => media.removeEventListener("change", changed);
+    },
+    () => matchMedia(query).matches,
+  );
+}
+
+function readStored<T>(key: string, initial: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? initial : (JSON.parse(raw) as T);
+  } catch {
+    return initial;
+  }
+}
+
+/** A value kept in localStorage. It can switch to another key. */
 export function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
-  const [v, setV] = useState<T>(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw === null ? initial : (JSON.parse(raw) as T);
-    } catch {
-      return initial;
-    }
-  });
+  const [held, setHeld] = useState(() => ({ key, value: readStored(key, initial) }));
+  let value = held.value;
+  if (held.key !== key) {
+    value = readStored(key, initial);
+    setHeld({ key, value });
+  }
   const set = useCallback(
     (next: T) => {
-      setV(next);
+      setHeld({ key, value: next });
       localStorage.setItem(key, JSON.stringify(next));
       window.dispatchEvent(new CustomEvent("gitopen-stored", { detail: key }));
     },
@@ -347,15 +776,10 @@ export function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   useEffect(() => {
     const onChange = (e: Event) => {
       if ((e as CustomEvent<string>).detail !== key) return;
-      try {
-        const raw = localStorage.getItem(key);
-        if (raw !== null) setV(JSON.parse(raw) as T);
-      } catch {
-        /* keep the current value */
-      }
+      setHeld((h) => ({ key, value: readStored(key, h.value) }));
     };
     window.addEventListener("gitopen-stored", onChange);
     return () => window.removeEventListener("gitopen-stored", onChange);
   }, [key]);
-  return [v, set];
+  return [value, set];
 }

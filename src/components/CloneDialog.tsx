@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { api } from "../api";
 import { pickDirectory } from "../pick";
-import { Modal, Spinner, useStored } from "./ui";
+import { Icon } from "./icons";
+import { Button, Checkbox, FieldRow, Modal, splitError, useStored } from "./ui";
 
 /** Folder name git would pick for a URL: last segment without ".git". */
 export function repoNameFromUrl(url: string): string {
@@ -57,31 +58,45 @@ export function CloneDialog({ onClose, onCloned }: Props) {
     onCloned(path);
   };
 
+  const { note, detail } = error ? splitError(error) : { note: null, detail: null };
+
   return (
-    <Modal title="Clonar un repositorio" onClose={() => !cloning && onClose()} width={480}>
-      <form className="modal-form" onSubmit={clone}>
-        <label className="field">
-          <span>URL del repositorio</span>
-          <input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/usuario/repo.git" disabled={cloning} spellCheck={false} />
-        </label>
-        <label className="field">
-          <span>Carpeta de destino</span>
-          <div className="input-row">
-            <input readOnly value={parent} placeholder="Elige una carpeta" onClick={choose} disabled={cloning} />
-            <button type="button" className="btn" onClick={choose} disabled={cloning}>Elegir…</button>
+    <Modal title="Clonar un repositorio" onClose={() => !cloning && onClose()} width={520}>
+      <form onSubmit={clone}>
+        <div className="modal-body">
+          <FieldRow label="URL del repositorio">
+            <input
+              className="mono"
+              data-autofocus=""
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://github.com/usuario/repo.git"
+              disabled={cloning}
+              spellCheck={false}
+            />
+          </FieldRow>
+          {/* Not a <label>: it would pass on to the field the clicks on the button. */}
+          <div className="field">
+            <span className="field-label">Carpeta de destino</span>
+            <div className="input-row">
+              <input className="mono" readOnly value={parent} placeholder="Elige una carpeta" aria-label="Carpeta de destino" onClick={choose} disabled={cloning} />
+              <Button onClick={choose} disabled={cloning}>Elegir…</Button>
+            </div>
+            {dest && <span className="hint">Se clonará en <span className="mono">{dest}</span></span>}
           </div>
-        </label>
-        <label className="check small">
-          <input type="checkbox" checked={submodules} onChange={(e) => setSubmodules(e.target.checked)} disabled={cloning} />
-          Descargar también los submódulos
-        </label>
-        {dest && <div className="muted small">Se clonará en <code>{dest}</code></div>}
-        {error && <div className="error inline">{error}</div>}
+          <Checkbox checked={submodules} onChange={setSubmodules} disabled={cloning}>Descargar también los submódulos</Checkbox>
+          {cloning && (
+            <div className="clone-progress" role="status">
+              <div className="progress" />
+              <span className="hint">{step === "submodules" ? "Descargando submódulos…" : "Clonando… Puede tardar si el repositorio es grande."}</span>
+            </div>
+          )}
+          {detail && <pre className="error-block" role="alert">{detail}</pre>}
+          {note && (detail ? <span className="hint">{note}</span> : <div className="notice bad" role="alert"><Icon name="triangle-alert" size={14} /><span>{note}</span></div>)}
+        </div>
         <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={cloning}>Cancelar</button>
-          <button type="submit" className="btn primary" disabled={!dest || cloning}>
-            {cloning ? <><Spinner /> {step === "submodules" ? "Descargando submódulos…" : "Clonando…"}</> : "Clonar"}
-          </button>
+          <Button onClick={onClose} disabled={cloning}>Cancelar</Button>
+          <Button type="submit" variant="primary" disabled={!dest} loading={cloning}>{cloning ? "Clonando…" : "Clonar"}</Button>
         </div>
       </form>
     </Modal>

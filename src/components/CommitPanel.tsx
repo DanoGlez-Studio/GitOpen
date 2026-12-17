@@ -1,15 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, CommitDetail, FileChange, fullDate } from "../api";
-import { Avatar, Spinner } from "./ui";
-
-const STATUS_LETTER: Record<string, string> = {
-  added: "A",
-  deleted: "D",
-  modified: "M",
-  renamed: "R",
-  copied: "C",
-  typechange: "T",
-};
+import { Avatar, CopyButton, ErrorState, FilePath, IconButton, Pill, SkeletonLines, StatusDot } from "./ui";
 
 interface Props {
   repo: string;
@@ -21,24 +12,59 @@ interface Props {
   onFileMenu: (e: React.MouseEvent, file: FileChange) => void;
 }
 
+/** Five blocks that show how much of a change adds and how much removes. */
+function ChangeBar({ additions, deletions }: { additions: number; deletions: number }) {
+  const total = additions + deletions;
+  // A side with any change gets at least one block.
+  const plus = total === 0 ? 0 : Math.max(additions > 0 ? 1 : 0, Math.min(deletions > 0 ? 4 : 5, Math.round((additions / total) * 5)));
+  return (
+    <span className="change-bar" aria-hidden="true">
+      {[0, 1, 2, 3, 4].map((i) => <i key={i} className={total === 0 ? undefined : i < plus ? "plus" : "minus"} />)}
+    </span>
+  );
+}
+
+export function PanelSkeleton() {
+  return <SkeletonLines widths={["85%", "60%", "100%", "92%", "70%", "80%", "60%", "85%", "50%"]} />;
+}
+
 export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, onFileMenu }: Props) {
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
 
   useEffect(() => {
     let live = true;
     setError(null);
-    api.commitDetail(repo, id).then(
-      (d) => live && setDetail(d),
-      (e) => live && setError(String(e)),
-    );
+    setSlow(false);
+    const timer = setTimeout(() => live && setSlow(true), 150);
+    api
+      .commitDetail(repo, id)
+      .then(
+        (d) => live && setDetail(d),
+        (e) => live && setError(String(e)),
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        if (live) setSlow(false);
+      });
     return () => {
       live = false;
+      clearTimeout(timer);
     };
   }, [repo, id]);
 
-  if (error) return <aside className="panel"><div className="error">{error}</div></aside>;
-  if (!detail || detail.id !== id) return <aside className="panel"><div className="muted pad"><Spinner /></div></aside>;
+  // Each commit starts at its title.
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [detail?.id]);
+
+  if (error) return <aside className="panel"><ErrorState title="No se ha podido leer el commit" message={error} /></aside>;
+  // Going through commits quickly, the last one stays (out of reach) until the
+  // next is read, so the panel doesn't flicker.
+  const stale = detail?.id !== id;
+  if (!detail || (stale && slow)) return <aside className="panel"><PanelSkeleton /></aside>;
 
   const [title, ...rest] = detail.message.split("\n");
   const body = rest.join("\n").trim();
@@ -47,78 +73,80 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
 
   return (
     <aside className="panel">
-      <div className="panel-head">
-        <div className="panel-head-top">
-          <div className="panel-title">{title}</div>
-          <button className="icon-btn" onClick={onMenu} title="Acciones del commit" aria-label="Acciones del commit">⋯</button>
-        </div>
-        {body && <pre className="panel-body">{body}</pre>}
-      </div>
-
-      <dl className="meta">
-        <dt>Autor</dt>
-        <dd className="author-dd">
-          <Avatar name={detail.author} email={detail.email} size={28} />
-          <div>
-          {detail.author} <span className="muted">&lt;{detail.email}&gt;</span>
-          <div className="muted small">{fullDate(detail.authorTime)}</div>
+      <div ref={scroller} className={stale ? "panel-in stale" : "panel-in"} aria-busy={stale}>
+        <div className="panel-head">
+          <div className="panel-titles">
+            <div className="panel-title selectable">{title}</div>
+            {body && <pre className="panel-body selectable">{body}</pre>}
           </div>
-        </dd>
-        {detail.committer !== detail.author && (
-          <>
-            <dt>Commit de</dt>
-            <dd>
-              {detail.committer}
-              <div className="muted small">{fullDate(detail.commitTime)}</div>
-            </dd>
-          </>
-        )}
-        <dt>SHA</dt>
-        <dd>
-          <code className="selectable sha-full">{detail.id}</code>
-          <button className="link-btn" onClick={() => navigator.clipboard.writeText(detail.id)}>Copiar</button>
-        </dd>
-        {detail.parents.length > 0 && (
-          <>
-            <dt>{detail.parents.length > 1 ? "Padres" : "Padre"}</dt>
-            <dd>
-              {detail.parents.map((p) => (
-                <button key={p} className="link mono" onClick={() => onPick(p)}>
-                  {p.slice(0, 7)}
-                </button>
-              ))}
-            </dd>
-          </>
-        )}
-      </dl>
+          <IconButton icon="more-horizontal" label="Acciones del commit" onClick={onMenu} />
+        </div>
 
-      <div className="files-head">
-        {detail.files.length} {detail.files.length === 1 ? "archivo" : "archivos"}
-        <span className="add">+{adds}</span>
-        <span className="del">−{dels}</span>
-        {detail.parents.length > 1 && <span className="muted small">(respecto al primer padre)</span>}
-      </div>
-      <ul className="files">
-        {detail.files.map((f) => {
-          const slash = f.path.lastIndexOf("/");
-          return (
+        <dl className="meta">
+          <dt>Autor</dt>
+          <dd className="meta-person" title={`${detail.author} <${detail.email}>`}>
+            <Avatar name={detail.author} email={detail.email} size={22} />
+            <span>
+              <span className="selectable">{detail.author}</span>
+              <span className="muted small selectable">{detail.email}</span>
+              <span className="muted small">{fullDate(detail.authorTime)}</span>
+            </span>
+          </dd>
+          {detail.committer !== detail.author && (
+            <>
+              <dt>Commit de</dt>
+              <dd>
+                {detail.committer}
+                <div className="muted small">{fullDate(detail.commitTime)}</div>
+              </dd>
+            </>
+          )}
+          <dt>SHA</dt>
+          <dd className="meta-sha">
+            <span className="mono selectable" title={detail.id}>{detail.id}</span>
+            <CopyButton text={detail.id} label="Copiar SHA" />
+          </dd>
+          {detail.parents.length > 0 && (
+            <>
+              <dt>{detail.parents.length > 1 ? "Padres" : "Padre"}</dt>
+              <dd>
+                {detail.parents.map((p) => (
+                  <button key={p} className="link" onClick={() => onPick(p)} title="Ir a este commit">
+                    {p.slice(0, 7)}
+                  </button>
+                ))}
+              </dd>
+            </>
+          )}
+        </dl>
+
+        <div className="files-head">
+          {detail.files.length} {detail.files.length === 1 ? "archivo" : "archivos"}
+          <span className="add">+{adds}</span>
+          <span className="del">−{dels}</span>
+          {detail.parents.length > 1 && <span className="muted small">(respecto al primer padre)</span>}
+        </div>
+        <ul className="files">
+          {detail.files.map((f) => (
             <li
               key={f.path}
-              className={`clickable${activeFile === f.path ? " active" : ""}`}
+              className={`file-row${activeFile === f.path ? " active" : ""}`}
+              tabIndex={0}
               onClick={() => onOpenFile(f.path)}
+              onKeyDown={(e) => e.key === "Enter" && onOpenFile(f.path)}
               onContextMenu={(e) => onFileMenu(e, f)}
               title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
             >
-              <span className={`status st-${f.status}`}>{STATUS_LETTER[f.status]}</span>
-              <span className="file-name">{f.path.slice(slash + 1)}</span>
-              <span className="file-dir">{slash > 0 ? f.path.slice(0, slash) : ""}</span>
-              {f.submodule && <span className="sub-tag">submódulo</span>}
-              <span className="add">{f.additions > 0 && `+${f.additions}`}</span>
-              <span className="del">{f.deletions > 0 && `−${f.deletions}`}</span>
+              <StatusDot status={f.status} />
+              <FilePath path={f.path} />
+              {f.submodule && <Pill tone="accent">submódulo</Pill>}
+              {f.additions > 0 && <span className="add">+{f.additions}</span>}
+              {f.deletions > 0 && <span className="del">−{f.deletions}</span>}
+              <ChangeBar additions={f.additions} deletions={f.deletions} />
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      </div>
     </aside>
   );
 }
