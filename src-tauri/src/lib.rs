@@ -2,6 +2,7 @@ mod compare;
 mod conflicts;
 mod env;
 mod error;
+mod forge;
 mod git;
 mod graph;
 mod history;
@@ -14,10 +15,12 @@ mod progress;
 mod search;
 mod stash;
 mod submodules;
+mod trees;
 mod undo;
 mod worktree;
 
 use error::{Error, Result};
+use forge::{Cli, Forge};
 use ops::{HunkAction, LinePick};
 use progress::Progress;
 use submodules::{Follow, following};
@@ -222,11 +225,13 @@ fn rename_branch(path: String, old: String, new: String) -> Result<()> {
 
 #[tauri::command]
 async fn merge(path: String, target: String, no_ff: bool) -> Result<Follow> {
+    let target = ops::short_name(&path, &target);
     blocking(move || following(&path, || recorded(&path, Action::Merge { target: target.clone() }, || ops::merge(&path, &target, no_ff)))).await
 }
 
 #[tauri::command]
 async fn rebase(path: String, onto: String) -> Result<Follow> {
+    let onto = ops::short_name(&path, &onto);
     blocking(move || following(&path, || recorded(&path, Action::Rebase { onto: onto.clone() }, || ops::rebase(&path, &onto)))).await
 }
 
@@ -405,6 +410,82 @@ fn submodule_remove(path: String, file: String, force: bool) -> Result<()> {
     submodules::remove(&path, &file, force)
 }
 
+// --- Worktrees ---
+
+#[tauri::command]
+async fn worktrees(path: String) -> Result<Vec<trees::Tree>> {
+    blocking(move || trees::list(&path)).await
+}
+
+#[tauri::command]
+async fn worktree_add(path: String, folder: String, source: trees::Source) -> Result<trees::Created> {
+    blocking(move || trees::create(&path, &folder, &source)).await
+}
+
+#[tauri::command(async)]
+fn worktree_lock(path: String, folder: String, reason: String) -> Result<()> {
+    trees::lock(&path, &folder, &reason)
+}
+
+#[tauri::command(async)]
+fn worktree_unlock(path: String, folder: String) -> Result<()> {
+    trees::unlock(&path, &folder)
+}
+
+#[tauri::command]
+async fn worktree_move(path: String, folder: String, to: String) -> Result<String> {
+    blocking(move || trees::relocate(&path, &folder, &to)).await
+}
+
+/// What would be lost with these worktrees. Removing them or cleaning them up needs its fingerprint.
+#[tauri::command]
+async fn worktree_loss(path: String, folders: Vec<String>) -> Result<trees::Loss> {
+    blocking(move || trees::loss(&path, &folders)).await
+}
+
+#[tauri::command]
+async fn worktree_remove(path: String, folder: String, seen: String) -> Result<Option<Error>> {
+    blocking(move || trees::remove(&path, &folder, &seen)).await
+}
+
+#[tauri::command]
+async fn worktree_prune(path: String, folders: Vec<String>, seen: String) -> Result<()> {
+    blocking(move || trees::prune(&path, &folders, &seen)).await
+}
+
+// --- Pull requests ---
+
+/// The open pull requests of the repository in GitHub or GitLab.
+#[tauri::command]
+async fn pull_requests(forge: Forge) -> Result<forge::PullList> {
+    blocking(move || Cli::new(forge)?.list()).await
+}
+
+#[tauri::command]
+async fn pull_request(forge: Forge, number: u64) -> Result<forge::PullDetail> {
+    blocking(move || Cli::new(forge)?.detail(number)).await
+}
+
+#[tauri::command]
+async fn pull_request_checkout(path: String, forge: Forge, number: u64, name: String, remote: Option<String>, id: String, channel: Channel<Progress>) -> Result<Follow> {
+    tracked(id, channel, move || {
+        let cli = Cli::new(forge)?;
+        following(&path, || recorded(&path, Action::CheckoutPull { number }, || cli.checkout(&path, number, &name, remote.as_deref())))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pull_request_create(forge: Forge, pull: forge::NewPull) -> Result<forge::Created> {
+    blocking(move || Cli::new(forge)?.create(&pull)).await
+}
+
+/// Merge it on the server. `sha` is the commit the user saw as its last one.
+#[tauri::command]
+async fn pull_request_merge(forge: Forge, number: u64, method: forge::Method, sha: String) -> Result<()> {
+    blocking(move || Cli::new(forge)?.merge(number, method, &sha)).await
+}
+
 /// The last action that can be undone, if any.
 #[tauri::command(async)]
 fn undo_last(path: String) -> Result<Option<undo::UndoInfo>> {
@@ -518,6 +599,19 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         submodule_update,
         submodule_latest,
         submodule_remove,
+        worktrees,
+        worktree_add,
+        worktree_lock,
+        worktree_unlock,
+        worktree_move,
+        worktree_loss,
+        worktree_remove,
+        worktree_prune,
+        pull_requests,
+        pull_request,
+        pull_request_checkout,
+        pull_request_create,
+        pull_request_merge,
         undo_last,
         undo_run,
         can_restore,

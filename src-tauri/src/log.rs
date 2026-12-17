@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::git::open;
 use crate::graph::{GraphBuilder, GraphRow};
+use crate::trees;
 
 /// How many repositories keep their state. The rest are worked out again.
 const KEPT: usize = 6;
@@ -99,6 +100,8 @@ fn read_refs(repo: &mut Repository) -> Result<Refs> {
     let head = head.and_then(|h| h.peel_to_commit().ok()).map(|c| c.id());
     let unborn = repo.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(str::to_string));
     seen.push(format!("HEAD {head:?} {unborn:?}"));
+    // The branches that other worktrees are on can't be used here.
+    seen.extend(trees::fingerprint(repo));
     // `refs/stash` is only the last one.
     let _ = repo.stash_foreach(|_, _, id| {
         seen.push(format!("stash {id}"));

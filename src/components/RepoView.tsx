@@ -1,17 +1,21 @@
 import { CSSProperties, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, Task, UndoInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitRow, MergeMethod, NewPull, PullDetail, PullMode, PullRequest, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, Task, UndoInfo, WorkingStatus, Worktree } from "../api";
 import { CompareTarget, branchRef, headRef, tagRef } from "../compare";
+import { STATE_TEXT } from "../conflict";
 import { CommandError } from "../errors";
-import { commitWebUrl, requestFor } from "../forge";
+import { commitWebUrl, isTrusted, RequestPage, requestFor, requestsHome } from "../forge";
 import { activeFilter, ALL_BRANCHES, canHide, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
 import { HOSTS } from "../hosts";
-import { Key, t, tx } from "../i18n";
+import { t, tx } from "../i18n";
 import { notifyAway } from "../notify";
 import { cancelOperation, follow, inBackground, isCancelled, isInBackground, useOperation } from "../operations";
 import { EMPTY_QUERY, useSearch } from "../search";
+import { checkoutName, pullRef, pullsByBranch, pushTarget, remoteOf, targetsFor } from "../pulls";
 import { undoLabel } from "../undo";
+import { usePulls } from "../usePulls";
 import { isReading, OnScreen, readRepo, RepoData } from "../readRepo";
+import { useWorktrees } from "../worktrees";
 import { ActivityView } from "./ActivityView";
 import { CommitGraph, GraphView, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
@@ -20,6 +24,9 @@ import { ComparePanel, CompareView, useComparison } from "./CompareView";
 import { DiffTarget, DiffView, inHistory } from "./DiffView";
 import { FileTab, FileView } from "./FileView";
 import { GraphFilter } from "./GraphFilter";
+import { CreatePullDialog, MergePullDialog } from "./PullDialogs";
+import { PullPanel } from "./PullPanel";
+import { PullSection } from "./PullSection";
 import { RebaseDialog } from "./RebaseDialog";
 import { SearchView } from "./SearchView";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
@@ -28,27 +35,24 @@ import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
 import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, modKey, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
+import { useWorktreeActions } from "./Worktrees";
 
 // CodeMirror is only loaded when there is a conflict to resolve.
 const ConflictEditor = lazy(() => import("./ConflictEditor"));
-
-const STATE_TEXT: Record<string, Key> = {
-  merge: "repo.stateMerge",
-  rebase: "repo.stateRebase",
-  "cherry-pick": "repo.stateCherryPick",
-  revert: "repo.stateRevert",
-  bisect: "repo.stateBisect",
-  apply: "repo.stateApply",
-};
 
 const isFollow = (v: unknown): v is SubmoduleFollow => typeof v === "object" && v !== null && "warnings" in v && "updated" in v;
 
 const badBranchName = (name: string) => (/\s/.test(name) ? t("repo.branchNoSpaces") : null);
 
 /** What an error message looks like as a toast: the explanation, then git's own words. */
-function errorToast(error: unknown): ToastOptions {
+function errorToast(error: unknown, openRepo?: (path: string) => void): ToastOptions {
   const { note, detail } = splitError(String(error));
-  return { text: note ?? undefined, detail: detail ?? undefined };
+  const used = error instanceof CommandError && error.code === "branchInUse" ? error.params.path : null;
+  return {
+    text: note ?? undefined,
+    detail: detail ?? undefined,
+    actions: used && openRepo ? [{ label: t("worktrees.openThat"), primary: true, onClick: () => openRepo(used) }] : undefined,
+  };
 }
 
 interface RunOptions {
@@ -77,11 +81,15 @@ interface Props {
   path: string;
   /** `lane`: graph lane of the current commit, for the color of the tab. */
   onLoaded: (info: RepoInfo, lane: number | undefined) => void;
-  /** Open another repository (a submodule) in its own tab. */
+  /** Open another repository (a submodule, a worktree) in its own tab. */
   onOpenRepo: (path: string) => void;
+  onWorktrees: (trees: Worktree[]) => void;
+  /** Worktrees that have been removed, and the one to show if it was the one on screen. */
+  onWorktreesGone: (gone: Worktree[], next: string | null) => void;
+  onWorktreeMoved: (w: Worktree, to: string) => void;
 }
 
-export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
+export function RepoView({ path, onLoaded, onOpenRepo, onWorktrees, onWorktreesGone, onWorktreeMoved }: Props) {
   const ui = useUI();
   const [info, setInfo] = useState<RepoInfo | null>(null);
   const [status, setStatus] = useState<WorkingStatus | null>(null);
@@ -236,7 +244,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       try {
         const s = await api.workingStatus(path);
         const key = JSON.stringify(s);
-        if (key !== statusKey.current) load();
+        // Also a branch moved in a terminal, or in another worktree.
+        if (key !== statusKey.current || (data.current && (await api.refsState(path)) !== data.current.refs)) load();
       } catch {
         /* the full load reports errors */
       } finally {
@@ -309,6 +318,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         }]
       : undefined;
 
+  const openRepo = useRef(onOpenRepo);
+  openRepo.current = onOpenRepo;
+
   /** Run a Git action: busy state, a toast on failure (or success), then reload. */
   const run = useCallback(
     async (fn: () => Promise<unknown>, success?: string, { label = t("repo.working"), failure = t("repo.failed") }: RunOptions = {}) => {
@@ -321,7 +333,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         return true;
       } catch (e) {
         if (isCancelled(e)) ui.toast(t("sync.cancelled"));
-        else tell(failure, "error", errorToast(e));
+        else tell(failure, "error", errorToast(e, openRepo.current));
         return false;
       } finally {
         setBusy(null);
@@ -348,6 +360,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       success,
       label,
     );
+
+  const trees = useWorktrees(path, data.current?.refs ?? null, onWorktrees);
+  const worktrees = useWorktreeActions({ path, info, trees, run, onBusy: setBusy, onOpen: onOpenRepo, onGone: onWorktreesGone, onMoved: onWorktreeMoved, onFollow: noteSubmodules });
 
   const undo = async (info: UndoInfo) => {
     if (
@@ -389,12 +404,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       await load();
     } finally {
       setBusy(null);
+      pulls.refresh();
     }
   };
 
   const doPull = async (mode = pullMode) => {
     const before = read();
-    const label = t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName });
+    const label = t("repo.fetchingFrom", { remote: (head && pushTarget(head, hosts)) ?? remoteName });
     setBusy(label);
     try {
       const moved = await follow(path, label, (task) => api.pull(path, mode, task));
@@ -422,16 +438,17 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const doPush = async (force: boolean) => {
     const ahead = head?.ahead ?? 0;
-    const target = head?.upstream;
+    const target = head && pushTarget(head, hosts);
     const label = t("repo.pushingTo", { remote: target ?? remoteName });
     setBusy(label);
     try {
       await follow(path, label, (task) => api.push(path, force, task));
       // The first push of a branch is usually to propose it.
-      const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => void openUrl(request.url) }] : undefined;
+      const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => createLater.current(head!.name, request.url) }] : undefined;
       tell(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
       return true;
     } catch (e) {
+      if (isCancelled(e) && head?.link) return void ui.toast(t("sync.pushCancelled"), "warn", { text: t("sync.pushUnknown") });
       if (isCancelled(e) && head) return void (await checkPush(head.target, target ?? `${info?.remotes.includes("origin") ? "origin" : info?.remotes[0]}/${head.name}`));
       const rejected = e instanceof CommandError && e.code === "pushRejected";
       const canPull = rejected && !force && !!target;
@@ -449,18 +466,25 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       });
     } finally {
       setBusy(null);
+      pulls.refresh();
       await load();
     }
   };
 
   const [hosts] = useStored(...HOSTS);
-  const requestOf = (b: BranchInfo | null) => (info && b ? requestFor(info, b.name, b.upstream, hosts) : null);
+  const requestOf = (b: BranchInfo | null) => (info && b && !b.link ? requestFor(info, b.name, b.upstream, hosts) : null);
   const request = requestOf(head);
 
-  /** Open the website with the pull request ready, pushing first what it would lack. */
-  const createRequest = async (b: BranchInfo) => {
+  /** Propose a branch: from here with the user's `gh` or `glab`, or else on the website. */
+  const createRequest = (b: BranchInfo) => {
     const page = requestOf(b);
     if (!page) return;
+    if (pulls.list && !pulls.error && page.to.repo === forge?.repo) setCreating({ branch: b, page });
+    else createOnWeb(b, page);
+  };
+
+  /** Open the website with the pull request ready, pushing first what it would lack. */
+  const createOnWeb = async (b: BranchInfo, page: RequestPage) => {
     if (b.upstream && b.ahead === 0) return void openUrl(page.url);
     const v = await ui.confirm({
       title: t("repo.requestPushTitle"),
@@ -469,6 +493,70 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     });
     if (v && (!b.isHead || (await doPush(false)))) openUrl(page.url);
   };
+  const createLater = useRef<(branch: string, url: string) => void>(() => {});
+  createLater.current = (name, url) => {
+    const b = mounted.current && !busyRef.current ? info?.localBranches.find((b) => b.name === name) : undefined;
+    b ? createRequest(b) : void openUrl(url);
+  };
+
+  // --- Pull requests ---------------------------------------------------------
+  const requests = useMemo(() => info && requestsHome(info, hosts), [info, hosts]);
+  const forge = requests && (requests.service === "github" || requests.service === "gitlab") && isTrusted(requests, hosts) ? requests : null;
+  const pulls = usePulls(forge);
+  const pullMarks = useMemo(() => (info && forge && pulls.list ? { home: forge, byBranch: pullsByBranch(pulls.list.pulls, info, forge.host, hosts) } : null), [info, forge, pulls.list, hosts]);
+  const pullOf = (name: string, remote: boolean) => pullMarks?.byBranch.get(`${remote ? "remote" : "local"}:${name}`);
+  const headPull = head && pullOf(head.name, false);
+  /** What is chosen can also be a pull request: "pull:12". */
+  const pullOnShow = forge && !comparing && selected?.startsWith("pull:") ? Number(selected.slice(5)) : null;
+  const [creating, setCreating] = useState<{ branch: BranchInfo; page: RequestPage } | null>(null);
+  const [merging, setMerging] = useState<PullDetail | null>(null);
+
+  const showPull = (p: PullRequest) => {
+    pick(`pull:${p.number}`);
+    setReveal({ id: p.headSha });
+  };
+
+  const pullName = (p: PullRequest) => checkoutName(p, info!, forge!.host, hosts);
+  const checkoutPull = (p: PullRequest) =>
+    runRemote((task) => api.pullCheckout(path, forge!, p.number, pullName(p), remoteOf(info!, forge!, hosts), task), t("repo.nowOn", { branch: pullName(p) }), t("repo.switching"));
+
+  const createPull = async (b: BranchInfo, page: RequestPage, pull: NewPull) => {
+    let made: number | null = null;
+    const pr = page.service === "gitlab" ? "MR" : "PR";
+    await run(
+      async () => {
+        if (b.isHead && (!b.upstream || b.ahead > 0)) {
+          // Only the current branch can be pushed, and it may not be this one any more.
+          if ((await api.repoInfo(path)).head !== b.name) throw new CommandError("badAction");
+          await follow(path, t("repo.pushingTo", { remote: b.upstream ?? remoteName }), (task) => api.push(path, false, task));
+        }
+        made = (await api.pullCreate(page.to, pull)).number;
+      },
+      undefined,
+      { label: t("pulls.creating", { pr }), failure: t("pulls.createFailed") },
+    );
+    if (made === null) return false;
+    ui.toast(t("pulls.created", { ref: pullRef(page.service, made) }), "success");
+    pulls.refresh();
+    pick(`pull:${made}`);
+    return true;
+  };
+
+  const mergePull = async (p: PullDetail, method: MergeMethod) => {
+    setMerging(null);
+    const ref = pullRef(forge!.service, p.number);
+    await run(
+      async () => {
+        await api.pullMerge(forge!, p.number, method, p.headSha);
+        // Bring the result. If it fails, the next fetch will.
+        await inBackground(path, (task) => api.fetch(path, task)).catch(() => {});
+      },
+      t("pulls.mergedDone", { ref, target: p.target }),
+      { label: t("pulls.merging", { ref }), failure: t("pulls.mergeFailed") },
+    );
+    pulls.refresh();
+  };
+
   // A toast can outlive the moment it was shown: by then something else may be
   // running, or this repository may not be the one on screen.
   const pullLater = useRef<(mode: PullMode) => void>(() => {});
@@ -839,7 +927,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         if (force) await run(() => api.deleteBranch(path, b.name, true), t("repo.branchDeleted", { name: b.name }));
         return;
       }
-      ui.toast(t("repo.branchNotDeleted", { name: b.name }), "error", errorToast(e));
+      ui.toast(t("repo.branchNotDeleted", { name: b.name }), "error", errorToast(e, onOpenRepo));
     }
     load();
   };
@@ -864,14 +952,17 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const branchMenu = (e: React.MouseEvent, b: BranchInfo, remote: boolean): void => {
     const isHead = !remote && b.isHead;
+    const used = remote ? undefined : worktrees.used.get(b.name);
     const items: MenuEntry[] = [
+      used ? { label: t("worktrees.openUsing"), icon: "folder-tree", disabled: used.missing, onClick: () => worktrees.open(used) } :
       { label: remote ? t("repo.checkoutRemote") : t("repo.checkout"), icon: "square-check", hint: t("repo.doubleClick"), disabled: isHead, onClick: () => checkout(b.name, remote) },
       "-",
-      { label: t("repo.mergeInto", { from: b.name, into: headName }), icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), t("repo.merged"), { label: t("repo.merging") }) },
-      { label: t("repo.rebaseOnto", { branch: headName, onto: b.name }), icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), t("repo.rebased"), { label: t("repo.rebasing") }) },
+      { label: t("repo.mergeInto", { from: b.name, into: headName }), icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, branchRef(b.name, remote), false), t("repo.merged"), { label: t("repo.merging") }) },
+      { label: t("repo.rebaseOnto", { branch: headName, onto: b.name }), icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, branchRef(b.name, remote)), t("repo.rebased"), { label: t("repo.rebasing") }) },
       "-",
       { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", disabled: isHead || !compareHead, onClick: () => compareHead && compare(compareHead, branchRef(b.name, remote), "contribution") },
-      { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(b.name, b.name) },
+      { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(branchRef(b.name, remote), b.name) },
+      { label: t("worktrees.from"), icon: "folder-tree", onClick: () => worktrees.create({ branch: b, remote }) },
     ];
     if (!remote) {
       items.push({
@@ -881,10 +972,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           if (v?.name.trim() && v.name.trim() !== b.name) run(() => api.renameBranch(path, b.name, v.name.trim()), t("repo.branchRenamed"));
         },
       });
-      if (isHead) items.push({ label: "Push", icon: "arrow-up-from-line", onClick: () => push(false) });
+      if (isHead) items.push({ label: "Push", icon: "arrow-up-from-line", disabled: b.link?.readOnly, onClick: () => push(false) });
     }
     const page = remote ? null : requestOf(b);
-    if (page) {
+    const pull = pullOf(b.name, remote);
+    if (pull) {
+      items.push({ label: t("pulls.see", { ref: pullRef(forge!.service, pull.number) }), icon: "git-pull-request", onClick: () => showPull(pull) });
+    } else if (page) {
       items.push({
         label: t(page.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"),
         icon: "git-pull-request",
@@ -989,6 +1083,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     ui.menu(e, [
       { label: t("repo.checkoutCommit"), icon: "square-check", hint: t("repo.detached"), disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), t("repo.headAt", { sha: short }), { label: t("repo.switchingShort") }) },
       { label: t("repo.branchHere"), icon: "git-branch", onClick: () => newBranch(c.id, short) },
+      { label: t("worktrees.from"), icon: "folder-tree", onClick: () => worktrees.create({ sha: c.id }) },
       { label: t("repo.tagHere"), icon: "tag", onClick: () => newTag(c.id) },
       { label: t("inspect.compareWith", { name: headName }), icon: "arrow-left-right", hint: t("inspect.compareClick", { key: modKey }), disabled: isHead || !info?.headTarget, onClick: () => info?.headTarget && compareCommits(c.id, info.headTarget) },
       "-",
@@ -1100,6 +1195,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       operation={operation}
       onCancel={() => cancelOperation(path)}
       head={head}
+      target={head && pushTarget(head, hosts)}
       hasRemote={hasRemotes}
       onBranch={!!info?.head}
       unborn={status?.unborn ?? false}
@@ -1110,7 +1206,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onFetch={doFetch}
       onPull={() => doPull()}
       onPush={push}
-      request={request?.service ?? null}
+      request={headPull ? null : request?.service ?? null}
       onRequest={() => head && createRequest(head)}
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
@@ -1124,7 +1220,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         setSearching(false);
         setActivity(true);
       }}
-      onRefresh={() => run(async () => {}, undefined, { label: t("repo.refreshing") })}
+      onRefresh={() => run(async () => pulls.refresh(), undefined, { label: t("repo.refreshing") })}
       searchRef={searchRef}
       query={query}
       onQuery={setQuery}
@@ -1189,6 +1285,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     );
   }
 
+  // As it is now: it may have been pushed since the dialog opened.
+  const creatingFrom = creating && (info.localBranches.find((b) => b.name === creating.branch.name) ?? creating.branch);
   const empty = log.commits.length === 0;
   // Uncommitted changes are what you most likely came for, until you choose a commit.
   const showChanges = empty || (wipFiles > 0 && (selected === null || selected === WIP));
@@ -1239,6 +1337,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       <div className="repo-view" style={layout}>
         <Sidebar
           info={info}
+          target={head && pushTarget(head, hosts)}
           stashes={stashes}
           submodules={submodules}
           conflicts={status.conflicted.length}
@@ -1255,6 +1354,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           onSubmoduleOpen={openSubmodule}
           onSubmoduleMenu={submoduleMenu}
           onAddSubmodule={addSubmodule}
+          worktrees={worktrees}
+          pulls={(match) => <PullSection home={requests} hasRemotes={hasRemotes} pulls={pulls} match={match} current={pullOnShow} onPick={showPull} />}
         />
         <Resizer value={sideWidth} onChange={setSideWidth} min={180} max={420} />
         <main className="history">
@@ -1376,6 +1477,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 onRefMenu={(e, r) => refMenu(e, r)}
                 onWipMenu={wipMenu}
                 onActivate={activate}
+                pulls={pullMarks}
+                onPull={showPull}
                 key={path}
               />
               {reaching && <div className="history-foot" role="status">{t("history.loading")}</div>}
@@ -1406,9 +1509,21 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             }}
             onPick={pick}
           />
+        ) : pullOnShow !== null ? (
+          <PullPanel
+            key={pullOnShow}
+            home={forge!}
+            number={pullOnShow}
+            version={pulls.at}
+            busy={busy !== null}
+            current={headPull?.number === pullOnShow}
+            onCheckout={checkoutPull}
+            onMerge={setMerging}
+            onOpen={(url) => void openUrl(url)}
+          />
         ) : showChanges ? (
           <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
-        ) : selected && selected !== WIP ? (
+        ) : selected && selected !== WIP && !selected.startsWith("pull:") ? (
           <CommitPanel
             repo={info.path}
             id={selected}
@@ -1437,6 +1552,22 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           </aside>
         )}
       </div>
+      {worktrees.dialog}
+      {creating && creatingFrom && (
+        <CreatePullDialog
+          page={creating.page}
+          branch={creatingFrom}
+          title={log.commits.find((c) => c.id === creatingFrom.target)?.summary ?? ""}
+          targets={targetsFor(info, creating.page, hosts)}
+          onCreate={(pull) => createPull(creatingFrom, creating.page, pull)}
+          onWeb={() => {
+            setCreating(null);
+            createOnWeb(creatingFrom, creating.page);
+          }}
+          onClose={() => setCreating(null)}
+        />
+      )}
+      {merging && forge && <MergePullDialog home={forge} pull={merging} onMerge={(method) => mergePull(merging, method)} onClose={() => setMerging(null)} />}
       {rebaseBase && (
         <RebaseDialog
           repo={info.path}

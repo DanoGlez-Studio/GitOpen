@@ -1,19 +1,13 @@
 import { CSSProperties, useEffect, useState } from "react";
 import { laneColor } from "../lanes";
 import { t, tx } from "../i18n";
+import { RepoTab, tabLabel } from "../worktrees";
 import { Icon, IconName } from "./icons";
 import { Logo } from "./Logo";
 import { IconButton, shortcut } from "./ui";
 
-export interface RecentRepo {
-  path: string;
-  name: string;
-  /** Graph lane of the branch it was on, for its color. */
-  lane?: number;
-}
-
 interface Props {
-  recent: RecentRepo[];
+  recent: RepoTab[];
   onOpen: () => void;
   onClone: () => void;
   onInit: () => void;
@@ -53,7 +47,7 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
       {recent.length > 0 ? (
         <section className="recent">
           <h2>{t("app.recent")}</h2>
-          {recent.map((r) => (
+          {recent.map((r) => [r, tabLabel(r, recent)] as const).map(([r, label]) => (
             <div
               key={r.path}
               className="recent-item"
@@ -65,13 +59,13 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
             >
               <span className="recent-dot" />
               <span className="recent-text">
-                <span className="recent-name">{r.name}</span>
+                <span className="recent-name">{label.name}{label.branch && <span className="tab-branch"> · {label.branch}</span>}</span>
                 <span className="recent-path">{r.path}</span>
               </span>
               <IconButton
                 icon="x"
                 iconSize={14}
-                label={t("app.forgetNamed", { name: r.name })}
+                label={t("app.forgetNamed", { name: [label.name, label.branch].filter(Boolean).join(" · ") })}
                 title={t("app.forget")}
                 onClick={(e) => {
                   e.stopPropagation();

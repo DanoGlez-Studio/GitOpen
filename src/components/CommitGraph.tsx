@@ -1,9 +1,11 @@
 import { CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CommitRow, GraphRow, RefLabel, fullDate, relativeTime } from "../api";
+import { CommitRow, GraphRow, PullRequest, RefLabel, fullDate, relativeTime } from "../api";
 import { commitOf, History } from "../history";
 import { Key, t, useLanguage } from "../i18n";
+import type { RemotePage } from "../forge";
 import { laneColor, laneText } from "../lanes";
 import { Icon } from "./icons";
+import { pullTitle, PullSign } from "./PullSection";
 import { Avatar, isModClick, Pill } from "./ui";
 
 export const ROW_HEIGHT = 34;
@@ -72,8 +74,15 @@ function WipCell({ width, column, connect, conflicts }: { width: number; column:
 
 const REF_TITLE: Record<RefLabel["kind"], Key> = { head: "panels.refHead", local: "panels.refLocal", remote: "panels.refRemote", tag: "panels.refTag" };
 
+/** The open pull requests by branch (see `pullsByBranch`), and where they are. */
+export interface PullMarks {
+  home: RemotePage;
+  byBranch: Map<string, PullRequest>;
+}
+
 /** A branch or tag, in the color of its lane. */
-function RefChip({ r, lane, pop, onContextMenu }: { r: RefLabel; lane: number; pop: boolean; onContextMenu: (e: React.MouseEvent) => void }) {
+function RefChip({ r, lane, pop, pulls, onContextMenu, onPull }: { r: RefLabel; lane: number; pop: boolean; pulls: PullMarks | null; onContextMenu: (e: React.MouseEvent) => void; onPull: (p: PullRequest) => void }) {
+  const pull = r.kind === "tag" ? undefined : pulls?.byBranch.get(`${r.kind === "remote" ? "remote" : "local"}:${r.name}`);
   return (
     <span
       className={`ref ref-${r.kind}${pop && r.kind === "head" ? " pop" : ""}`}
@@ -84,6 +93,20 @@ function RefChip({ r, lane, pop, onContextMenu }: { r: RefLabel; lane: number; p
       {r.kind === "head" && <Icon name="check" size={11} />}
       {r.kind === "tag" && <Icon name="tag" size={11} />}
       <span>{r.name}</span>
+      {pull && (
+        <span
+          className="pull-mark"
+          role="img"
+          aria-label={pullTitle(pull, pulls!.home)}
+          title={pullTitle(pull, pulls!.home)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPull(pull);
+          }}
+        >
+          <PullSign pull={pull} size={10} />
+        </span>
+      )}
     </span>
   );
 }
@@ -113,6 +136,8 @@ interface Handlers {
   onWipMenu: (e: React.MouseEvent) => void;
   /** Double-click on a row: check out its branch, if it has one. */
   onActivate: (c: CommitRow) => void;
+  /** A click on the mark of a branch's pull request. */
+  onPull: (p: PullRequest) => void;
 }
 
 interface Props extends Handlers {
@@ -132,6 +157,7 @@ interface Props extends Handlers {
   matches: Set<string> | null;
   /** Commits that just arrived from a remote, newest first. */
   fresh: string[];
+  pulls: PullMarks | null;
 }
 
 interface RowProps {
@@ -147,11 +173,12 @@ interface RowProps {
   pop: boolean;
   /** Position among the commits that just arrived, or -1. */
   fresh: number;
+  pulls: PullMarks | null;
   handlers: React.RefObject<Handlers>;
 }
 
 // Scrolling only mounts the rows that come into view; the rest stay as they are.
-const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, isHead, belowWip, pop, fresh, handlers }: RowProps) {
+const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, isHead, belowWip, pop, fresh, pulls, handlers }: RowProps) {
   useLanguage();
   const rest = c.refs.slice(maxRefs);
   return (
@@ -173,6 +200,8 @@ const Row = memo(function Row({ c, top, graphWidth, maxRefs, selected, match, is
             r={r}
             lane={c.graph.color}
             pop={pop}
+            pulls={pulls}
+            onPull={(p) => handlers.current.onPull(p)}
             onContextMenu={(e) => {
               e.stopPropagation();
               handlers.current.onRefMenu(e, r, c);
@@ -376,6 +405,7 @@ export function CommitGraph(p: Props) {
         belowWip={hasWip && isHead && headFirst}
         pop={pop && isHead}
         fresh={freshAt.get(c.id) ?? -1}
+        pulls={p.pulls}
         handlers={handlers}
       />,
     );

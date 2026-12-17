@@ -1,20 +1,21 @@
 import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
-import { api, RepoInfo } from "./api";
+import { api, RepoInfo, Worktree } from "./api";
 import { CloneDialog } from "./components/CloneDialog";
 import { Icon, IconName } from "./components/icons";
 import { Logo } from "./components/Logo";
 import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
-import { RecentRepo, Welcome } from "./components/Welcome";
+import { Welcome } from "./components/Welcome";
 import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
 import { UpdateButton, useUpdates } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
 import { Key, t, useLanguage } from "./i18n";
 import { notifyAway } from "./notify";
 import { pickDirectory } from "./pick";
+import { RepoTab, sameRepo, settleTabs, splitPath, tabLabel, withBranches } from "./worktrees";
 import "./App.css";
 
-type Tab = RecentRepo;
+type Tab = RepoTab;
 
 const TABS_KEY = "gitopen.tabs";
 const RECENT_KEY = "gitopen.recent";
@@ -118,22 +119,39 @@ export default function App() {
     });
   };
 
-  // Once a repo loads, remember it. The tab may have been opened on a subfolder:
-  // switch it to the repo root so the same repo never gets two tabs.
+  const tabsNow = useRef(tabs);
+  tabsNow.current = tabs;
+
+  // Once a repo loads, remember it.
   const onLoaded = useCallback((opened: string, info: RepoInfo, lane: number | undefined) => {
-    const tab = { path: info.path, name: info.name, lane };
-    setRecent((r) => [tab, ...r.filter((x) => x.path !== info.path)].slice(0, 12));
-    setTabs((t) => (t.some((x) => x.path === info.path && x.lane !== lane) ? t.map((x) => (x.path === info.path ? tab : x)) : t));
-    if (opened !== info.path) {
-      setTabs((t) => {
-        const others = t.filter((x) => x.path !== opened && x.path !== info.path);
-        const i = t.findIndex((x) => x.path === opened);
-        others.splice(Math.max(0, i), 0, tab);
-        return others;
-      });
-      setActive((a) => (a === opened ? info.path : a));
-    }
+    const tab: Tab = { path: info.path, name: info.name, lane, id: info.id, common: info.common, worktreeOf: info.worktreeOf };
+    setRecent((r) => [{ branch: r.find((x) => sameRepo(x, tab))?.branch, ...tab }, ...r.filter((x) => !sameRepo(x, tab))].slice(0, 12));
+    const before = tabsNow.current;
+    if (settleTabs(before, opened, tab) === before) return;
+    setTabs((t) => settleTabs(t, opened, tab));
+    setActive((a) => (a === opened ? tab.path : a));
   }, []);
+
+  const onWorktrees = useCallback((trees: Worktree[]) => {
+    setTabs((t) => withBranches(t, trees));
+    setRecent((r) => withBranches(r, trees));
+  }, []);
+
+  const onWorktreesGone = (gone: Worktree[], next: string | null) => {
+    const isGone = (x: Tab) => gone.some((w) => sameRepo(w, x));
+    setRecent((r) => r.filter((x) => !isGone(x)));
+    if (current && isGone(current)) {
+      if (next) openPath(next);
+      else setActive(null);
+    }
+    setTabs((t) => t.filter((x) => !isGone(x)));
+  };
+
+  const onWorktreeMoved = (w: Worktree, to: string) => {
+    const move = (all: Tab[]) => all.map((x) => (sameRepo(w, x) ? { ...x, path: to, name: splitPath(to)[1] } : x));
+    setTabs(move);
+    setRecent(move);
+  };
 
   const current = tabs.find((t) => t.path === active) ?? null;
   const currentIndex = current ? tabs.indexOf(current) : -1;
@@ -149,7 +167,7 @@ export default function App() {
         <div className="brand"><Logo height={22} /></div>
         <div className="tabs">
           <div className="tab-list" role="tablist" aria-label={t("app.openRepos")} ref={tabList}>
-            {tabs.map((tab) => (
+            {tabs.map((tab) => [tab, tabLabel(tab, tabs)] as const).map(([tab, label]) => (
               <div
                 key={tab.path}
                 className="tab"
@@ -157,7 +175,7 @@ export default function App() {
                 tabIndex={0}
                 aria-selected={tab === current}
                 style={{ "--lane": laneColor(tab.lane) } as CSSProperties}
-                title={tab.path}
+                title={[label.branch && `${label.name} · ${label.branch}`, tab.path].filter(Boolean).join("\n")}
                 onClick={() => setActive(tab.path)}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
@@ -166,10 +184,10 @@ export default function App() {
                 }}
               >
                 <span className="tab-dot" />
-                <span className="tab-name">{tab.name}</span>
+                <span className="tab-name">{label.name}{label.branch && <span className="tab-branch"> · {label.branch}</span>}</span>
                 <IconButton
                   icon="x"
-                  label={t("app.closeTab", { name: tab.name })}
+                  label={t("app.closeTab", { name: [label.name, label.branch].filter(Boolean).join(" · ") })}
                   size={22}
                   iconSize={13}
                   onClick={(e) => {
@@ -204,7 +222,7 @@ export default function App() {
       </header>
 
       {current ? (
-        <RepoView key={current.path} path={current.path} onLoaded={(info, lane) => onLoaded(current.path, info, lane)} onOpenRepo={openPath} />
+        <RepoView key={current.path} path={current.path} onLoaded={(info, lane) => onLoaded(current.path, info, lane)} onOpenRepo={openPath} onWorktrees={onWorktrees} onWorktreesGone={onWorktreesGone} onWorktreeMoved={onWorktreeMoved} />
       ) : (
         <Welcome
           recent={recent}

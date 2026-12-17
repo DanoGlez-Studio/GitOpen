@@ -7,3 +7,5 @@ export { conflict } from "./conflict";
 export { inspect } from "./inspect";
 export { history } from "./history";
 export { sync } from "./sync";
+export { worktrees } from "./worktrees";
+export { pulls } from "./pulls";

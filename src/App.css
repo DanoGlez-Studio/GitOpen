@@ -421,6 +421,17 @@ kbd { margin-right: 4px; padding: 1px 5px; border: 1px solid var(--line); border
 .side-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swatch { flex: none; width: 14px; height: 4px; border-radius: 2px; background: var(--lane); }
 .swatch.hollow { background: none; box-shadow: inset 0 0 0 1.5px var(--lane); }
+/* Worktrees */
+.side-item.tall { height: 42px; }
+.side-two { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.side-two .side-name { flex: none; }
+.side-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--mut); }
+.side-lock { flex: none; display: flex; color: var(--mut); }
+.tab-branch { font-weight: 400; color: var(--mut); }
+.select.wide select { width: 100%; height: 34px; font-size: 12.5px; }
+.select.wide .icon { right: 11px; top: 11px; }
+.loss { margin: 6px 0 0; padding-left: 18px; }
+.loss-box { margin-top: 12px; }
 .side-empty { padding: 2px 12px 6px 43px; font-size: 12px; color: var(--mut); }
 
 /* ---------- History ---------- */
@@ -764,6 +775,60 @@ kbd { margin-right: 4px; padding: 1px 5px; border: 1px solid var(--line); border
 .compare-side .select select { width: 168px; }
 .compare-same { padding-top: 12px; }
 h4.fh-count { margin: 0; font-weight: 600; }
+
+/* ---------- Pull requests ---------- */
+.pull-sign { flex: none; display: inline-flex; color: var(--acc); }
+.pull-sign.pull-draft { color: var(--mut); }
+.pull-sign.pull-approved { color: var(--ok); }
+.pull-sign.pull-failing { color: var(--bad); }
+/* On the color of the lane, it needs a background of its own. */
+.ref > .pull-mark { flex: none; width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; margin-right: -5px; border-radius: 50%; background: var(--bg); cursor: pointer; }
+.pull-mark .icon { stroke-width: 2.6; }
+.pull-filter { padding: 2px 12px 6px 16px; overflow: hidden; }
+.pull-filter .segmented button { height: 22px; padding: 0 8px; font-size: 11.5px; }
+.side-ref { flex: none; font-family: var(--mono); font-size: 11px; color: var(--mut); }
+.side-note { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 2px 12px 8px 20px; font-size: 12px; line-height: 1.5; color: var(--mut); }
+.side-note p { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+.side-detail { max-height: 90px; overflow-y: auto; font-family: var(--mono); font-size: 11px; }
+.side-command { max-width: 100%; display: flex; align-items: center; gap: 4px; }
+.side-command code { color: var(--tx); }
+.ok-text { color: var(--ok); }
+.bad-text { color: var(--bad); }
+.pull-state { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pull-meta { grid-template-columns: 76px 1fr; }
+.pull-part { flex: none; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.pull-part:last-child { border-bottom: 0; }
+.pull-part h4 { margin: 0 0 8px; display: flex; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 650; }
+.pull-part h4 > span { font-weight: 500; }
+.pull-part > p { margin: 0; }
+.pull-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pull-list li { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.check-sign { flex: none; color: var(--mut); }
+.check-passing { color: var(--ok); }
+.check-failing { color: var(--bad); }
+.check-pending { color: var(--warn); }
+.web-link { border-radius: 3px; color: var(--acc); cursor: pointer; overflow-wrap: anywhere; }
+.web-link:hover { text-decoration: underline; }
+.web-link .icon { display: inline-block; vertical-align: -1px; }
+.select.wide select { width: 100%; height: 34px; background: var(--bg); font-family: var(--mono); }
+.select.wide .icon { top: 11px; }
+
+.md { line-height: 1.55; color: var(--tx2); overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote { margin: 0 0 10px; }
+.md ul, .md ol { padding-left: 20px; }
+.md li { margin: 3px 0; }
+.md li > ul, .md li > ol, .md li > p { margin: 3px 0; }
+.md .md-task { margin-left: -18px; list-style: none; }
+.md .md-task > input { margin: 0 6px 0 0; vertical-align: -2px; }
+.md-h { margin: 14px 0 6px; font-size: 12.5px; font-weight: 650; color: var(--tx); }
+.md-h1 { font-size: 15px; }
+.md-h2 { font-size: 14px; }
+.md-h3 { font-size: 13px; }
+.md pre { padding: 8px 10px; overflow-x: auto; border-radius: var(--r-1); background: var(--bg3); font-family: var(--mono); font-size: 11.5px; }
+.md blockquote { padding-left: 10px; border-left: 3px solid var(--line2); color: var(--mut); }
+.md hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
 
 /* ---------- Small windows ---------- */
 @container history (max-width: 760px) {

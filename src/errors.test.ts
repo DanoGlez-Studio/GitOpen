@@ -23,7 +23,7 @@ it("has a text for every code that Rust can answer with", () => {
   }
   expect(codes.size).toBeGreaterThan(20);
   const known = Object.keys(dictionaries.es.errors);
-  // Other camelCase names that Rust sends are kinds of things, not errors.
-  const kinds = ["cherryPick", "createBranch", "renameBranch", "deleteBranch", "moveBranch", "deleteTag", "createTag", "dropStash"];
+  // Other camelCase names that Rust sends are kinds of things, not errors; and one is a setting.
+  const kinds = ["cherryPick", "createBranch", "renameBranch", "deleteBranch", "moveBranch", "deleteTag", "createTag", "dropStash", "gitopenPull"];
   expect([...codes].filter((c) => !known.includes(c) && !kinds.includes(c))).toEqual([]);
 });

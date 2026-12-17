@@ -12,6 +12,12 @@ export interface RemotePage {
 /** Services the user has chosen for their own servers, by domain. */
 export type Hosts = Record<string, Service>;
 
+/** Not `in` nor `[]`: "constructor" is a possible name too. */
+const has = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+
+/** Hosts that only serve git, when the usual port is closed. */
+const ALIASES: Record<string, string> = { "ssh.github.com": "github.com", "altssh.gitlab.com": "gitlab.com" };
+
 /** Where a remote lives on the web. Null for local folders. The address never carries its user or password. */
 export function remotePage(remoteUrl: string, hosts: Hosts = {}): RemotePage | null {
   const url = remoteUrl.trim();
@@ -21,10 +27,11 @@ export function remotePage(remoteUrl: string, hosts: Hosts = {}): RemotePage | n
     // git@host:owner/name. Not C:\folder: a host has more than one letter.
     url.match(/^(?:[^@/:]+@)?([^:/\\]{2,}):(?!\/\/)(.+?)(?:\.git)?\/?$/);
   if (!m) return null;
-  const host = m[1].toLowerCase();
+  let host = m[1].toLowerCase();
   const name = host.replace(/:\d+$/, "");
+  if (has(ALIASES, name)) host = ALIASES[name];
   const guess: Service = name.includes("gitlab") ? "gitlab" : name.includes("bitbucket") ? "bitbucket" : name === "codeberg.org" || name.includes("gitea") || name.includes("forgejo") ? "codeberg" : "github";
-  return { host, repo: m[2].replace(/^\/+/, ""), service: hosts[name] ?? guess };
+  return { host, repo: m[2].replace(/^\/+/, ""), service: has(hosts, name) ? hosts[name] : guess };
 }
 
 const base = (p: RemotePage) => `https://${p.host}/${p.repo.split("/").map(encodeURIComponent).join("/")}`;
@@ -82,8 +89,33 @@ interface Remotes {
   remoteHeads: (string | null)[];
 }
 
+/**
+ * Where the pull requests of a repository are: in the one it was forked from, if
+ * there is a remote called "upstream". Null without a web page.
+ */
+export function requestsHome(info: Remotes, hosts?: Hosts): RemotePage | null {
+  const at = (name: string | undefined) => (name === undefined ? null : remotePage(info.remoteUrls[info.remotes.indexOf(name)] ?? "", hosts));
+  const own = at(info.remotes.includes("origin") ? "origin" : info.remotes[0]);
+  const original = info.remotes.includes("upstream") ? at("upstream") : null;
+  return original && (!own || original.host === own.host) ? original : own;
+}
+
+/**
+ * Whether `gh` or `glab` can be run for this server without asking. Their token
+ * may travel to it, so for a server of one's own the user says yes first, by
+ * choosing its service.
+ */
+export function isTrusted({ host }: RemotePage, hosts: Hosts): boolean {
+  const name = host.replace(/:\d+$/, "");
+  return name === "github.com" || name === "gitlab.com" || name.endsWith(".ghe.com") || has(hosts, name);
+}
+
 export interface RequestPage {
   url: string;
+  /** The repository and the name there of the branch to propose. */
+  from: RemotePage;
+  branch: string;
+  to: RemotePage;
   /** Where it would be merged. */
   service: Service;
   target: string | null;
@@ -108,5 +140,5 @@ export function requestFor(info: Remotes, branch: string, upstream: string | nul
   const target = to.head ?? null;
   const name = tracked ? upstream!.slice(tracked.length + 1) : branch;
   if (to === from && name === target) return null;
-  return { url: newPullRequestUrl({ from: from.page, branch: name, to: to.page, target }), service: to.page.service, target };
+  return { url: newPullRequestUrl({ from: from.page, branch: name, to: to.page, target }), from: from.page, branch: name, to: to.page, service: to.page.service, target };
 }
