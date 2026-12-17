@@ -1,12 +1,15 @@
 import { RefObject, useEffect, useRef } from "react";
-import { BranchInfo, PullMode, UndoInfo } from "../api";
+import { BranchInfo, PullMode } from "../api";
+import { ariaKeys, isCombo, isComposing } from "../commands/keys";
+import type { ActionId } from "../commands/list";
+import { Action, hover, once, menuItem, resolve, States } from "../commands/registry";
+import { keysOf, keysText, useShortcuts } from "../commands/shortcuts";
 import { Key, number, t } from "../i18n";
 import { Service } from "../forge";
 import { Operation, progressText } from "../operations";
-import { undoLabel } from "../undo";
-import { Icon, IconName } from "./icons";
+import { Icon } from "./icons";
 import { ProgressBar } from "./ProgressBar";
-import { below, Button, IconButton, shortcut, Spinner, useUI } from "./ui";
+import { below, Button, IconButton, moveFocus, Spinner, useUI } from "./ui";
 
 const PULL: Record<PullMode, { label: Key; title: Key }> = {
   ff: { label: "panels.pullFf", title: "panels.pullTitleFf" },
@@ -15,19 +18,26 @@ const PULL: Record<PullMode, { label: Key; title: Key }> = {
 };
 
 interface ToolProps {
-  icon: IconName;
+  action: Action;
+  /** Shorter than the text of the action, which is what it says on hover. */
   label: string;
-  title: string;
+  title?: string;
   count?: number;
   primary?: boolean;
-  disabled: boolean;
-  onClick: () => void;
 }
 
-function Tool({ icon, label, title, count = 0, primary, disabled, onClick }: ToolProps) {
+function Tool({ action, label, title, count = 0, primary }: ToolProps) {
+  const keys = keysOf(action.id);
   return (
-    <button className={primary ? "tool primary" : "tool"} title={title} aria-label={count ? `${label} (${number(count)})` : label} disabled={disabled} onClick={onClick}>
-      <Icon name={icon} />
+    <button
+      className={primary ? "tool primary" : "tool"}
+      title={hover(action, title)}
+      aria-label={count ? `${label} (${number(count)})` : label}
+      aria-keyshortcuts={keys ? ariaKeys(keys) : undefined}
+      disabled={action.off !== null}
+      onClick={once(action.run)}
+    >
+      <Icon name={action.icon!} />
       <span className="tool-label">{label}</span>
       {count > 0 && <span className="tool-badge">{number(count)}</span>}
     </button>
@@ -43,38 +53,21 @@ function Caret({ label, primary, disabled, onClick }: { label: string; primary?:
 }
 
 interface Props {
+  /** What the repository can do now. */
+  actions: States;
   /** False while the repository is being read for the first time, or couldn't be. */
   ready: boolean;
   /** What is being done, or null. */
   busy: string | null;
   /** The one waiting for the remote, if that is what is being done. */
   operation: Operation | null;
-  onCancel: () => void;
   head: BranchInfo | null;
   /** Where it pushes to, as text. Null if it has never been pushed. */
   target: string | null;
-  hasRemote: boolean;
-  /** HEAD is on a branch. */
-  onBranch: boolean;
-  unborn: boolean;
-  changes: number;
-  stashes: number;
   pullMode: PullMode;
   onPullMode: (m: PullMode) => void;
-  onFetch: () => void;
-  onPull: () => void;
-  onPush: (force: boolean) => void;
   /** Propose the current branch: "merge request" in GitLab. Null if its remote has no web page or it is the main branch. */
   request: Service | null;
-  onRequest: () => void;
-  onNewBranch: () => void;
-  onStash: () => void;
-  onPop: () => void;
-  /** The last action that can be undone. */
-  undo: UndoInfo | null;
-  onUndo: () => void;
-  onActivity: () => void;
-  onRefresh: () => void;
   searchRef: RefObject<HTMLInputElement | null>;
   query: string;
   onQuery: (q: string) => void;
@@ -86,15 +79,19 @@ interface Props {
   /** The quick search only goes through this many commits, if there are more. */
   loaded: number | null;
   searching: boolean;
-  onSearchAll: () => void;
 }
 
 export function Toolbar(p: Props) {
   const ui = useUI();
   const { head } = p;
-  const off = !p.ready || !!p.busy;
+  const act = (id: ActionId) => resolve(id, p.actions);
+  useShortcuts();
   const ahead = head?.ahead ?? 0;
-  const noPush = off || !p.hasRemote || !p.onBranch || !!head?.link?.readOnly;
+  const push = act("push");
+  const cancel = act("cancel");
+  const searchAll = act("searchAll");
+  const refresh = act("refresh");
+  const findKeys = keysText("search");
   const pushFirst = ahead > 0 && p.ready;
   const progress = p.operation?.progress ?? null;
 
@@ -105,21 +102,19 @@ export function Toolbar(p: Props) {
   }, [p.busy]);
 
   return (
-    <div className="toolbar" role="toolbar" aria-label={t("panels.toolbar")}>
+    <div className="toolbar" role="toolbar" aria-label={t("panels.toolbar")} onKeyDown={(e) => moveFocus(e, "button", true)}>
       <div className="tool-group">
-        <Tool icon="rotate-cw" label={t("panels.fetch")} title={t("panels.fetchTitle")} disabled={off || !p.hasRemote} onClick={p.onFetch} />
+        <Tool action={act("fetch")} label={t("panels.fetch")} title={t("panels.fetchTitle")} />
         <div className="split">
           <Tool
-            icon="arrow-down-to-line"
+            action={act("pull")}
             label={t("panels.pull")}
             count={head?.behind}
-            title={p.target ? t(PULL[p.pullMode].title) : t("panels.noUpstream")}
-            disabled={off || !p.target}
-            onClick={p.onPull}
+            title={t(PULL[p.pullMode].title)}
           />
           <Caret
             label={t("panels.pullOptions")}
-            disabled={off}
+            disabled={!p.ready || !!p.busy}
             onClick={(e) =>
               ui.menu(below(e.currentTarget), [
                 { heading: t("panels.pullMode") },
@@ -130,34 +125,28 @@ export function Toolbar(p: Props) {
         </div>
         <div className="split">
           <Tool
-            icon="arrow-up-from-line"
+            action={push}
             label={t("panels.push")}
             count={ahead}
             primary={pushFirst}
-            title={head?.link?.readOnly ? t("panels.pushReadOnly") : p.target ? t("panels.pushTo", { upstream: p.target }) : t("panels.pushNew")}
-            disabled={noPush}
-            onClick={() => p.onPush(false)}
+            title={p.target ? t("panels.pushTo", { upstream: p.target }) : t("panels.pushNew")}
           />
           <Caret
             label={t("panels.pushOptions")}
             primary={pushFirst}
-            disabled={noPush}
-            onClick={(e) =>
-              ui.menu(below(e.currentTarget), [
-                { label: t("panels.forcePush"), icon: "triangle-alert", danger: true, onClick: () => p.onPush(true) },
-              ])
-            }
+            disabled={push.off !== null}
+            onClick={(e) => ui.menu(below(e.currentTarget), [menuItem(act("forcePush"))])}
           />
         </div>
       </div>
       <span className="tool-sep" />
       <div className="tool-group second">
-        {p.request && <Tool icon="git-pull-request" label={t(p.request === "gitlab" ? "panels.newMergeRequest" : "panels.newPullRequest")} title={t("panels.newRequestTitle")} disabled={off} onClick={p.onRequest} />}
-        <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
-        <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
-        <Tool icon="archive-restore" label={t("panels.pop")} title={t("panels.popTitle")} disabled={off || p.stashes === 0} onClick={p.onPop} />
-        <Tool icon="undo-2" label={t("panels.undo")} title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : t("panels.undoNothingTitle")} disabled={off || !p.undo} onClick={p.onUndo} />
-        <Tool icon="list" label={t("panels.activity")} title={t("panels.activityTitle")} disabled={!p.ready} onClick={p.onActivity} />
+        {p.request && <Tool action={act("request")} label={t(p.request === "gitlab" ? "panels.newMergeRequest" : "panels.newPullRequest")} title={t("panels.newRequestTitle")} />}
+        <Tool action={act("newBranch")} label={t("panels.branch")} title={t("panels.branchTitle")} />
+        <Tool action={act("stash")} label={t("panels.stash")} title={t("panels.stashTitle")} />
+        <Tool action={act("pop")} label={t("panels.pop")} title={t("panels.popTitle")} />
+        <Tool action={act("undo")} label={t("panels.undo")} />
+        <Tool action={act("activity")} label={t("panels.activity")} title={t("panels.activityTitle")} />
       </div>
       <span className={p.busy ? "tool-busy on" : "tool-busy"} role="status">
         {p.busy && <Spinner />}
@@ -168,7 +157,7 @@ export function Toolbar(p: Props) {
           {/* Apart from the status, or screen readers would read out every step. */}
           {progressText(progress) && <span className="tool-progress" title={progress?.transfer ?? undefined}>{progressText(progress)}</span>}
           {progress?.cancellable !== false && (
-            <Button small className="tool-cancel" disabled={p.operation.cancelling} onClick={p.onCancel}>{t(p.operation.cancelling ? "sync.cancelling" : "sync.cancel")}</Button>
+            <Button small className="tool-cancel" disabled={cancel.off !== null} onClick={cancel.run}>{t(p.operation.cancelling ? "sync.cancelling" : "sync.cancel")}</Button>
           )}
         </>
       )}
@@ -181,7 +170,8 @@ export function Toolbar(p: Props) {
           disabled={!p.ready}
           onChange={(e) => p.onQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") p.onJump(e.shiftKey ? -1 : 1);
+            if (isComposing(e)) return;
+            if (e.key === "Enter" && !isCombo(e)) p.onJump(e.shiftKey ? -1 : 1);
             if (e.key === "Escape") p.onQuery("");
           }}
           placeholder={t("panels.search")}
@@ -190,7 +180,7 @@ export function Toolbar(p: Props) {
         />
         <div className="search-end">
           {p.matches === null ? (
-            <kbd>{shortcut("F")}</kbd>
+            findKeys && <kbd>{findKeys}</kbd>
           ) : (
             <>
               <span role="status" title={p.loaded === null ? undefined : t("history.loadedOnly", { count: p.loaded })}>{p.matches === 0 ? t("panels.searchNone") : p.matchIndex < 0 ? number(p.matches) : t("panels.searchPosition", { i: p.matchIndex + 1, n: p.matches })}</span>
@@ -202,11 +192,11 @@ export function Toolbar(p: Props) {
       </div>
       {/* The search has its own way out. */}
       {!p.searching && (
-        <button className="tool icon-only" onClick={p.onSearchAll} disabled={!p.ready} title={t("history.searchAll")} aria-label={t("history.searchAll")}>
+        <button className="tool icon-only" onClick={searchAll.run} disabled={searchAll.off !== null} title={hover(searchAll)} aria-label={searchAll.text}>
           <Icon name="filter" />
         </button>
       )}
-      <button className="tool icon-only" onClick={p.onRefresh} disabled={off} title={t("panels.refresh")} aria-label={t("panels.refresh")}>
+      <button className="tool icon-only" onClick={refresh.run} disabled={refresh.off !== null} title={hover(refresh)} aria-label={refresh.text}>
         <Icon name="refresh-cw" />
       </button>
       {p.busy && <ProgressBar progress={progress} label={p.busy} />}

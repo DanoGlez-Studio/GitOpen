@@ -1,15 +1,18 @@
 import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { api, RepoInfo, Worktree } from "./api";
+import { hover, menuItem, resolve, States, useProvide } from "./commands/registry";
+import { useShortcuts } from "./commands/shortcuts";
 import { CloneDialog } from "./components/CloneDialog";
-import { Icon, IconName } from "./components/icons";
+import { Commands, PaletteButton } from "./components/Commands";
+import { Icon } from "./components/icons";
 import { Logo } from "./components/Logo";
 import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
 import { Welcome } from "./components/Welcome";
-import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
+import { below, IconButton, moveFocus, splitError, useStored, useUI } from "./components/ui";
 import { UpdateButton, useUpdates } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
-import { Key, t, useLanguage } from "./i18n";
+import { t, useLanguage } from "./i18n";
 import { notifyAway } from "./notify";
 import { pickDirectory } from "./pick";
 import { RepoTab, sameRepo, settleTabs, splitPath, tabLabel, withBranches } from "./worktrees";
@@ -33,8 +36,7 @@ function load<T>(key: string, fallback: T): T {
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 const THEMES: Theme[] = ["system", "light", "dark"];
-const THEME_LABEL: Record<Theme, Key> = { system: "app.themeSystem", light: "app.themeLight", dark: "app.themeDark" };
-const THEME_ICON: Record<Theme, IconName> = { system: "monitor", light: "sun", dark: "moon" };
+const THEME_ACTION = { system: "themeSystem", light: "themeLight", dark: "themeDark" } as const;
 
 function useTheme(): [Theme, (t: Theme) => void] {
   const [theme, setTheme] = useStored<Theme>("gitopen.theme", "system");
@@ -93,23 +95,6 @@ export default function App() {
     }
   };
 
-  // ⌘/Ctrl+O opens a repository; ⌘/Ctrl+, opens the settings.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
-        e.preventDefault();
-        pickFolder();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
-        e.preventDefault();
-        // Not on top of another dialog: it would take the focus behind it.
-        if (!document.querySelector(".overlay:not(.ghost)")) setSettingsOpen(true);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
   const closeTab = (path: string) => {
     setTabs((t) => {
       const i = t.findIndex((x) => x.path === path);
@@ -156,6 +141,25 @@ export default function App() {
   const current = tabs.find((t) => t.path === active) ?? null;
   const currentIndex = current ? tabs.indexOf(current) : -1;
 
+  /** To the tab at a place, from 0. Past the end goes back to the start, and the other way round. */
+  const goTo = (at: number) => tabs.length > 0 && setActive(tabs[(at + tabs.length) % tabs.length].path);
+  const oneTab = tabs.length === 0 ? t("commands.noTab") : tabs.length === 1 && current ? t("commands.oneTab") : null;
+  const states: States = {
+    settings: { run: () => setSettingsOpen(true) },
+    newTab: { run: () => setActive(null) },
+    openRepo: { run: pickFolder },
+    cloneRepo: { run: () => setCloning(true) },
+    initRepo: { run: initFolder },
+    closeTab: { off: current ? null : t("commands.noTab"), run: () => current && closeTab(current.path) },
+    nextTab: { off: oneTab, run: () => goTo(currentIndex + 1) },
+    previousTab: { off: oneTab, run: () => goTo(currentIndex < 0 ? -1 : currentIndex - 1) },
+    ...Object.fromEntries(THEMES.map((x) => [THEME_ACTION[x], { checked: x === theme, run: () => setTheme(x) }])),
+  };
+  useProvide("app", states);
+  useShortcuts();
+  const now = resolve(THEME_ACTION[theme], states);
+  const bar = { newTab: resolve("newTab", states), settings: resolve("settings", states) };
+
   const tabList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     tabList.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -166,13 +170,13 @@ export default function App() {
       <header className="tabbar">
         <div className="brand"><Logo height={22} /></div>
         <div className="tabs">
-          <div className="tab-list" role="tablist" aria-label={t("app.openRepos")} ref={tabList}>
+          <div className="tab-list" role="tablist" aria-label={t("app.openRepos")} ref={tabList} onKeyDown={(e) => moveFocus(e, ".tab", true)}>
             {tabs.map((tab) => [tab, tabLabel(tab, tabs)] as const).map(([tab, label]) => (
               <div
                 key={tab.path}
                 className="tab"
                 role="tab"
-                tabIndex={0}
+                tabIndex={tab === (current ?? tabs[0]) ? 0 : -1}
                 aria-selected={tab === current}
                 style={{ "--lane": laneColor(tab.lane) } as CSSProperties}
                 title={[label.branch && `${label.name} · ${label.branch}`, tab.path].filter(Boolean).join("\n")}
@@ -201,23 +205,24 @@ export default function App() {
               <span className="tab-line" style={{ transform: `translateX(calc(var(--tab-w) * ${Math.max(currentIndex, 0)}))`, opacity: current ? 1 : 0 }} />
             )}
           </div>
-          <button className="bar-btn" onClick={() => setActive(null)} title={t("app.newTab")} aria-label={t("app.newTab")}><Icon name="plus" /></button>
+          <button className="bar-btn" onClick={bar.newTab.run} title={hover(bar.newTab)} aria-label={bar.newTab.text}><Icon name="plus" /></button>
         </div>
         <span className="spacer" />
         <UpdateButton />
-        <button className="bar-btn" onClick={() => setSettingsOpen(true)} title={t("app.settingsShortcut", { keys: shortcut(",") })} aria-label={t("app.settings")}><Icon name="sliders" /></button>
+        <PaletteButton />
+        <button className="bar-btn" onClick={bar.settings.run} title={hover(bar.settings, t("app.settings"))} aria-label={t("app.settings")}><Icon name="sliders" /></button>
         <button
           className="bar-btn"
-          title={t(THEME_LABEL[theme])}
-          aria-label={t(THEME_LABEL[theme])}
+          title={now.text}
+          aria-label={now.text}
           onClick={(e) =>
             ui.menu(
               below(e.currentTarget, "right"),
-              THEMES.map((x) => ({ label: t(THEME_LABEL[x]), icon: THEME_ICON[x], checked: x === theme, onClick: () => setTheme(x) })),
+              THEMES.map((x) => menuItem(resolve(THEME_ACTION[x], states))),
             )
           }
         >
-          <Icon name={THEME_ICON[theme]} />
+          <Icon name={now.icon!} />
         </button>
       </header>
 
@@ -233,18 +238,19 @@ export default function App() {
           onForget={(path) => setRecent((all) => all.filter((x) => x.path !== path))}
         />
       )}
+      <Commands recent={recent} current={active} onOpen={openPath} onTab={(at) => (at < 0 ? goTo(-1) : tabs[at] && setActive(tabs[at].path))} />
       {settingsOpen && <SettingsDialog repoPath={current?.path ?? null} theme={theme} onTheme={setTheme} onClose={() => setSettingsOpen(false)} />}
       {cloning && (
         <CloneDialog
           onClose={() => setCloning(false)}
-          onCloned={(p, submoduleError) => {
+          onCloned={(p, failed) => {
             setCloning(false);
             openPath(p);
             ui.toast(t("app.repoCloned"), "success");
             notifyAway(t("app.repoCloned"), baseName(p));
-            if (submoduleError) {
-              const { note, detail } = splitError(submoduleError);
-              ui.toast(t("app.submodulesNotDownloaded"), "warn", { text: note ?? undefined, detail: detail ?? undefined });
+            for (const { what, error } of failed) {
+              const { note, detail } = splitError(error);
+              ui.toast(t(what === "lfs" ? "lfs.downloadFailed" : "app.submodulesNotDownloaded"), "warn", { text: note ?? undefined, detail: detail ?? undefined });
             }
           }}
         />

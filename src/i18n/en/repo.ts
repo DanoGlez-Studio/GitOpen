@@ -14,6 +14,7 @@ export const repo: Same<typeof spanish> = {
   byAutoFetch: "Brought by the automatic fetch.",
   submoduleUpdated: "Submodule {name} updated",
   submodulesUpdated: "{count} submodules updated",
+  doneBut: "Done, with a warning",
   submodulesNotUpdated: "Submodules not updated",
   backToTabUndo: "Go back to the repository's tab to undo it",
   undo: "Undo",

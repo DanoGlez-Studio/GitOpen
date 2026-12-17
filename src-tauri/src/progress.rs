@@ -135,6 +135,8 @@ fn set_locked(locked: bool) -> Result<()> {
 pub fn git(dir: &str, args: &[&str]) -> Result<String> {
     let locks = Locks::of(dir);
     let mut cmd = git_command(dir);
+    // Git LFS only says how far along it is in a terminal, unless told to.
+    cmd.env("GIT_LFS_FORCE_PROGRESS", "1");
     cmd.args(["-c", locks::PIDS]).args(args);
     let out = run(cmd);
     if current().is_some_and(|op| hold(&op.state).cancelled.is_some()) {
@@ -162,20 +164,20 @@ pub fn run(mut cmd: Command) -> Result<Output> {
     read(child.stdout.take(), tx.clone(), Chunk::Out);
     read(child.stderr.take(), tx, Chunk::Err);
 
-    let (mut stdout, mut messages) = (Vec::new(), Messages::default());
+    // Git LFS writes its progress in the first one.
+    let (mut stdout, mut messages) = (Messages::default(), Messages::default());
     let (mut ended, mut closed) = (false, false);
     let mut heard = Instant::now();
     loop {
         match rx.recv_timeout(TICK) {
             Ok(chunk) => {
                 heard = Instant::now();
-                match chunk {
-                    Chunk::Out(bytes) => stdout.extend(bytes),
-                    Chunk::Err(bytes) => {
-                        if let Some(progress) = messages.feed(&bytes) {
-                            hold(&op.state).throttle.waiting = Some(progress);
-                        }
-                    }
+                let progress = match chunk {
+                    Chunk::Out(bytes) => stdout.feed(&bytes),
+                    Chunk::Err(bytes) => messages.feed(&bytes),
+                };
+                if let Some(progress) = progress {
+                    hold(&op.state).throttle.waiting = Some(progress);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -224,7 +226,7 @@ pub fn run(mut cmd: Command) -> Result<Output> {
     if cancelled && !status.success() {
         return Err(CANCELLED.into());
     }
-    Ok(Output { status, stdout, stderr: messages.finish() })
+    Ok(Output { status, stdout: stdout.finish(), stderr: messages.finish() })
 }
 
 enum Chunk {
@@ -328,7 +330,8 @@ fn parse(line: &str) -> Option<Progress> {
         }
         None => (None, amount.parse().ok()?),
     };
-    let transfer = parts.find(|p| p.contains("iB") || p.contains(" bytes")).map(str::to_string);
+    // Git LFS writes "1.2 MB | 3.0 MB/s".
+    let transfer = parts.find(|p| p.contains("iB") || p.contains(" bytes") || p.contains(" | ")).map(str::to_string);
     (!phase.trim().is_empty()).then(|| Progress { phase: phase.trim().to_string(), percent, count, transfer, cancellable: true })
 }
 
@@ -463,6 +466,8 @@ pub(crate) mod tests {
             ("ssh: connect to host example.com port 22: Operation timed out\n", None),
             ("\r", None),
             (": 5\r", None),
+            ("Downloading LFS objects:  50% (1/2), 1.2 MB | 3.0 MB/s   \r", at("Downloading LFS objects", Some(50), 1, Some("1.2 MB | 3.0 MB/s"))),
+            ("Uploading LFS objects: 100% (2/2), 5 B | 0 B/s, done.\n", at("Uploading LFS objects", Some(100), 2, Some("5 B | 0 B/s"))),
         ] {
             assert_eq!(parse(line), expected, "{line:?}");
         }

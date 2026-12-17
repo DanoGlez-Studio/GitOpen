@@ -7,10 +7,12 @@ mod git;
 mod graph;
 mod history;
 mod images;
+mod lfs;
 mod locks;
 mod log;
 mod ops;
 mod patch;
+mod preview;
 mod progress;
 mod search;
 mod stash;
@@ -223,10 +225,35 @@ fn rename_branch(path: String, old: String, new: String) -> Result<()> {
     recorded(&path, Action::RenameBranch { old: old.clone(), new: new.clone() }, || ops::rename_branch(&path, &old, &new))
 }
 
+/// Point a branch at another commit, if it is still at `from`.
+#[tauri::command]
+async fn move_branch(path: String, name: String, from: String, to: String) -> Result<Follow> {
+    blocking(move || following(&path, || recorded(&path, Action::MoveBranch { name: name.clone(), to: to.clone() }, || ops::move_branch(&path, &name, &from, &to)))).await
+}
+
+/// What merging `from` into `into` would do, as they are now.
+#[tauri::command]
+async fn merge_preview(path: String, from: String, into: String) -> Result<preview::Preview> {
+    blocking(move || preview::merge(&path, &from, &into)).await
+}
+
+#[tauri::command]
+async fn rebase_preview(path: String, branch: String, onto: String) -> Result<preview::Preview> {
+    blocking(move || preview::rebase(&path, &branch, &onto)).await
+}
+
+#[tauri::command]
+async fn move_preview(path: String, name: String, to: String) -> Result<preview::Move> {
+    blocking(move || preview::movement(&path, &name, &to)).await
+}
+
 #[tauri::command]
 async fn merge(path: String, target: String, no_ff: bool) -> Result<Follow> {
-    let target = ops::short_name(&path, &target);
-    blocking(move || following(&path, || recorded(&path, Action::Merge { target: target.clone() }, || ops::merge(&path, &target, no_ff)))).await
+    let merge = move || {
+        let target = ops::short_name(&path, &target);
+        following(&path, || recorded(&path, Action::Merge { target: target.clone() }, || ops::merge(&path, &target, no_ff)))
+    };
+    blocking(merge).await
 }
 
 #[tauri::command]
@@ -256,6 +283,12 @@ async fn reset(path: String, sha: String, mode: String) -> Result<Follow> {
         following(&path, reset)
     })
     .await
+}
+
+/// Whether aborting the operation in progress would lose conflicts already resolved.
+#[tauri::command(async)]
+async fn has_resolved(path: String) -> Result<bool> {
+    blocking(move || conflicts::has_resolved(&path)).await
 }
 
 #[tauri::command]
@@ -408,6 +441,41 @@ async fn submodule_latest(path: String, file: String, id: String, channel: Chann
 #[tauri::command(async)]
 fn submodule_remove(path: String, file: String, force: bool) -> Result<()> {
     submodules::remove(&path, &file, force)
+}
+
+// --- Git LFS ---
+
+/// How the repository uses LFS, and which of `files` go there.
+#[tauri::command]
+async fn lfs_status(path: String, files: Vec<String>) -> Result<lfs::Status> {
+    blocking(move || lfs::status(&path, &files)).await
+}
+
+#[tauri::command]
+/// Gives back the hooks of the repository's own that git-lfs left as they were.
+async fn lfs_set_up(path: String) -> Result<Vec<String>> {
+    blocking(move || lfs::set_up(&path)).await
+}
+
+#[tauri::command]
+async fn lfs_track(path: String, files: lfs::Tracking) -> Result<Vec<String>> {
+    blocking(move || lfs::track(&path, &files.patterns, &files.names, &files.stored)).await
+}
+
+#[tauri::command]
+async fn lfs_untrack(path: String, pattern: String, file: String) -> Result<()> {
+    blocking(move || lfs::untrack(&path, &pattern, &file)).await
+}
+
+#[tauri::command]
+async fn lfs_download(path: String, id: String, channel: Channel<Progress>) -> Result<()> {
+    tracked(id, channel, move || lfs::download(&path)).await
+}
+
+/// What the next commit has that is better in LFS.
+#[tauri::command]
+async fn large_files(path: String, loose: Vec<String>) -> Result<lfs::LargeFiles> {
+    blocking(move || lfs::large_files(&path, &loose)).await
 }
 
 // --- Worktrees ---
@@ -566,12 +634,17 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         delete_branch,
         delete_remote_branch,
         rename_branch,
+        move_branch,
+        merge_preview,
+        rebase_preview,
+        move_preview,
         merge,
         rebase,
         cherry_pick,
         revert,
         reset,
         sequence,
+        has_resolved,
         resolve,
         conflict_load,
         conflict_save,
@@ -599,6 +672,12 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         submodule_update,
         submodule_latest,
         submodule_remove,
+        lfs_status,
+        lfs_set_up,
+        lfs_track,
+        lfs_untrack,
+        lfs_download,
+        large_files,
         worktrees,
         worktree_add,
         worktree_lock,
@@ -625,14 +704,21 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env::warm_up();
+    // What a GitOpen that crashed may have left.
+    std::thread::spawn(|| preview::sweep(false));
     with_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                preview::sweep(true);
+            }
+        });
 }
 
 #[cfg(test)]

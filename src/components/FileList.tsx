@@ -45,7 +45,7 @@ export function FileList<F extends FileChange>({ files, note, isActive, onOpen, 
         isActive={isActive}
         onOpen={onOpen}
         onMenu={onMenu}
-        note={(f) => (f.submodule ? t("panels.submodule") : null)}
+        note={(f) => (f.submodule ? t("panels.submodule") : f.lfs ? t("lfs.mark") : null)}
         detail={(f) => (
           <>
             {f.additions > 0 && <span className="add">+{number(f.additions)}</span>}

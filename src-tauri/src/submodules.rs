@@ -6,6 +6,7 @@
 //! `git add -A` would quietly commit the old version back. `following` closes that
 //! gap, and only for submodules where moving loses nothing.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use git2::{Delta, DiffDelta, DiffFile, FileMode, Index, Oid, Repository, Sort, StatusOptions};
@@ -13,6 +14,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
+use crate::lfs::{self, Left};
 use crate::ops::{self, git};
 use crate::progress;
 
@@ -370,13 +372,30 @@ pub fn discard(dir: &str, path: &str) -> Result<()> {
 
 // --- Following the repository ------------------------------------------------
 
-/// What happened to the submodules after an operation that moved the repository.
+thread_local! {
+    static NOTES: RefCell<Vec<Error>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Something to say about an operation that has gone well all the same. For `following`.
+pub fn note(note: Error) {
+    NOTES.with_borrow_mut(|notes| notes.push(note));
+}
+
+pub fn take_notes() -> Vec<Error> {
+    NOTES.take()
+}
+
+/// What happened to the submodules, and to what is in Git LFS, after an operation that moved the repository.
 #[derive(Serialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Follow {
     pub updated: Vec<String>,
     /// Submodules left as they were, and why.
     pub warnings: Vec<Error>,
+    /// What went wrong once the operation was done, such as a hook.
+    pub notes: Vec<Error>,
+    /// Files that are only their pointer now.
+    pub lfs: Option<Left>,
 }
 
 /// Run `op`, then take along the submodules that were at their recorded commit
@@ -387,8 +406,11 @@ pub struct Follow {
 /// changed the recorded commit of the submodules that merged cleanly.
 pub fn following<T>(dir: &str, op: impl FnOnce() -> Result<T>) -> Result<Follow> {
     let before = list(dir).unwrap_or_default();
-    let result = op();
-    let follow = follow(dir, &before);
+    let waiting = lfs::waiting(dir);
+    take_notes();
+    let result = lfs::moving(dir, op);
+    let notes = take_notes();
+    let follow = Follow { notes, lfs: lfs::left(dir, &waiting), ..follow(dir, &before) };
     match result {
         Ok(_) => Ok(follow),
         // The operation stopped, and that is what matters now: the state of each

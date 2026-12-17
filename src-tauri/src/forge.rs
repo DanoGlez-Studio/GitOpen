@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
-use crate::ops;
+use crate::lfs;
+use crate::ops::{self, head_name};
 use crate::progress;
 
 const READ_LIMIT: Duration = Duration::from_secs(30);
@@ -231,6 +232,7 @@ impl Cli {
             cmd.process_group(0);
         }
         hide_window(&mut cmd);
+        lfs::prepare(&mut cmd);
         Ok(cmd)
     }
 
@@ -297,11 +299,6 @@ impl Cli {
     fn signed_out(&self) -> Error {
         Error::new("forgeSignedOut").with("tool", self.program()).with("host", &self.forge.host)
     }
-}
-
-/// The branch HEAD is on, or its commit.
-fn head(dir: &str) -> String {
-    ops::git(dir, &["symbolic-ref", "-q", "HEAD"]).or_else(|_| ops::git(dir, &["rev-parse", "HEAD"])).unwrap_or_default()
 }
 
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
@@ -428,18 +425,20 @@ impl Cli {
     /// here. `remote`: the one that has the pull requests, to bring the commits first.
     pub fn checkout(&self, dir: &str, number: u64, name: &str, remote: Option<&str>) -> Result<()> {
         ops::check_ref_name(name)?;
+        let mut tip = None;
         if let Some(remote) = remote {
             // This is the long part, and the one that can be cancelled. If it fails, the
             // program tries in its own way.
             let pull = if self.forge.service == Service::Github { format!("refs/pull/{number}/head") } else { format!("refs/merge-requests/{number}/head") };
             match progress::git(dir, &["fetch", "--progress", "--no-tags", "--", remote, &pull]) {
                 Err(e) if e == progress::CANCELLED => return Err(e),
-                _ => {}
+                Err(_) => {}
+                Ok(_) => tip = ops::git(dir, &["rev-parse", "FETCH_HEAD"]).ok(),
             }
         }
         // It switches the branch, and that can't be left halfway.
         progress::no_way_back()?;
-        let before = head(dir);
+        let before = head_name(dir);
         let existed = ops::git(dir, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")]).is_ok();
         let number = number.to_string();
         let repo = match self.forge.service {
@@ -451,12 +450,20 @@ impl Cli {
         let mut cmd = self.command(&[kind, "checkout", &number, "-R", &repo, "--branch", name])?;
         cmd.current_dir(dir);
         // Most failures here are git's.
-        self.run(cmd, None, CHECKOUT_LIMIT).map(drop).map_err(|e| {
-            let now = head(dir);
-            if now != before {
-                return Error::new("forgeCheckoutHalfway").with("branch", now.strip_prefix("refs/heads/").unwrap_or(&now)).detail(e.text());
+        self.run(cmd, None, CHECKOUT_LIMIT).map(drop).or_else(|e| {
+            let now = head_name(dir);
+            // It is where it had to be: what failed is a hook, which runs last.
+            let arrived = || tip.is_some() && ops::git(dir, &["rev-parse", "HEAD"]).ok() == tip;
+            if now != before && now == format!("refs/heads/{name}") && arrived() {
+                return Ok(ops::hook_failed(&e));
             }
-            if e == "" { ops::explain(e.text()) } else { e }
+            Err(if now != before {
+                Error::new("forgeCheckoutHalfway").with("branch", now.strip_prefix("refs/heads/").unwrap_or(&now)).detail(e.text())
+            } else if e == "" {
+                ops::explain(e.text())
+            } else {
+                e
+            })
         })?;
         // It is done: without the mark, pushing it is only up to git.
         let _ = ops::mark_pull(dir, existed);
@@ -1607,6 +1614,54 @@ mod tests {
             assert_eq!(local(), "theirs\n");
             crate::undo::undo(&d, crate::undo::last(&d).unwrap().unwrap().id).unwrap();
             assert_eq!((git(&d, &["branch", "--show-current"]).unwrap().as_str(), local().as_str()), ("main", "mine\n"));
+        }
+
+        /// A repository with the pull request 7 in a server, on a branch named "fix".
+        fn served(name: &str, attributes: &str, file: &str) -> (String, String) {
+            let server = repo(&format!("{name}-server"));
+            write(&server, ".gitattributes", attributes);
+            write(&server, "f.txt", "base\n");
+            stage_all(&server).unwrap();
+            commit(&server, "base", false).unwrap();
+            let d = repo(name);
+            git(&d, &["pull", "-q", &server, "main"]).unwrap();
+            git(&server, &["switch", "-q", "-c", "pull"]).unwrap();
+            write(&server, "asset.bin", file);
+            write(&server, "f.txt", "pull\n");
+            stage_all(&server).unwrap();
+            commit(&server, "pull", false).unwrap();
+            git(&server, &["update-ref", "refs/pull/7/head", "HEAD"]).unwrap();
+            (d, server)
+        }
+
+        #[test]
+        fn a_hook_that_fails_after_switching_is_only_a_warning() {
+            let (d, server) = served("forge-hook", "", "x\n");
+            let fake = Fake::new("hook").runs("'pr checkout 7 '*", "git checkout -q -b fix FETCH_HEAD; echo 'the hook says no' >&2; exit 1");
+            let checkout = || recorded(&d, Action::CheckoutPull { number: 7 }, || fake.github().checkout(&d, 7, "fix", Some(&server)));
+            let follow = crate::submodules::following(&d, checkout).unwrap();
+            assert_eq!((follow.notes[0].code, follow.notes[0].text()), ("hookFailed", "the hook says no"));
+            assert!(crate::undo::last(&d).unwrap().is_some());
+        }
+
+        #[test]
+        fn files_in_lfs_do_not_stop_it_halfway() {
+            let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 5\n", "a".repeat(64));
+            let (d, server) = served("forge-lfs", "*.bin filter=lfs\n", &pointer);
+            for (key, value) in [("clean", "no-such-git-lfs clean"), ("smudge", "no-such-git-lfs smudge"), ("required", "true")] {
+                git(&d, &["config", &format!("filter.lfs.{key}"), value]).unwrap();
+            }
+            // `git lfs` is there or not; what the filter runs isn't. So say that it isn't.
+            git(&d, &["config", "alias.lfs", "!exit 1"]).unwrap();
+            if git(&d, &["lfs", "version"]).is_ok() {
+                return; // This computer has the real one.
+            }
+            let fake = Fake::new("lfs").runs("'pr checkout 7 '*", "git checkout -q -b fix FETCH_HEAD");
+            let checkout = || recorded(&d, Action::CheckoutPull { number: 7 }, || fake.github().checkout(&d, 7, "fix", Some(&server)));
+            let follow = crate::submodules::following(&d, checkout).unwrap();
+            assert_eq!(follow.lfs.map(|l| (l.files, l.download)), Some((1, false)));
+            assert_eq!(std::fs::read_to_string(Path::new(&d).join("asset.bin")).unwrap(), pointer);
+            assert_eq!(std::fs::read_to_string(Path::new(&d).join("f.txt")).unwrap(), "pull\n");
         }
 
         #[test]

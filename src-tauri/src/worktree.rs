@@ -6,6 +6,7 @@ use git2::{Delta, Diff, DiffOptions, FileMode, Oid, Repository, Status, StatusOp
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::lfs;
 use crate::ops;
 use crate::patch;
 use crate::submodules::{self, SubmoduleChange, SubmoduleDiff};
@@ -87,6 +88,11 @@ fn state_name(repo: &Repository) -> &'static str {
 }
 
 pub fn working_status(path: &str) -> Result<WorkingStatus> {
+    read_status(path).map(|(status, _)| status)
+}
+
+/// With the files left out because only their date has changed, which git may still store.
+pub fn read_status(path: &str) -> Result<(WorkingStatus, Vec<String>)> {
     let repo = open(path)?;
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
@@ -96,10 +102,10 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
         .include_ignored(false);
 
     let (mut staged, mut unstaged, mut conflicted) = (Vec::new(), Vec::new(), Vec::new());
+    let mut same = Vec::new();
     for e in repo.statuses(Some(&mut opts)).map_err(err)?.iter() {
         let s = e.status();
         let path = e.path().unwrap_or("").to_string();
-
         if s.contains(Status::CONFLICTED) {
             let gone = gone_side(&repo, &path);
             conflicted.push(StatusEntry { path, old_path: None, status: "conflicted", submodule: None, gone });
@@ -132,7 +138,10 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
             staged.push(StatusEntry { path: new_path, old_path, status, submodule, gone: None });
         }
 
-        let work = if s.contains(Status::WT_NEW) {
+        let work = if lfs::only_looks_changed(&repo, &e) {
+            same.push(path.clone());
+            None
+        } else if s.contains(Status::WT_NEW) {
             Some("untracked")
         } else if s.contains(Status::WT_DELETED) {
             Some("deleted")
@@ -170,14 +179,15 @@ pub fn working_status(path: &str) -> Result<WorkingStatus> {
         .map(|m| m.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n").trim().to_string())
         .filter(|m| !m.is_empty());
 
-    Ok(WorkingStatus {
+    let status = WorkingStatus {
         staged,
         unstaged,
         conflicted,
         state: state_name(&repo),
         prepared_message,
         unborn: repo.head().is_err(),
-    })
+    };
+    Ok((status, same))
 }
 
 /// Which two versions of a file to compare.
@@ -254,6 +264,9 @@ pub struct FileDiff {
     /// Git filters the file on its way into the repository, so it can only be
     /// staged, unstaged or discarded whole. Always false in a commit.
     pub filtered: bool,
+    /// Set when a side is in Git LFS. The hunks are then those of the real files, if
+    /// they are here and are text.
+    pub lfs: Option<lfs::Versions>,
     pub hunks: Vec<DiffHunk>,
     pub additions: usize,
     pub deletions: usize,
@@ -360,6 +373,9 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
     if gone.is_some() && !full.exists() {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, ..Default::default() });
     }
+    if let Some(versions) = lfs::in_conflict(repo, file) {
+        return Ok(FileDiff { path: file.into(), conflict: true, gone, lfs: Some(versions), ..Default::default() });
+    }
     let bytes = std::fs::read(full).map_err(Error::from)?;
     if bytes.contains(&0) {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, binary: true, ..Default::default() });
@@ -424,9 +440,26 @@ pub fn file_diff(
         .then(|| delta.old_file().path().map(|p| p.to_string_lossy().into_owned()))
         .flatten();
 
+    if let Some(sides) = lfs::sides(&repo, source, &delta)? {
+        // Line by line nothing could be staged: what is stored is the pointer.
+        let filtered = !source.in_history();
+        let found = FileDiff { path: file.into(), old_path, filtered, lfs: Some(sides.versions()), ..Default::default() };
+        let read = |side: &Option<lfs::Side>| side.as_ref().map_or(Some(Vec::new()), |s| s.read(&repo, MAX_SIDE_BYTES.into()));
+        let (Some(old), Some(new)) = (read(&sides.old), read(&sides.new)) else { return Ok(found) };
+        let patch = git2::Patch::from_buffers(&old, None, &new, None, Some(&mut diff_options(opts))).map_err(err)?;
+        return Ok(FileDiff { filtered, lfs: found.lfs, ..patch_view(&patch, file, found.old_path)? });
+    }
+
     let Some(patch) = git2::Patch::from_diff(&diff, i).map_err(err)? else {
         return Ok(FileDiff { path: file.into(), old_path, binary: true, ..Default::default() });
     };
+    let view = patch_view(&patch, file, old_path)?;
+    // If this fails the diff is still worth showing: applying part of it asks again.
+    let filtered = !source.in_history() && !view.hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
+    Ok(FileDiff { filtered, ..view })
+}
+
+fn patch_view(patch: &git2::Patch, file: &str, old_path: Option<String>) -> Result<FileDiff> {
     let binary = patch.delta().flags().is_binary();
     let (_, additions, deletions) = patch.line_stats().map_err(err)?;
     let too_large = additions + deletions > MAX_DIFF_LINES;
@@ -434,7 +467,7 @@ pub fn file_diff(
     let mut hunks = Vec::new();
     if !binary && !too_large {
         for h in 0..patch.num_hunks() {
-            let hunk = patch::read_hunk(&patch, h)?;
+            let hunk = patch::read_hunk(patch, h)?;
             let lines = hunk
                 .lines
                 .iter()
@@ -451,9 +484,7 @@ pub fn file_diff(
             hunks.push(DiffHunk { header: hunk.header.clone(), fingerprint: hunk.fingerprint()?, lines });
         }
     }
-    // If this fails the diff is still worth showing: applying part of it asks again.
-    let filtered = !source.in_history() && !hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
-    Ok(FileDiff { path: file.into(), old_path, binary, too_large, filtered, hunks, additions, deletions, ..Default::default() })
+    Ok(FileDiff { path: file.into(), old_path, binary, too_large, hunks, additions, deletions, ..Default::default() })
 }
 
 /// The full text of the two versions a diff compares, to give its lines the
@@ -521,6 +552,10 @@ pub fn file_sides(path: &str, source: DiffSource, file: &str, commit: Option<&st
     let repository = |f: git2::DiffFile| matches!(f.mode(), FileMode::Commit | FileMode::Tree);
     if repository(delta.old_file()) || repository(delta.new_file()) {
         return Ok(FileSides::default());
+    }
+    if let Some(sides) = lfs::sides(&repo, source, &delta)? {
+        let text = |side: Option<lfs::Side>| side.and_then(|s| s.read(&repo, MAX_SIDE_BYTES.into())).and_then(side_text);
+        return Ok(FileSides { old: text(sides.old), new: text(sides.new) });
     }
     let old = blob_text(&repo, delta.old_file().id());
     let new = match source {

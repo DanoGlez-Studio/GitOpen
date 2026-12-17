@@ -6,6 +6,7 @@ import { api, ConflictFile, ConflictSide, RepoState } from "../api";
 import { conflictChoices, sideNames } from "../conflict";
 import { accept, asText, Choice, choose, finalText, marksLeft, nextUnsettled, ownLine, Region, regionsField, startingText, unsettled, Versions } from "../conflict/regions";
 import { CommandError } from "../errors";
+import { isComposing } from "../commands/keys";
 import { t } from "../i18n";
 import { Icon } from "./icons";
 import { below, Button, EmptyState, IconButton, SkeletonLines, useUI } from "./ui";
@@ -202,7 +203,7 @@ export default function ConflictEditor({ repo, file, state, onClose, onWholeFile
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape" && !isComposing(e)) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

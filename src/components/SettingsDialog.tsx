@@ -5,6 +5,7 @@ import { languageChoice, LangChoice, setLanguage, t } from "../i18n";
 import { remotePage, Service } from "../forge";
 import { HOSTS } from "../hosts";
 import { NOTIFICATIONS } from "../notify";
+import { ShortcutSettings } from "./ShortcutSettings";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
 import { AUTO_UPDATE } from "./UpdateNotice";
@@ -170,6 +171,10 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
           {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">{t("app.identityNoRepo")}</span>}
         </section>
         {repoPath && <Services repoPath={repoPath} />}
+        <section className="settings-section">
+          <h4>{t("commands.shortcuts")}</h4>
+          <ShortcutSettings />
+        </section>
         <section className="settings-section">
           <h4>{t("app.updates")}</h4>
           <Updates />

@@ -14,6 +14,8 @@ export const sync: Same<typeof spanish> = {
   checking: "Checking objects",
   updating: "Writing files",
   filtering: "Filtering content",
+  lfsDownloading: "Downloading from Git LFS",
+  lfsUploading: "Uploading to Git LFS",
 
   cancel: "Cancel",
   cancelling: "Cancelling…",

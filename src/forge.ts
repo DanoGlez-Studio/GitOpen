@@ -124,9 +124,10 @@ export interface RequestPage {
 /**
  * The page to propose a branch, or null if its remote has none or it is the main
  * branch itself. `upstream` is the branch it tracks, such as "origin/feature".
- * With a remote called "upstream", the repository is a fork of that one.
+ * With a remote called "upstream", the repository is a fork of that one. `into` is the
+ * branch there to propose it to, if it isn't the main one.
  */
-export function requestFor(info: Remotes, branch: string, upstream: string | null, hosts?: Hosts): RequestPage | null {
+export function requestFor(info: Remotes, branch: string, upstream: string | null, hosts?: Hosts, into?: string): RequestPage | null {
   const tracked = upstream ? info.remotes.filter((r) => upstream.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] : undefined;
   const at = (name: string | undefined) => {
     const i = name === undefined ? -1 : info.remotes.indexOf(name);
@@ -137,7 +138,7 @@ export function requestFor(info: Remotes, branch: string, upstream: string | nul
   if (!from) return null;
   const original = at("upstream");
   const to = original && original.page.host === from.page.host && original.page.repo !== from.page.repo ? original : from;
-  const target = to.head ?? null;
+  const target = into ?? to.head ?? null;
   const name = tracked ? upstream!.slice(tracked.length + 1) : branch;
   if (to === from && name === target) return null;
   return { url: newPullRequestUrl({ from: from.page, branch: name, to: to.page, target }), from: from.page, branch: name, to: to.page, service: to.page.service, target };

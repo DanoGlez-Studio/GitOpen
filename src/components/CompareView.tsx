@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, CommitBrief, CommitList, Comparison, FileChange, RepoInfo, relativeTime } from "../api";
 import { branchRef, CompareTarget, refName, tagRef, tip } from "../compare";
+import { isComposing } from "../commands/keys";
 import { t, tx } from "../i18n";
 import { PanelSkeleton } from "./CommitPanel";
 import { FileList } from "./FileList";
@@ -103,7 +104,7 @@ export function CompareView({ target, info, state: { data, error }, onChange, on
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !isComposing(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

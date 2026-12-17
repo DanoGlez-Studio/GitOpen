@@ -9,3 +9,6 @@ export { history } from "./history";
 export { sync } from "./sync";
 export { worktrees } from "./worktrees";
 export { pulls } from "./pulls";
+export { commands } from "./commands";
+export { lfs } from "./lfs";
+export { drag } from "./drag";

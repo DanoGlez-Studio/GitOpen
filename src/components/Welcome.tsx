@@ -2,9 +2,10 @@ import { CSSProperties, useEffect, useState } from "react";
 import { laneColor } from "../lanes";
 import { t, tx } from "../i18n";
 import { RepoTab, tabLabel } from "../worktrees";
+import { keysText } from "../commands/shortcuts";
 import { Icon, IconName } from "./icons";
 import { Logo } from "./Logo";
-import { IconButton, shortcut } from "./ui";
+import { IconButton } from "./ui";
 
 interface Props {
   recent: RepoTab[];
@@ -24,8 +25,9 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
     introSeen = true;
   }, []);
 
+  const openKeys = keysText("openRepo");
   const stations: { icon: IconName; title: string; text: string; onClick: () => void }[] = [
-    { icon: "folder-open", title: t("app.open"), text: t("app.openText", { keys: shortcut("O") }), onClick: onOpen },
+    { icon: "folder-open", title: t("app.open"), text: openKeys ? t("app.openTextKeys", { keys: openKeys }) : t("app.openText"), onClick: onOpen },
     { icon: "download", title: t("app.clone"), text: t("app.cloneText"), onClick: onClone },
     { icon: "folder-plus", title: t("app.init"), text: t("app.initText"), onClick: onInit },
   ];

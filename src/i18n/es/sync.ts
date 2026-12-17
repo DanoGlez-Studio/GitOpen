@@ -12,6 +12,8 @@ export const sync = {
   checking: "Comprobando objetos",
   updating: "Escribiendo archivos",
   filtering: "Filtrando contenido",
+  lfsDownloading: "Descargando de Git LFS",
+  lfsUploading: "Subiendo a Git LFS",
 
   cancel: "Cancelar",
   cancelling: "Cancelando…",
