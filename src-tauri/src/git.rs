@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 
+use crate::lfs;
 use crate::ops;
 use crate::submodules;
 use crate::trees;
@@ -102,6 +103,8 @@ pub struct FileChange {
     pub deletions: usize,
     /// The entry is a submodule: what changed is the commit it points to.
     pub submodule: bool,
+    /// It is in Git LFS. Its lines are those of the pointer, so they aren't counted.
+    pub lfs: bool,
 }
 
 #[derive(Serialize)]
@@ -191,7 +194,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
     } else {
         let mut opts = git2::StatusOptions::new();
         opts.include_untracked(true).recurse_untracked_dirs(true);
-        repo.statuses(Some(&mut opts)).map(|s| s.len()).unwrap_or(0)
+        repo.statuses(Some(&mut opts)).map(|s| s.iter().filter(|e| e.status() != git2::Status::WT_MODIFIED || !lfs::only_looks_changed(&repo, e)).count()).unwrap_or(0)
     };
 
     let remote_urls = remotes
@@ -265,8 +268,9 @@ pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Resul
 
         let submodule = submodules::change(repo, &delta, false).is_some();
         let (mut additions, mut deletions) = (0, 0);
+        let lfs = !submodule && lfs::in_delta(repo, &delta);
         // A submodule's patch is a made-up line with its commit: not worth counting.
-        if !submodule {
+        if !submodule && !lfs {
             if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
                 if let Ok((_, a, d)) = patch.line_stats() {
                     (additions, deletions) = (a, d);
@@ -281,6 +285,7 @@ pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Resul
             additions,
             deletions,
             submodule,
+            lfs,
         });
     }
     Ok(files)

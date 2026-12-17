@@ -686,6 +686,48 @@ pub fn save(dir: &str, file: &str, text: &str, disk: &str) -> Result<()> {
     })
 }
 
+/// How many conflicted files to look at before taking that there is work in them.
+const LOOKED_AT: usize = 2000;
+
+/// Whether there is work in the conflicts of the operation in progress, which aborting
+/// would lose: files already settled, which git remembers until the commit; files changed
+/// since git left them; or commits already made by a rebase, or by a cherry-pick or a
+/// revert of several commits. Quick, and stops at the first.
+pub fn has_resolved(dir: &str) -> Result<bool> {
+    let repo = Repository::open(dir).map_err(err)?;
+    let git_dir = repo.path();
+    let step = |file: &str| fs::read_to_string(git_dir.join(file)).ok().and_then(|n| n.trim().parse::<u32>().ok());
+    if step("rebase-merge/msgnum").or_else(|| step("rebase-apply/next")).is_some_and(|n| n > 1) {
+        return Ok(true);
+    }
+    // A cherry-pick or revert of several commits goes back to where it started.
+    let started = fs::read_to_string(git_dir.join("sequencer/head")).ok();
+    let now = repo.head().ok().and_then(|h| h.target()).map(|id| id.to_string());
+    if started.is_some_and(|s| Some(s.trim().to_string()) != now) {
+        return Ok(true);
+    }
+    if !ops::git(dir, &["ls-files", "--resolve-undo"])?.is_empty() {
+        return Ok(true);
+    }
+    // Git writes the files before saying what it is doing: one changed after that has been edited.
+    let Some(stopped) = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"].iter().find_map(|f| fs::metadata(git_dir.join(f)).and_then(|m| m.modified()).ok()) else {
+        return Ok(true);
+    };
+    let index = repo.index().map_err(err)?;
+    let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for conflict in index.conflicts().map_err(err)? {
+        let conflict = conflict.map_err(err)?;
+        if let Some(entry) = conflict.our.or(conflict.their).or(conflict.ancestor) {
+            paths.push(workdir.join(String::from_utf8_lossy(&entry.path).as_ref()));
+        }
+        if paths.len() > LOOKED_AT {
+            return Ok(true);
+        }
+    }
+    Ok(paths.iter().any(|path| fs::symlink_metadata(path).and_then(|m| m.modified()).is_ok_and(|changed| changed > stopped)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,6 +882,99 @@ mod tests {
     }
 
     /// Hundreds of files merged at once by git itself, which is the one to match.
+    #[test]
+    fn knows_whether_aborting_would_lose_something() {
+        let d = repo("abort");
+        write(&d, "a.txt", "one\n");
+        write(&d, "b.txt", "one\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        create_branch(&d, "other", None, true).unwrap();
+        write(&d, "a.txt", "theirs\n");
+        write(&d, "b.txt", "theirs\n");
+        stage_all(&d).unwrap();
+        commit(&d, "other", false).unwrap();
+        git(&d, &["checkout", "-q", "main"]).unwrap();
+        write(&d, "a.txt", "ours\n");
+        write(&d, "b.txt", "ours\n");
+        stage_all(&d).unwrap();
+        commit(&d, "ours", false).unwrap();
+
+        let merge = || assert!(git(&d, &["merge", "other"]).is_err());
+        merge();
+        assert!(!has_resolved(&d).unwrap());
+        // Changed in an editor, and not staged yet.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&d, "a.txt", "both\n");
+        assert!(has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+
+        merge();
+        ops::resolve(&d, "b.txt", "ours").unwrap();
+        assert!(has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+
+        merge();
+        assert!(!has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+
+        // The second commit of a rebase: the first is done again already.
+        write(&d, "c.txt", "new\n");
+        stage_all(&d).unwrap();
+        commit(&d, "new file", false).unwrap();
+        git(&d, &["checkout", "-q", "-b", "two", "main~2"]).unwrap();
+        write(&d, "d.txt", "new\n");
+        stage_all(&d).unwrap();
+        commit(&d, "no conflict", false).unwrap();
+        write(&d, "a.txt", "mine\n");
+        stage_all(&d).unwrap();
+        commit(&d, "conflict", false).unwrap();
+        assert!(git(&d, &["rebase", "main"]).is_err());
+        assert!(has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+
+        // The same with a cherry-pick of several commits, and a revert.
+        git(&d, &["checkout", "-q", "main"]).unwrap();
+        assert!(git(&d, &["cherry-pick", "two~1", "two"]).is_err());
+        assert!(has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+        assert!(git(&d, &["cherry-pick", "two"]).is_err());
+        assert!(!has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+        for (file, text) in [("e.txt", "extra\n"), ("a.txt", "second\n"), ("a.txt", "third\n")] {
+            write(&d, file, text);
+            stage_all(&d).unwrap();
+            commit(&d, text, false).unwrap();
+        }
+        // The first goes back cleanly; the second clashes with the third.
+        assert!(git(&d, &["revert", "--no-edit", "HEAD~2", "HEAD~1"]).is_err());
+        assert!(has_resolved(&d).unwrap());
+        sequence(&d, "abort").unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn tells_quickly_about_many_conflicts() {
+        let d = repo("abort-many");
+        let all = |text: &str| (0..400).for_each(|i| write(&d, &format!("f{i}.txt"), text));
+        all("one\n");
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        create_branch(&d, "other", None, true).unwrap();
+        all("theirs\n");
+        stage_all(&d).unwrap();
+        commit(&d, "other", false).unwrap();
+        git(&d, &["checkout", "-q", "main"]).unwrap();
+        all("ours\n");
+        stage_all(&d).unwrap();
+        commit(&d, "ours", false).unwrap();
+        assert!(git(&d, &["merge", "other"]).is_err());
+        let start = std::time::Instant::now();
+        assert!(!has_resolved(&d).unwrap());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn merges_like_git() {
         let mut random = Random(0x2545_f491_4f6c_dd1d);

@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
+use crate::lfs;
 use crate::patch;
 use crate::progress;
 use crate::submodules::{self, Follow, following};
@@ -22,6 +23,9 @@ pub(crate) fn git_command(dir: &str) -> Command {
         cmd.env("PATH", path);
     }
     cmd.arg("-C").arg(dir);
+    #[cfg(all(test, unix))]
+    lfs::tests::isolate(&mut cmd);
+    lfs::prepare(&mut cmd);
     // The tests' submodules live in local folders, which git refuses to clone by default.
     // Windows converts line endings on checkout, clones included; the tests compare bytes.
     #[cfg(test)]
@@ -80,16 +84,20 @@ pub(crate) fn explain(msg: &str) -> Error {
     }
     let lower = msg.to_lowercase();
     let has = |texts: &[&str]| texts.iter().any(|t| lower.contains(t));
-    let code = if has(&["not possible to fast-forward", "diverging branches"]) {
+    let code = if let Some(code) = lfs::explain(&lower) {
+        code
+    } else if has(&["not possible to fast-forward", "diverging branches"]) {
         "diverged"
     } else if has(&["could not read username", "authentication failed", "terminal prompts disabled", "permission denied (publickey)"]) {
         "noCredentials"
-    } else if has(&["would be overwritten", "your local changes"]) {
+    } else if has(&["would be overwritten", "your local changes", "not uptodate"]) {
         "localChanges"
     } else if has(&["[rejected]"]) && has(&["fetch first", "non-fast-forward"]) {
         "pushRejected"
     } else if has(&["not fully merged"]) {
         "branchNotMerged"
+    } else if has(&["smudge filter lfs failed", "clean filter 'lfs' failed", "smudge error:"]) {
+        "lfsFailed"
     } else if has(&["conflict"]) {
         "conflicts"
     } else if has(&["transport 'file' not allowed"]) {
@@ -133,7 +141,7 @@ pub(crate) fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String
 /// A folder can have thousands of them, and Windows allows 32K characters per
 /// command, so they may go in several. With no files, git doesn't run: it would
 /// take it as all of them.
-fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<()> {
+pub(crate) fn git_on(dir: &str, args: &[&str], paths: &[String]) -> Result<()> {
     let literal: Vec<String> = paths.iter().map(|p| format!(":(top,literal){p}")).collect();
     let mut rest = literal.as_slice();
     while !rest.is_empty() {
@@ -159,8 +167,16 @@ pub(crate) fn check_ref_name(name: &str) -> Result<()> {
 // --- Working directory -------------------------------------------------------
 
 pub fn stage(dir: &str, paths: &[String]) -> Result<()> {
+    lfs::can_store(dir, paths)?;
     let status = worktree::working_status(dir)?;
-    git_on(dir, &["add", "-A"], &with_old_names(paths, &status.unstaged))
+    add(dir, &with_old_names(paths, &status.unstaged))
+}
+
+/// For files that `can_store` has seen. Without `git-lfs`, git may fail over a pointer
+/// that is already one, and then it doesn't need the filter.
+fn add(dir: &str, paths: &[String]) -> Result<()> {
+    let add = || git_on(dir, &["add", "-A"], paths);
+    add().or_else(|e| if e == "lfsMissing" { lfs::moving(dir, add) } else { Err(e) })
 }
 
 /// The files, and the names they had if they are renamed: half a rename is a new
@@ -174,18 +190,29 @@ fn with_old_names(paths: &[String], entries: &[StatusEntry]) -> Vec<String> {
 /// Stage everything except other repositories that happen to be inside this one:
 /// `git add` would record them as submodules without a URL.
 pub fn stage_all(dir: &str) -> Result<()> {
-    let excluded: Vec<String> = worktree::working_status(dir)?
+    let (status, same) = worktree::read_status(dir)?;
+    let changed = status.unstaged.iter().chain(&status.conflicted).filter(|e| e.submodule.is_none() && e.status != "deleted").map(|e| e.path.clone());
+    lfs::can_store(dir, &changed.chain(same).collect::<Vec<_>>())?;
+    let excluded: Vec<String> = status
         .unstaged
         .iter()
         .filter(|e| e.submodule.as_ref().is_some_and(|s| s.foreign))
         .map(|e| format!(":(top,exclude,literal){}", e.path))
         .collect();
-    if excluded.is_empty() {
-        return git(dir, &["add", "-A"]).map(drop);
+    let mut args = vec!["add", "-A"];
+    if !excluded.is_empty() {
+        args.extend(["--", ":/"]);
+        args.extend(excluded.iter().map(String::as_str));
     }
-    let mut args = vec!["add", "-A", "--", ":/"];
-    args.extend(excluded.iter().map(String::as_str));
-    git(dir, &args).map(drop)
+    git(dir, &args).map(drop).or_else(|e| {
+        if e != "lfsMissing" {
+            return Err(e);
+        }
+        // Only what has been looked at: without the filter, anything else would go as it is.
+        let seen = status.unstaged.iter().filter(|e| !e.submodule.as_ref().is_some_and(|s| s.foreign)).chain(&status.conflicted);
+        let seen: Vec<String> = seen.map(|e| e.path.clone()).collect();
+        add(dir, &with_old_names(&seen, &status.unstaged))
+    })
 }
 
 pub fn unstage(dir: &str, paths: &[String]) -> Result<()> {
@@ -229,13 +256,16 @@ pub fn discard(dir: &str, paths: &[String]) -> Result<()> {
     if let Some(found) = found {
         return Err(in_the_way(found));
     }
+    lfs::can_write(dir, &tracked.iter().chain(&old_names).cloned().collect::<Vec<_>>())?;
     // Some can only come back once what is in their place is gone.
     let (mut later, now): (Vec<String>, Vec<String>) =
         tracked.into_iter().partition(|p| undo::obstacle(&root, p).is_some_and(|found| found != *p || root.join(p).is_dir()));
     later.extend(old_names);
-    git_on(dir, &["restore", "--worktree"], &now)?;
-    git_on(dir, &["clean", "-f", "-q"], &deleted.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
-    git_on(dir, &["restore", "--worktree"], &later)?;
+    lfs::skipping(|| {
+        git_on(dir, &["restore", "--worktree"], &now)?;
+        git_on(dir, &["clean", "-f", "-q"], &deleted.iter().map(|p| p.to_string()).collect::<Vec<_>>())?;
+        git_on(dir, &["restore", "--worktree"], &later)
+    })?;
     for path in subs.iter().filter(|p| !status.unstaged.iter().any(|e| e.path == **p && e.status == "untracked")) {
         submodules::discard(dir, path)?;
     }
@@ -258,7 +288,8 @@ pub fn restore_file(dir: &str, commit: &str, file: &str) -> Result<()> {
     if let Some(found) = undo::obstacle(&root, file).filter(|found| found != file || is_folder(found)) {
         return Err(in_the_way(found));
     }
-    git_on(dir, &["restore", "--worktree", &format!("--source={commit}")], &[file.to_string()])
+    lfs::can_write(dir, &[file.to_string()])?;
+    lfs::skipping(|| git_on(dir, &["restore", "--worktree", &format!("--source={commit}")], &[file.to_string()]))
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -292,6 +323,10 @@ pub fn filtered(dir: &str, paths: &[String]) -> Result<bool> {
                 return Ok(true);
             }
             continue;
+        }
+        // Not even without a program: its lines must never be mixed with those of a pointer.
+        if value == "lfs" {
+            return Ok(true);
         }
         // Without a program, git leaves the file as it is.
         for program in ["clean", "smudge", "process"] {
@@ -350,7 +385,8 @@ pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
     if amend {
         args.push("--amend");
     }
-    git_stdin(dir, &args, message.as_bytes())?;
+    let commit = || git_stdin(dir, &args, message.as_bytes());
+    commit().or_else(|e| if e == "lfsMissing" && lfs::settle(dir) { commit() } else { Err(e) })?;
     git(dir, &["rev-parse", "HEAD"])
 }
 
@@ -360,21 +396,47 @@ pub fn commit(dir: &str, message: &str, amend: bool) -> Result<String> {
 pub fn checkout(dir: &str, branch: &str, remote: bool) -> Result<()> {
     check_ref_name(branch)?;
     if !remote {
-        return git(dir, &["switch", branch]).map(drop);
+        return switch(dir, &[branch], Some(branch));
     }
     // origin/feature → feature; reuse the local branch if it already exists.
     let local = branch.split_once('/').map(|(_, b)| b).unwrap_or(branch);
     let exists = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{local}")]).is_ok();
     if exists {
-        git(dir, &["switch", local]).map(drop)
+        switch(dir, &[local], Some(local))
     } else {
         // The whole name: a local "alice/fix" would win over the "fix" of the remote "alice".
-        git(dir, &["switch", "--track", &format!("refs/remotes/{branch}")]).map(drop)
+        switch(dir, &["--track", &format!("refs/remotes/{branch}")], Some(local))
     }
 }
 
 pub fn checkout_commit(dir: &str, sha: &str) -> Result<()> {
-    git(dir, &["switch", "--detach", sha]).map(drop)
+    switch(dir, &["--detach", sha], None)
+}
+
+/// `git switch`, to a branch or to a commit on its own. When the only thing that fails is
+/// a hook, git says the same as if it hadn't switched.
+pub(crate) fn switch(dir: &str, args: &[&str], branch: Option<&str>) -> Result<()> {
+    let before = head_name(dir);
+    let mut all = vec!["switch", "-q"];
+    all.extend(args);
+    git(dir, &all).map(drop).or_else(|e| {
+        let now = head_name(dir);
+        let arrived = match branch {
+            Some(name) => now == format!("refs/heads/{name}"),
+            None => !now.starts_with("refs/"),
+        };
+        if arrived && now != before { Ok(hook_failed(&e)) } else { Err(e) }
+    })
+}
+
+/// The branch of HEAD, or its commit if it is on its own.
+pub(crate) fn head_name(dir: &str) -> String {
+    git(dir, &["symbolic-ref", "-q", "HEAD"]).or_else(|_| git(dir, &["rev-parse", "--verify", "-q", "HEAD"])).unwrap_or_default()
+}
+
+/// The operation is done, but the user has to know about this.
+pub(crate) fn hook_failed(e: &Error) {
+    submodules::note(Error::new("hookFailed").detail(e.text()));
 }
 
 /// From a remote branch, git would make the new one follow it, also under another
@@ -387,12 +449,12 @@ pub(crate) fn follows_another(dir: &str, name: &str, start: &str) -> bool {
 pub fn create_branch(dir: &str, name: &str, start: Option<&str>, switch: bool) -> Result<()> {
     check_ref_name(name)?;
     let start = start.unwrap_or("HEAD");
-    let mut args = if switch { vec!["switch", "-c", name] } else { vec!["branch", name] };
+    let mut args = if switch { vec!["-c", name] } else { vec!["branch", name] };
     if follows_another(dir, name, start) {
         args.push("--no-track");
     }
     args.push(start);
-    git(dir, &args).map(drop)
+    if switch { self::switch(dir, &args, Some(name)) } else { git(dir, &args).map(drop) }
 }
 
 pub fn delete_branch(dir: &str, name: &str, force: bool) -> Result<()> {
@@ -407,6 +469,27 @@ pub fn delete_remote_branch(dir: &str, remote_branch: &str) -> Result<()> {
 pub fn rename_branch(dir: &str, old: &str, new: &str) -> Result<()> {
     check_ref_name(new)?;
     git(dir, &["branch", "-m", old, new]).map(drop)
+}
+
+/// Point a branch at another commit, unless it has moved from where the user saw it.
+/// The current one takes the files along, and keeps the changes that aren't committed
+/// or refuses if they clash.
+pub fn move_branch(dir: &str, name: &str, from: &str, to: &str) -> Result<()> {
+    let to = git2::Oid::from_str(to).map_err(|_| "badCommit")?.to_string();
+    let repo = worktree::open(dir)?;
+    let full = format!("refs/heads/{name}");
+    if repo.refname_to_id(&full).map_or(true, |tip| tip.to_string() != from) {
+        return Err("branchMoved".into());
+    }
+    if let Some((branch, path)) = trees::in_use_elsewhere(&repo).remove_entry(name) {
+        let code = if std::path::Path::new(&path).exists() { "branchInUse" } else { "branchInUseGone" };
+        return Err(Error::new(code).with("branch", branch).with("path", path));
+    }
+    let current = git(dir, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == full);
+    if current {
+        return reset(dir, &to, "keep");
+    }
+    git(dir, &["branch", "-f", "--no-track", name, &to]).map(drop)
 }
 
 /// The shortest name that can only be this branch, as git writes it in the message of
@@ -491,7 +574,8 @@ pub fn resolve(dir: &str, file: &str, side: &str) -> Result<()> {
     if worktree::gone_side(&repo, file).is_some_and(|gone| gone == missing || gone == Gone::Both) {
         return git(dir, &["rm", "-q", "--", &path]).map(drop);
     }
-    git(dir, &["checkout", flag, "--", &path])?;
+    lfs::can_write(dir, &[file.to_string()])?;
+    lfs::skipping(|| git(dir, &["checkout", flag, "--", &path]))?;
     git(dir, &["add", "--", &path]).map(drop)
 }
 
@@ -899,7 +983,7 @@ pub fn stash_save(dir: &str, message: Option<&str>, include_untracked: bool) -> 
     if let Some(m) = message.filter(|m| !m.trim().is_empty()) {
         args.extend(["-m", m]);
     }
-    let out = git(dir, &args)?;
+    let out = lfs::skipping(|| git(dir, &args))?;
     if out.contains("No local changes") {
         return Err("nothingToStash".into());
     }
@@ -911,7 +995,11 @@ pub fn stash_action(dir: &str, action: &str, index: usize) -> Result<String> {
         "apply" | "pop" | "drop" => action,
         _ => return Err("badAction".into()),
     };
-    git(dir, &["stash", action, &format!("stash@{{{index}}}")])
+    let stash = format!("stash@{{{index}}}");
+    if action != "drop" {
+        lfs::can_unstash(dir, &stash)?;
+    }
+    lfs::moving(dir, || git(dir, &["stash", action, &stash]))
 }
 
 // --- New repositories --------------------------------------------------------
@@ -924,7 +1012,10 @@ pub fn clone(url: &str, dest: &str) -> Result<String> {
     let made = std::fs::create_dir(folder).is_ok();
     let empty = made || std::fs::read_dir(folder).is_ok_and(|mut d| d.next().is_none());
 
-    let cloned = progress::git(&parent.to_string_lossy(), &["clone", "--progress", "--", url, dest]);
+    // What is in LFS is downloaded later (`lfs::download`): if it can't be, git would
+    // leave the folder without its files.
+    let parent = parent.to_string_lossy();
+    let cloned = lfs::cloning(&parent, || progress::git(&parent, &["clone", "--progress", "--", url, dest]));
     // Also if git had just finished when it was cancelled.
     if let Err(cancelled) = progress::no_way_back() {
         if empty && !clear(folder, made) {

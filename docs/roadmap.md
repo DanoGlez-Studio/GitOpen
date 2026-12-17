@@ -26,10 +26,10 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.11.0 | Progreso y cancelar | Medio | Hecha |
 | 0.12.0 | Crear pull requests | Pequeño | Hecha, sale en la 0.8.0 |
 | 0.13.0 | Ver pull requests y su CI | Grande | Hecha |
-| 0.14.0 | Paleta de comandos y atajos | Medio | Pendiente |
-| 0.15.0 | Arrastrar ramas en el grafo | Medio | Pendiente |
+| 0.14.0 | Paleta de comandos y atajos | Medio | Hecha, sale en la 0.15.0 |
+| 0.15.0 | Arrastrar ramas en el grafo | Medio | Hecha |
 | 0.16.0 | Worktrees | Medio | Hecha, sale en la 0.13.0 |
-| 0.17.0 | Git LFS | Medio | Pendiente |
+| 0.17.0 | Git LFS | Medio | Hecha, sale en la 0.15.0 |
 | 0.18.0 | Chino, portugués y japonés | Medio | Pendiente |
 | 1.0.0 | Estabilizar | Medio | Pendiente |
 
@@ -49,7 +49,7 @@ Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube
 ### Al programar
 - **Lecturas** con `git2`, **escrituras y remotos** con el `git` del usuario (`ops.rs`). Las excepciones se indican en su versión y se anotan en `AGENTS.md`.
 - Cada comando nuevo necesita cuatro cosas: la función en su módulo, `#[tauri::command(async)]` en `lib.rs`, su entrada en `generate_handler!` y su tipo en `src/api.ts`.
-- Las acciones que cambian el repositorio pasan por `run()` de `RepoView.tsx`: muestra el estado ocupado, enseña el error y recarga.
+- Las acciones que cambian el repositorio pasan por `run()` de `src/repo/useRepoData.ts`: muestra el estado ocupado, enseña el error y recarga.
 - Nada se pierde sin avisar: confirmación (`ui.confirm` con `danger`) o forma de deshacerlo.
 - Nunca pidas ni guardes contraseñas ni tokens.
 - Nombres de rama, rutas y SHA viajan como argumentos separados, nunca dentro de un texto que interprete una shell. Pon `--` antes de las rutas.

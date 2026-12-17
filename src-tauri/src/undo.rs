@@ -15,7 +15,7 @@ use git2::{Delta, Diff, DiffOptions, FileMode, IndexEntryExtendedFlag, IndexEntr
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::ops::{git, git_stdin};
+use crate::ops::{self, git, git_stdin};
 use crate::trees;
 use crate::worktree;
 
@@ -51,8 +51,7 @@ pub enum Action {
     RenameBranch { old: String, new: String },
     DeleteBranch { name: String },
     /// A branch pointed at another commit.
-    #[allow(dead_code)] // For dragging branches in the graph.
-    MoveBranch { name: String },
+    MoveBranch { name: String, to: String },
     DeleteTag { name: String },
     CreateTag { name: String },
     DropStash { index: usize },
@@ -337,7 +336,7 @@ fn describe(id: u64, action: &Action, before: &State, after: &State) -> UndoInfo
         Action::CreateBranch { name, .. } => ("createBranch", Some(name.clone())),
         Action::RenameBranch { new, .. } => ("renameBranch", Some(new.clone())),
         Action::DeleteBranch { name } => ("deleteBranch", Some(name.clone())),
-        Action::MoveBranch { name } => ("moveBranch", Some(name.clone())),
+        Action::MoveBranch { name, .. } => ("moveBranch", Some(name.clone())),
         Action::DeleteTag { name } => ("deleteTag", Some(name.clone())),
         Action::CreateTag { name } => ("createTag", Some(name.clone())),
         Action::DropStash { index } => ("dropStash", before.stashes.get(*index).map(|(_, message)| message.clone())),
@@ -398,7 +397,7 @@ fn read_refs(dir: &str, action: &Action) -> Result<State> {
 
     let head = head(&repo)?;
     let config = match action {
-        Action::DeleteBranch { name } | Action::MoveBranch { name } => branch_config(&repo, name)?,
+        Action::DeleteBranch { name } | Action::MoveBranch { name, .. } => branch_config(&repo, name)?,
         _ => Vec::new(),
     };
     let tag = match action {
@@ -515,7 +514,7 @@ fn changed(action: &Action, before: &State, after: &State) -> bool {
         }
         Action::RenameBranch { .. } => before.branches != after.branches || before.head != after.head,
         Action::DeleteBranch { name } => before.branches.contains_key(name) && !after.branches.contains_key(name),
-        Action::MoveBranch { name } => {
+        Action::MoveBranch { name, .. } => {
             let (a, b) = (before.branches.get(name), after.branches.get(name));
             a.is_some() && b.is_some() && a != b && before.head.branch == after.head.branch
         }
@@ -561,7 +560,7 @@ fn still_there(entry: &Entry, now: &State) -> bool {
             same_branch(new) && !now.branches.contains_key(old) && (now.branches.contains_key(new) || same_head)
         }
         Action::DeleteBranch { name } => !now.branches.contains_key(name) && now.config == after.config,
-        Action::MoveBranch { name } => {
+        Action::MoveBranch { name, .. } => {
             same_branch(name) && now.config == after.config && (after.head.branch.as_ref() != Some(name) || same_head)
         }
         Action::CreateTag { .. } | Action::DeleteTag { .. } => now.tag == after.tag,
@@ -800,6 +799,8 @@ fn incoming(repo: &Repository, action: &Action) -> Result<BTreeSet<String>> {
             Ok(out)
         }
         Action::Reset { mode, sha } if mode == "keep" => changed_paths(repo, head, Some(commit(sha)?)),
+        // Only the current one takes the files along.
+        Action::MoveBranch { name, to } if self::head(repo)?.branch.as_ref() == Some(name) => changed_paths(repo, head, Some(commit(to)?)),
         Action::Merge { target } => {
             // Only what is new in the other branch: it may also have old files that
             // this one took out of git long ago, such as dependencies.
@@ -1002,7 +1003,7 @@ fn go_back(dir: &str, entry: &mut Entry) -> Result<()> {
             git(dir, &["branch", "--no-track", &name, &tip])?;
             set_config(dir, &name, &entry.before, &entry.after).inspect_err(|_| drop(git(dir, &["branch", "-D", &name])))
         }
-        Action::MoveBranch { name } => {
+        Action::MoveBranch { name, .. } => {
             if entry.after.head.branch.as_ref() == Some(&name) {
                 keep_back(&repo, dir, entry, &now)?;
                 put_back(&repo, &root, &entry.before.files)?;
@@ -1091,8 +1092,8 @@ fn switch_back(repo: &Repository, dir: &str, entry: &mut Entry, now: &State) -> 
     let before = &entry.before;
     nothing_in_the_way(repo, before, now)?;
     match (&before.head.branch, before.head.tip) {
-        (Some(name), Some(_)) => git(dir, &["switch", "-q", name]).map(drop).map_err(local_changes)?,
-        (None, Some(tip)) => git(dir, &["switch", "-q", "--detach", &tip.to_string()]).map(drop).map_err(local_changes)?,
+        (Some(name), Some(_)) => ops::switch(dir, &[name], Some(name)).map_err(local_changes)?,
+        (None, Some(tip)) => ops::switch(dir, &["--detach", &tip.to_string()], None).map_err(local_changes)?,
         (Some(name), None) => {
             empty_out(dir, before)?;
             git(dir, &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")])?;
@@ -1651,13 +1652,84 @@ mod tests {
             let rename = Action::RenameBranch { old: old.into(), new: "renamed".into() };
             round_trip(&d, "renameBranch", Some("renamed"), rename, || ops::rename_branch(&d, old, "renamed"));
         }
-        let target = sha(&d, "origin/main");
-        let movement = || Action::MoveBranch { name: "feature".into() };
-        round_trip(&d, "moveBranch", Some("feature"), movement(), || git(&d, &["branch", "-f", "feature", &target]));
-        round_trip(&d, "moveBranch", None, movement(), || git(&d, &["branch", "-f", "feature", "origin/main"]));
-        let current = Action::MoveBranch { name: "main".into() };
+        let tip = |name: &str| sha(&d, &format!("refs/heads/{name}"));
+        let movement = |name: &str, to: &str| Action::MoveBranch { name: name.into(), to: to.into() };
+        let (target, first) = (sha(&d, "origin/main"), sha(&d, "origin/main~1"));
+        round_trip(&d, "moveBranch", Some("feature"), movement("feature", &target), || ops::move_branch(&d, "feature", &tip("feature"), &target));
+        round_trip(&d, "moveBranch", None, movement("feature", &first), || ops::move_branch(&d, "feature", &tip("feature"), &first));
+        // The current one needs the files this has changed.
+        let (now, before) = (tip("main"), tip("main~1"));
+        assert_eq!(ops::move_branch(&d, "main", &now, &before).unwrap_err(), "localChanges");
         git(&d, &["stash", "-q", "-u"]).unwrap();
-        round_trip(&d, "moveBranch", None, current, || git(&d, &["reset", "-q", "--keep", "HEAD~1"]));
+        round_trip(&d, "moveBranch", Some("main"), movement("main", &before), || ops::move_branch(&d, "main", &now, &before));
+    }
+
+    #[test]
+    fn a_current_branch_that_moves_takes_the_files_along() {
+        let d = diverged("move-current");
+        write(&d, "base.txt", "not committed\n");
+        write(&d, "new.txt", "untracked\n");
+        // The other branch has a file of this name, and git would write over it.
+        write(&d, ".git/info/exclude", "feature.txt\n");
+        write(&d, "feature.txt", "ignored and mine\n");
+        let (main, feature) = (sha(&d, "main"), sha(&d, "feature"));
+        // As if it were a name: the branch is the one that moves, not the tag.
+        git(&d, &["tag", "main", "main~1"]).unwrap();
+        let action = || Action::MoveBranch { name: "main".into(), to: feature.clone() };
+        round_trip(&d, "moveBranch", Some("main"), action(), || ops::move_branch(&d, "main", &main, &feature));
+        assert_eq!(read_bytes(&d, "feature.txt").unwrap(), b"ignored and mine\n");
+
+        // It has moved since the user saw it, or it isn't there.
+        assert_eq!(ops::move_branch(&d, "main", &feature, &main).unwrap_err(), "branchMoved");
+        assert_eq!(ops::move_branch(&d, "gone", &feature, &main).unwrap_err(), "branchMoved");
+        assert_eq!(ops::move_branch(&d, "main", &main, "--hard").unwrap_err(), "badCommit");
+
+        // Nor one that is in use elsewhere.
+        let tree = format!("{d}-linked");
+        let _ = fs::remove_dir_all(&tree);
+        git(&d, &["worktree", "add", "-q", &tree, "feature"]).unwrap();
+        assert_eq!(ops::move_branch(&d, "feature", &feature, &main).unwrap_err(), "branchInUse");
+        fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(ops::move_branch(&d, "feature", &feature, &main).unwrap_err(), "branchInUseGone");
+    }
+
+    /// What dropping a branch on another one does when neither is the current one.
+    #[test]
+    fn switching_and_joining_are_undone_one_after_the_other() {
+        let d = diverged("switch-and-join");
+        git(&d, &["switch", "-q", "-c", "elsewhere", "main~1"]).unwrap();
+        // It only goes by its whole name.
+        git(&d, &["tag", "feature", "main"]).unwrap();
+        write(&d, "new.txt", "untracked\n");
+        let before = photo(&d);
+        let switch = |to: &str| recorded(&d, Action::Checkout { to: to.into() }, || ops::checkout(&d, to, false)).unwrap();
+
+        switch("main");
+        let target = ops::short_name(&d, "refs/heads/feature");
+        recorded(&d, Action::Merge { target: target.clone() }, || ops::merge(&d, &target, false)).unwrap();
+        assert!(read_bytes(&d, "feature.txt").is_some() && read_bytes(&d, "main.txt").is_some());
+        undo_last(&d).unwrap();
+        undo_last(&d).unwrap();
+        assert_eq!(photo(&d), before);
+
+        switch("feature");
+        let onto = ops::short_name(&d, "refs/heads/main");
+        recorded(&d, Action::Rebase { onto: onto.clone() }, || ops::rebase(&d, &onto)).unwrap();
+        assert_eq!(sha(&d, "refs/heads/feature~1"), sha(&d, "main"));
+        undo_last(&d).unwrap();
+        undo_last(&d).unwrap();
+        assert_eq!(photo(&d), before);
+
+        // A file of the user's where the merge would write: git switches, and then refuses
+        // to merge. Undoing the switch takes them back, file and all.
+        write(&d, "feature.txt", "mine\n");
+        let before = photo(&d);
+        switch("main");
+        let target = ops::short_name(&d, "refs/heads/feature");
+        assert!(recorded(&d, Action::Merge { target: target.clone() }, || ops::merge(&d, &target, false)).is_err());
+        assert_eq!(last(&d).unwrap().unwrap().kind, "checkout");
+        undo_last(&d).unwrap();
+        assert_eq!(photo(&d), before);
     }
 
     #[test]

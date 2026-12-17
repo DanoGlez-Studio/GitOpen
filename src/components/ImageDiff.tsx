@@ -60,7 +60,7 @@ function Side({ version, picture, label, tone, scale }: SideProps) {
     <figure className="img-side">
       <figcaption><Caption label={label} tone={tone} version={version} picture={picture} /></figcaption>
       {!version.mime || picture === "broken" ? (
-        <p className="muted">{version.mime ? t("inspect.imageBroken") : t("inspect.notAnImage")}</p>
+        <p className="muted">{version.mime ? t("inspect.imageBroken") : version.missing ? t("lfs.notDownloaded") : t("inspect.notAnImage")}</p>
       ) : picture ? (
         <img className="img-board" src={picture.src} alt={label} style={{ width: picture.width * scale }} />
       ) : (

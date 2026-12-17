@@ -24,7 +24,8 @@ interface Actions {
   /** Worktrees that are gone; `next` is the one to show if it was the one on screen. */
   onGone: (gone: Worktree[], next: string | null) => void;
   onMoved: (w: Worktree, to: string) => void;
-  onFollow: (f: SubmoduleFollow) => void;
+  /** `where`: the worktree it is about, if it isn't this one. */
+  onFollow: (f: SubmoduleFollow, where?: string) => void;
 }
 
 /** Everything that can be done with worktrees, and the dialog to create one. */
@@ -142,7 +143,7 @@ export function useWorktreeActions({ path, info, trees, run, onBusy, onOpen, onG
       onCreated={(made) => {
         setCreating(null);
         ui.toast(t("worktrees.created"), "success");
-        onFollow(made);
+        onFollow(made, made.path);
         onOpen(made.path);
       }}
     />

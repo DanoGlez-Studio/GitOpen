@@ -10,13 +10,34 @@
   }
   if (q.has("theme")) localStorage.setItem("gitopen.theme", JSON.stringify(q.get("theme")));
 
-  const state = (window.gitopen = { folder: null, update: null, opened: [], calls: [], notified: [] });
+  // `?platform=Win32` to see it as in another system.
+  if (q.has("platform")) Object.defineProperty(navigator, "platform", { value: q.get("platform") });
+  // `?bridge=` for one that listens on another port.
+  const bridge = `http://127.0.0.1:${q.get("bridge") ?? 5298}`;
+
+  const state = (window.gitopen = { folder: null, update: null, opened: [], calls: [], notified: [], menu: null });
+  // The menu bar: `gitopen.menu` is what it shows, and `item.choose()` is a click on one of its items.
+  const menus = new Map();
+  const newMenu = ({ kind, options = {}, handler }) => {
+    const rid = menus.size + 1;
+    const { items = [], ...rest } = options;
+    const send = () => callbacks.get(Number(String(handler).replace("__CHANNEL__:", "")) || handler?.id)?.({ index: menus.get(rid).chosen++, message: String(rid) });
+    menus.set(rid, { kind, enabled: true, ...rest, items: items.map(([id]) => menus.get(id)), chosen: 0, choose: send });
+    return [rid, String(rid)];
+  };
+  const onItem = (change) => (args) => void change(menus.get(args.rid), args);
   const plugins = {
     "plugin:app|version": () => "0.0.0",
     "plugin:dialog|open": () => state.folder,
     "plugin:opener|open_url": ({ url }) => void state.opened.push(url),
     "plugin:opener|reveal_item_in_dir": ({ paths }) => void state.opened.push(...paths),
     "plugin:updater|check": () => state.update,
+    "plugin:menu|new": newMenu,
+    "plugin:menu|set_as_app_menu": onItem((m) => (state.menu = m)),
+    "plugin:menu|set_text": onItem((m, { text }) => (m.text = text)),
+    "plugin:menu|set_enabled": onItem((m, { enabled }) => (m.enabled = enabled)),
+    "plugin:menu|set_accelerator": onItem((m, { accelerator }) => (m.accelerator = accelerator)),
+    "plugin:menu|set_checked": onItem((m, { checked }) => (m.checked = checked)),
   };
   window.Notification = class {
     static permission = "granted";
@@ -28,7 +49,7 @@
   const callbacks = new Map();
   let lastCallback = 0;
   const ask = async (cmd, args) => {
-    const response = await fetch("http://127.0.0.1:5298", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd, args }) });
+    const response = await fetch(bridge, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd, args }) });
     const { ok, error } = await response.json();
     if (error !== undefined) throw error;
     return ok;

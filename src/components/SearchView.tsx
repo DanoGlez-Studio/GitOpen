@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CommitBrief, fullDate, relativeTime, SearchQuery } from "../api";
 import { t } from "../i18n";
 import { canSearch, Search } from "../search";
+import { isCombo, isComposing } from "../commands/keys";
 import { Avatar, Button, Checkbox, EmptyState, ErrorState, FieldRow, IconButton, SkeletonLines, Spinner } from "./ui";
 import "./SearchView.css";
 
@@ -32,7 +33,7 @@ function Results({ search, selected, onOpen, onPick }: Omit<Props, "onClose">) {
   }, [search.scroll]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.target !== e.currentTarget) return;
+    if (e.target !== e.currentTarget || isCombo(e)) return;
     if (e.key === "Enter" && selected) onPick(selected);
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
@@ -105,7 +106,7 @@ export function SearchView({ search, selected, onClose, onOpen, onPick }: Props)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !isComposing(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

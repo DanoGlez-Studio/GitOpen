@@ -1,8 +1,9 @@
 import { KeyboardEvent, MouseEvent, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { fileTree, TreeRow, treeRows } from "../fileTree";
 import { number, t } from "../i18n";
+import { isCombo } from "../commands/keys";
 import { Icon } from "./icons";
-import { FilePath, IconButton, MenuEntry, Pill, StatusDot, useExit, useStored, useUI } from "./ui";
+import { FilePath, IconButton, MenuEntry, moveFocus, Pill, StatusDot, useExit, useStored, useUI } from "./ui";
 
 interface Changed {
   path: string;
@@ -20,8 +21,14 @@ export function FileViewSwitch() {
 
 interface Place {
   depth: number;
-  /** Arrow keys, to move around the tree. */
+  /** Arrow keys, to open and close folders. */
   onArrow: (e: KeyboardEvent) => void;
+}
+
+/** Only one row of each list is reached with Tab; the arrows go to the rest. */
+interface Stop {
+  on: boolean;
+  onFocus: () => void;
 }
 
 const indent = (place?: Place) => (place ? { paddingLeft: 14 + place.depth * 14 } : undefined);
@@ -41,9 +48,10 @@ interface FileRowProps {
   actions?: ReactNode;
   /** Where it is in the tree; left out in a list. */
   place?: Place;
+  stop?: Stop;
 }
 
-export function FileRow({ e, note, active, arriving, folding, onOpen, onMenu, detail, actions, place }: FileRowProps) {
+export function FileRow({ e, note, active, arriving, folding, onOpen, onMenu, detail, actions, place, stop }: FileRowProps) {
   const ref = useRef<HTMLLIElement>(null);
   const [enter] = useState(() => !!arriving?.current && !folding?.current);
   useExit(ref, ".wlists", folding);
@@ -52,13 +60,15 @@ export function FileRow({ e, note, active, arriving, folding, onOpen, onMenu, de
       ref={ref}
       className={`file-row${active ? " active" : ""}${enter ? " enter" : ""}`}
       style={indent(place)}
-      tabIndex={0}
-      role={place && "treeitem"}
+      tabIndex={stop && !stop.on ? -1 : 0}
+      role={place ? "treeitem" : "option"}
       aria-level={place && place.depth + 1}
-      aria-selected={place && active}
+      aria-selected={active}
+      data-path={e.path}
+      onFocus={stop?.onFocus}
       onClick={onOpen}
       onKeyDown={(ev) => {
-        if (ev.target !== ev.currentTarget) return;
+        if (ev.target !== ev.currentTarget || isCombo(ev)) return;
         if (ev.key === "Enter") onOpen();
         else place?.onArrow(ev);
       }}
@@ -76,6 +86,8 @@ export function FileRow({ e, note, active, arriving, folding, onOpen, onMenu, de
 
 interface Props<F extends Changed> {
   files: F[];
+  /** What the list is called. */
+  label?: string;
   isActive: (file: F) => boolean;
   onOpen: (file: F) => void;
   onMenu: (e: MouseEvent, file: F) => void;
@@ -89,7 +101,7 @@ interface Props<F extends Changed> {
 }
 
 /** Changed files, as a list or as a tree of folders. */
-export function FileRows<F extends Changed>({ files, isActive, onOpen, onMenu, note, detail, actions, folderActions, folderMenu, arriving }: Props<F>) {
+export function FileRows<F extends Changed>({ files, label, isActive, onOpen, onMenu, note, detail, actions, folderActions, folderMenu, arriving }: Props<F>) {
   const ui = useUI();
   const [view] = useFileView();
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
@@ -126,9 +138,16 @@ export function FileRows<F extends Changed>({ files, isActive, onOpen, onMenu, n
     else if (e.key === "ArrowLeft" && depth > 0) focus(rows.slice(0, i).map((r) => r.depth).lastIndexOf(depth - 1));
   };
 
+  const keyOf = ({ node }: TreeRow<F>) => ("file" in node ? `${node.file.status} ${node.file.path}` : `/${node.folder}`);
+  const [focused, setFocused] = useState<string | null>(null);
+  const placeOf = (key: (row: TreeRow<F>) => boolean) => rows.findIndex(key);
+  const stopAt = Math.max(0, focused !== null && placeOf((r) => keyOf(r) === focused) >= 0 ? placeOf((r) => keyOf(r) === focused) : placeOf(({ node }) => "file" in node && isActive(node.file)));
+
   return (
-    <ul ref={list} className="files" role={tree ? "tree" : undefined} aria-label={tree ? t("inspect.files") : undefined}>
-      {rows.map(({ node, depth }, i) => {
+    <ul ref={list} className="files" role={tree ? "tree" : "listbox"} aria-label={label ?? t("inspect.files")} onKeyDown={(e) => moveFocus(e, ":scope > .file-row")}>
+      {rows.map((row, i) => {
+        const { node, depth } = row;
+        const stop = { on: i === stopAt, onFocus: () => setFocused(keyOf(row)) };
         const place = tree ? { depth, onArrow: onArrow(i) } : undefined;
         if ("file" in node) {
           const f = node.file;
@@ -146,6 +165,7 @@ export function FileRows<F extends Changed>({ files, isActive, onOpen, onMenu, n
               detail={detail?.(f)}
               actions={actions?.(f)}
               place={place}
+              stop={stop}
             />
           );
         }
@@ -156,14 +176,16 @@ export function FileRows<F extends Changed>({ files, isActive, onOpen, onMenu, n
             key={`/${node.folder}`}
             className="file-row folder-row"
             style={indent(place)}
-            tabIndex={0}
+            tabIndex={stop.on ? 0 : -1}
+            onFocus={stop.onFocus}
+            data-path={`${node.folder}/`}
             role="treeitem"
             aria-level={depth + 1}
             aria-expanded={open}
             title={node.folder}
             onClick={() => toggle(node.folder)}
             onKeyDown={(e) => {
-              if (e.target !== e.currentTarget) return;
+              if (e.target !== e.currentTarget || isCombo(e)) return;
               if (e.key === "Enter") toggle(node.folder);
               else place?.onArrow(e);
             }}

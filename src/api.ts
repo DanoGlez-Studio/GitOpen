@@ -119,6 +119,8 @@ export interface FileChange {
   status: FileStatus;
   /** The entry is a submodule: what changed is the commit it points to. */
   submodule: boolean;
+  /** It is in Git LFS. Its lines aren't counted. */
+  lfs: boolean;
   additions: number;
   deletions: number;
 }
@@ -237,6 +239,64 @@ export interface SubmoduleDiff extends SubmoduleChange {
   known: boolean;
 }
 
+export interface LfsVersion {
+  size: number;
+  /** In LFS, and not in the history. */
+  lfs: boolean;
+  /** Its content is on this computer. */
+  here: boolean;
+}
+
+/** In a conflict, "old" is ours and "new" theirs. */
+export interface LfsVersions {
+  old: LfsVersion | null;
+  new: LfsVersion | null;
+}
+
+export interface LfsPattern {
+  pattern: string;
+  /** The file that has it, such as ".gitattributes". */
+  file: string;
+}
+
+export interface LfsStatus {
+  /** Null if the repository doesn't use LFS. "noHook": a push wouldn't upload the content. */
+  setup: "ready" | "missing" | "notSetUp" | "noHook" | null;
+  patterns: LfsPattern[];
+  /** The user told git-lfs not to download on its own. */
+  skips: boolean;
+  /** Files of which only the pointer is here, and what they take to download. */
+  pending: number;
+  pendingBytes: number;
+  /** Files with a pattern whose content is in the history all the same. */
+  plain: string[];
+  /** The files asked about that go to LFS. */
+  marked: string[];
+}
+
+export interface LfsTracking {
+  patterns: string[];
+  /** Files taken by their exact name. */
+  names: string[];
+  /** Files already in the index, to move to LFS there. */
+  stored: string[];
+}
+
+export interface LargeFile {
+  path: string;
+  size: number;
+  /** It has a pattern, but it was staged whole. */
+  tracked: boolean;
+  /** Already in the index. */
+  stored: boolean;
+}
+
+export interface LargeFiles {
+  files: LargeFile[];
+  /** git-lfs is there to take them. */
+  installed: boolean;
+}
+
 export interface FileDiff {
   path: string;
   /** Set when the path is a submodule; then there are no hunks. */
@@ -249,6 +309,8 @@ export interface FileDiff {
   tooLarge: boolean;
   /** Git filters the file (Git LFS, for example): `applyLines` refuses it, it only goes whole. */
   filtered: boolean;
+  /** Set when a side is in Git LFS. The hunks are those of the real files, if they are here. */
+  lfs: LfsVersions | null;
   hunks: DiffHunk[];
   additions: number;
   deletions: number;
@@ -267,6 +329,8 @@ export interface ImageVersion {
   size: number;
   /** In base64. */
   data: string;
+  /** It is in Git LFS and its content isn't downloaded. */
+  missing: boolean;
 }
 
 /** A side is null when the file doesn't exist there. */
@@ -355,6 +419,10 @@ export interface SubmoduleFollow {
   updated: string[];
   /** Submodules left as they were, and why. */
   warnings: Failure[];
+  /** What went wrong once the operation was done, such as a hook. */
+  notes: Failure[];
+  /** Files in Git LFS that are only their pointer now, and whether `lfsDownload` can bring them. */
+  lfs: { files: number; download: boolean } | null;
 }
 
 /** A folder of the repository, each one on its own branch. The main one comes first. */
@@ -421,6 +489,24 @@ export interface CommitBrief {
   author: string;
   email: string;
   time: number;
+}
+
+/** What a merge or a rebase would do. See `src-tauri/src/preview.rs`. */
+export interface JoinPreview {
+  outcome: "nothing" | "forward" | "clean" | "conflicts" | "unrelated" | "unknown";
+  /** How many the merge brings, or the rebase applies again. */
+  commits: number;
+  /** In conflict. For a rebase, in the first commit that has any. */
+  files: string[];
+  /** Where a rebase would stop. */
+  stop: { step: number; commit: CommitBrief } | null;
+}
+
+/** Moving a branch: the commits it gets and leaves behind, and how many of those are in no other branch or tag. */
+export interface MovePreview {
+  gained: number;
+  leftOut: number;
+  nowhere: number;
 }
 
 export interface BlameHunk {
@@ -643,9 +729,17 @@ export const api = {
   /** `target` and `onto` are full ref names: a local "alice/fix" can also be a branch of the remote "alice". */
   merge: (path: string, target: string, noFf: boolean) => call<SubmoduleFollow>("merge", { path, target, noFf }),
   rebase: (path: string, onto: string) => call<SubmoduleFollow>("rebase", { path, onto }),
+  /** Point a branch at `to`, if it is still at `from`. */
+  moveBranch: (path: string, name: string, from: string, to: string) => call<SubmoduleFollow>("move_branch", { path, name, from, to }),
+  /** Commits or full ref names, as `merge`. */
+  mergePreview: (path: string, from: string, into: string) => call<JoinPreview>("merge_preview", { path, from, into }),
+  rebasePreview: (path: string, branch: string, onto: string) => call<JoinPreview>("rebase_preview", { path, branch, onto }),
+  movePreview: (path: string, name: string, to: string) => call<MovePreview>("move_preview", { path, name, to }),
   cherryPick: (path: string, sha: string) => call<SubmoduleFollow>("cherry_pick", { path, sha }),
   revert: (path: string, sha: string) => call<SubmoduleFollow>("revert", { path, sha }),
   reset: (path: string, sha: string, mode: ResetMode) => call<SubmoduleFollow>("reset", { path, sha, mode }),
+  /** Whether aborting the operation in progress would lose conflicts already resolved. */
+  hasResolved: (path: string) => call<boolean>("has_resolved", { path }),
   sequence: (path: string, action: "continue" | "abort" | "skip") => call<SubmoduleFollow>("sequence", { path, action }),
   resolve: (path: string, file: string, side: ConflictSide) => call("resolve", { path, file, side }),
 
@@ -689,6 +783,17 @@ export const api = {
   submoduleLatest: (path: string, file: string, task: Task) => tracked("submodule_latest", { path, file }, task),
   /** `force` also throws away changes inside it. */
   submoduleRemove: (path: string, file: string, force: boolean) => call("submodule_remove", { path, file, force }),
+
+  /** How the repository uses Git LFS, and which of `files` go there. */
+  lfsStatus: (path: string, files: string[]) => call<LfsStatus>("lfs_status", { path, files }),
+  /** Only in this repository. */
+  /** Both give back the hooks of the repository's own that git-lfs left as they were. */
+  lfsSetUp: (path: string) => call<string[]>("lfs_set_up", { path }),
+  lfsTrack: (path: string, files: LfsTracking) => call<string[]>("lfs_track", { path, files }),
+  lfsUntrack: (path: string, pattern: string, file: string) => call("lfs_untrack", { path, pattern, file }),
+  lfsDownload: (path: string, task: Task) => tracked("lfs_download", { path }, task),
+  /** What the next commit has that is better in LFS. `loose`: the files it will stage first. */
+  largeFiles: (path: string, loose: string[]) => call<LargeFiles>("large_files", { path, loose }),
 
   worktrees: (path: string) => call<Worktree[]>("worktrees", { path }),
   worktreeAdd: (path: string, folder: string, source: WorktreeSource) => call<SubmoduleFollow & { path: string }>("worktree_add", { path, folder, source }),

@@ -3,6 +3,8 @@
 
 import { ButtonHTMLAttributes, createContext, CSSProperties, ReactNode, RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Key, t } from "../i18n";
+import { isCombo, isComposing, watchWriting, isMac, isTyping } from "../commands/keys";
+import { pushLayer } from "../layers";
 import { Icon, IconName } from "./icons";
 
 // --- Types -------------------------------------------------------------------
@@ -37,6 +39,10 @@ export interface Field {
   mono?: boolean;
   /** What is wrong with a value, or null. An invalid field can't be submitted. */
   validate?: (value: string) => string | null;
+  /** Renders a list to choose from: each value and its text. */
+  options?: [value: string, text: string][];
+  /** Under the field, about the value it has now. */
+  describe?: (value: string) => ReactNode;
 }
 
 export interface PromptOptions {
@@ -63,6 +69,8 @@ export interface MenuItem {
   icon?: IconName;
   /** Set on every item of a group to pick from: the chosen one gets a check mark. */
   checked?: boolean;
+  /** Under its label: what it will do, or why it can't. It can keep loading while the menu is open. */
+  detail?: ReactNode;
 }
 
 /** `"-"` draws a separator and `heading` a small title. */
@@ -98,11 +106,6 @@ export function below(el: Element, align: "left" | "right" = "left"): MenuPoint 
   const r = el.getBoundingClientRect();
   return { clientX: align === "right" ? r.right : r.left, clientY: r.bottom + 4, alignRight: align === "right", currentTarget: el };
 }
-
-const isMac = /mac/i.test(navigator.platform);
-
-/** How this system writes ⌘/Ctrl + a key. */
-export const shortcut = (key: string) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
 
 /** The key that adds a second thing to what is chosen. On a Mac, Ctrl + click is the right button. */
 export const modKey = isMac ? "⌘" : "Ctrl";
@@ -162,20 +165,46 @@ export function useExit(ref: RefObject<HTMLElement | null>, within?: string, ski
   }, [ref, within, skip]);
 }
 
-/** Run `onEscape` before any other Escape handler, and instead of them. */
-function useEscape(onEscape: () => void) {
+/**
+ * A dialog or a menu on top of the rest: while it is the one at the top, it takes
+ * Escape before anyone else. With `trap`, the focus can't leave it either.
+ */
+export function useLayer(ref: RefObject<HTMLElement | null>, onEscape: () => void, trap = false) {
   const latest = useRef(onEscape);
   latest.current = onEscape;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const { isTop, pop } = pushLayer();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      latest.current();
+      if (!isTop()) return;
+      if (e.key === "Escape" && !isComposing(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        latest.current();
+      } else if (trap && e.key === "Tab" && ref.current) {
+        const all = focusable(ref.current);
+        const now = document.activeElement as HTMLElement;
+        const edge = e.shiftKey ? all[0] : all[all.length - 1];
+        // Also from the page, where the focus goes when its button is turned off.
+        if (now === edge || !ref.current.contains(now) || (e.shiftKey && !all.includes(now))) {
+          e.preventDefault();
+          (e.shiftKey ? all[all.length - 1] : all[0])?.focus();
+        }
+      }
+    };
+    const onFocus = (e: FocusEvent) => {
+      const to = e.target as Element;
+      // The notices are over everything, and can be answered.
+      if (!trap || !isTop() || !ref.current || ref.current.contains(to) || to.closest?.(".toasts")) return;
+      focusable(ref.current)[0]?.focus();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+    document.addEventListener("focusin", onFocus);
+    return () => {
+      pop();
+      window.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("focusin", onFocus);
+    };
+  }, [ref, trap]);
 }
 
 // --- Provider ----------------------------------------------------------------
@@ -216,6 +245,9 @@ export function UIProvider({ children }: { children: ReactNode }) {
     const { clientX, clientY, alignRight } = at;
     setMenu({ id: nextId++, at: { clientX, clientY, alignRight }, items, owner: at.currentTarget instanceof Element ? at.currentTarget : null });
   }, []);
+
+  useMenuKey();
+  useWriting();
 
   const ui = useRef<UI>({ toast, prompt, confirm, menu: openMenu }).current;
 
@@ -418,6 +450,21 @@ const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex]";
 const focusable = (root: HTMLElement) =>
   [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(":disabled, [tabindex='-1']") && el.getClientRects().length > 0);
 
+/** What every dialog does with the focus: it goes in, it can't get out, and it goes back when it closes. */
+export function useDialogFocus(root: RefObject<HTMLElement | null>, onClose: () => void) {
+  // First, so that on closing it has already let go when the focus goes back.
+  useLayer(root, onClose, true);
+  useLayoutEffect(() => {
+    const el = root.current!;
+    const before = document.activeElement as HTMLElement | null;
+    if (!el.contains(before)) {
+      const first = el.querySelector<HTMLElement>("[data-autofocus]") ?? focusable(el).find((x) => !x.closest(".modal-head")) ?? focusable(el)[0];
+      first?.focus();
+    }
+    return () => before?.focus?.({ preventScroll: true });
+  }, [root]);
+}
+
 interface ModalProps {
   title: string;
   subtitle?: ReactNode;
@@ -430,45 +477,25 @@ interface ModalProps {
 
 /**
  * A dialog: traps the focus while open and gives it back on closing.
- * Its content goes in a `.modal-body` and its buttons in a `.modal-actions`.
- * Focus starts on `[data-autofocus]`, or on the first control after the close button.
+ * Its content goes in a `.modal-body` and its buttons in a `.modal-actions`, where the one to
+ * close or cancel is: there is no other in its head.
+ * Focus starts on `[data-autofocus]`, or on the first control.
  */
 export function Modal({ title, subtitle, children, onClose, width = 460, danger }: ModalProps) {
   const overlay = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useExit(overlay);
-  useEscape(onClose);
-
-  useLayoutEffect(() => {
-    const root = overlay.current!;
-    const before = document.activeElement as HTMLElement | null;
-    if (!root.contains(before)) {
-      const first = root.querySelector<HTMLElement>("[data-autofocus]") ?? focusable(root).find((el) => !el.closest(".modal-head")) ?? focusable(root)[0];
-      first?.focus();
-    }
-    return () => before?.focus?.();
-  }, []);
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "Tab") return;
-    const all = focusable(overlay.current!);
-    const edge = e.shiftKey ? all[0] : all[all.length - 1];
-    if (all.length && (document.activeElement === edge || !overlay.current!.contains(document.activeElement))) {
-      e.preventDefault();
-      (e.shiftKey ? all[all.length - 1] : all[0]).focus();
-    }
-  };
+  useDialogFocus(overlay, onClose);
 
   return (
-    <div className="overlay" ref={overlay} onKeyDown={onKeyDown} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal${danger ? " danger" : ""}`} style={{ width }} role={danger ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby={titleId}>
+    <div className="overlay" ref={overlay} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal${danger ? " danger" : ""}`} style={{ width }} role={danger ? "alertdialog" : "dialog"} aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <div className="modal-head">
           {danger && <span className="modal-sign"><Icon name="triangle-alert" /></span>}
           <div className="modal-titles">
             <h3 id={titleId}>{title}</h3>
             {subtitle && <div className="hint">{subtitle}</div>}
           </div>
-          {!danger && <IconButton icon="x" label={t("app.close")} onClick={onClose} />}
         </div>
         {children}
       </div>
@@ -494,6 +521,18 @@ function PromptDialog({ opts, onDone }: { opts: PromptOptions; onDone: (v: Recor
         <div className="modal-body">
           {opts.message && <div className="modal-message">{opts.message}</div>}
           {opts.fields.map((f) => {
+            if (f.options) {
+              return (
+                <FieldRow key={f.name} label={f.label} hint={f.describe?.(values[f.name])}>
+                  <span className="select wide">
+                    <select data-autofocus={f.name === firstText ? "" : undefined} value={values[f.name]} onChange={(e) => set(f.name, e.target.value)}>
+                      {f.options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+                    </select>
+                    <Icon name="chevron-down" size={12} />
+                  </span>
+                </FieldRow>
+              );
+            }
             if (f.checkbox) {
               return (
                 <Checkbox key={f.name} checked={values[f.name] === "true"} onChange={(on) => set(f.name, on ? "true" : "")}>
@@ -509,7 +548,7 @@ function PromptDialog({ opts, onDone }: { opts: PromptOptions; onDone: (v: Recor
               onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(f.name, e.target.value),
             };
             return (
-              <FieldRow key={f.name} label={f.label} error={errorOf(f)}>
+              <FieldRow key={f.name} label={f.label} error={errorOf(f)} hint={f.describe?.(values[f.name])}>
                 {f.multiline ? <textarea rows={3} {...shared} /> : <input spellCheck={false} aria-invalid={!!errorOf(f)} {...shared} />}
               </FieldRow>
             );
@@ -537,7 +576,7 @@ function ContextMenu({ at, items, owner, onClose }: { at: MenuPoint; items: Menu
   const close = useRef(onClose);
   close.current = onClose;
   useExit(ref);
-  useEscape(onClose);
+  useLayer(ref, onClose);
 
   // Open away from the edges of the window, growing from the corner next to the pointer.
   useLayoutEffect(() => {
@@ -577,17 +616,21 @@ function ContextMenu({ at, items, owner, onClose }: { at: MenuPoint; items: Menu
     const all = [...ref.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
     const i = all.indexOf(document.activeElement as HTMLButtonElement);
     const next = { ArrowDown: (i + 1) % all.length, ArrowUp: i <= 0 ? all.length - 1 : i - 1, Home: 0, End: all.length - 1 }[e.key];
-    if (next === undefined && e.key !== "Tab") return;
-    e.preventDefault();
     if (next !== undefined) all[next]?.focus();
+    // A letter goes to the next entry that starts with it.
+    else if (e.key.length === 1 && e.key !== " " && !isCombo(e)) {
+      const starts = (b: HTMLElement) => b.querySelector(".menu-label")!.textContent!.toLowerCase().startsWith(e.key.toLowerCase());
+      [...all.slice(i + 1), ...all.slice(0, i + 1)].find(starts)?.focus();
+    } else if (e.key !== "Tab") return;
+    e.preventDefault();
   };
 
   const hasIcons = items.some((it) => it !== "-" && "icon" in it);
   return (
-    <div className="menu" ref={ref} style={place} role="menu" tabIndex={-1} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+    <div className="menu" ref={ref} style={place} role="menu" aria-label={owner?.getAttribute("aria-label") || t("commands.menu")} tabIndex={-1} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
       {items.map((it, i) => {
         if (it === "-") return <div key={i} className="menu-sep" role="separator" />;
-        if ("heading" in it) return <div key={i} className="menu-heading">{it.heading}</div>;
+        if ("heading" in it) return <div key={i} className="menu-heading" role="presentation">{it.heading}</div>;
         const pickable = it.checked !== undefined;
         return (
           <button
@@ -595,7 +638,7 @@ function ContextMenu({ at, items, owner, onClose }: { at: MenuPoint; items: Menu
             type="button"
             role={pickable ? "menuitemradio" : "menuitem"}
             aria-checked={pickable ? it.checked : undefined}
-            className={`menu-item${it.danger ? " danger" : ""}`}
+            className={`menu-item${it.danger ? " danger" : ""}${it.detail ? " two" : ""}`}
             disabled={it.disabled}
             onMouseMove={(e) => e.currentTarget !== document.activeElement && e.currentTarget.focus({ preventScroll: true })}
             onClick={() => {
@@ -605,7 +648,14 @@ function ContextMenu({ at, items, owner, onClose }: { at: MenuPoint; items: Menu
           >
             {pickable && <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>}
             {it.icon ? <Icon name={it.icon} size={15} /> : hasIcons && <span className="menu-no-icon" />}
-            <span className="menu-label">{it.label}</span>
+            {it.detail ? (
+              <span className="menu-text">
+                <span className="menu-label">{it.label}</span>
+                <span className="menu-detail">{it.detail}</span>
+              </span>
+            ) : (
+              <span className="menu-label">{it.label}</span>
+            )}
             {it.hint && <span className="menu-hint">{it.hint}</span>}
           </button>
         );
@@ -653,6 +703,70 @@ export function SkeletonLines({ widths }: { widths: (number | string)[] }) {
       {widths.map((w, i) => <Skeleton key={i} width={w} />)}
     </div>
   );
+}
+
+// --- Moving with the keyboard -------------------------------------------------
+
+/**
+ * Arrow keys, Home and End to go around the elements of a list, in `onKeyDown` of what holds
+ * them. `across`: left and right instead of up and down. True if it was one of those keys.
+ */
+export function moveFocus(e: React.KeyboardEvent<HTMLElement>, selector: string, across = false): boolean {
+  if (e.defaultPrevented || isCombo(e) || isTyping(e.target)) return false;
+  const all = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)].filter((el) => !el.matches(":disabled"));
+  const i = all.findIndex((el) => el.contains(e.target as Node));
+  const [back, on] = across ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  const to = { [on]: i + 1, [back]: i - 1, Home: 0, End: all.length - 1 }[e.key];
+  const next = to === undefined || i < 0 ? undefined : all[to];
+  // At the end of a list inside another one, the outer one goes on.
+  if (!next || next === all[i]) return false;
+  e.preventDefault();
+  next.focus();
+  return true;
+}
+
+/** The Enter that picks a word, in Chinese or Japanese, must not send the form it is written in. */
+function useWriting() {
+  useEffect(() => watchWriting(window), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && isComposing(e) && e.target instanceof HTMLInputElement) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+}
+
+/**
+ * Shift+F10 or the menu key open the menu of what has the focus, also on a Mac and in
+ * the lists where the focus is on the whole list.
+ */
+function useMenuKey() {
+  useEffect(() => {
+    let opened = 0;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || isTyping(focused) || focused.closest(".menu")) return;
+      const el = document.getElementById(focused.getAttribute("aria-activedescendant") ?? "") ?? focused;
+      const r = el.getBoundingClientRect();
+      e.preventDefault();
+      opened = Date.now();
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(24, r.width / 2), clientY: r.top + Math.min(r.height, 34) - 4 }));
+    };
+    // The system sends its own right after, which would open another one.
+    const onMenu = (e: Event) => {
+      if (!e.isTrusted || Date.now() - opened > 500) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("contextmenu", onMenu, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("contextmenu", onMenu, true);
+    };
+  }, []);
 }
 
 // --- Small pieces ------------------------------------------------------------

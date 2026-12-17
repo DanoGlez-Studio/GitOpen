@@ -11,6 +11,7 @@ export const repo = {
   byAutoFetch: "Traídos con el fetch automático.",
   submoduleUpdated: "Submódulo {name} actualizado",
   submodulesUpdated: "{count} submódulos actualizados",
+  doneBut: "Hecho, con un aviso",
   submodulesNotUpdated: "Submódulos sin actualizar",
   backToTabUndo: "Vuelve a la pestaña del repositorio para deshacerlo",
   undo: "Deshacer",
