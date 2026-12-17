@@ -794,6 +794,9 @@ pub(crate) mod tests {
         git(&d, &["config", "commit.gpgsign", "false"]).unwrap();
         // Windows runners convert line endings on checkout; the tests compare bytes.
         git(&d, &["config", "core.autocrlf", "false"]).unwrap();
+        // Git's own cleaning goes on in the background after a command, and now and
+        // then the next one can't write an object because of it.
+        git(&d, &["config", "maintenance.auto", "false"]).unwrap();
         d
     }
 
