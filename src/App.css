@@ -784,6 +784,11 @@ h4.fh-count { margin: 0; font-weight: 600; }
   .diff-links { gap: 12px; margin: 0 auto 0 8px; }
   .diff-table .bl-who { width: 190px; max-width: 190px; }
 }
+@media (max-width: 1360px) {
+  /* Room for the progress and the search: these say their name in the tooltip. */
+  .tool-group.second .tool-label { display: none; }
+  .tool-group.second .tool { padding: 0 9px; }
+}
 @media (max-width: 1080px) {
   :root { --tab-w: 140px; }
   .tool .tool-label { display: none; }

@@ -149,7 +149,7 @@ export function Toolbar(p: Props) {
         </div>
       </div>
       <span className="tool-sep" />
-      <div className="tool-group">
+      <div className="tool-group second">
         {p.request && <Tool icon="git-pull-request" label={t(p.request === "gitlab" ? "panels.newMergeRequest" : "panels.newPullRequest")} title={t("panels.newRequestTitle")} disabled={off} onClick={p.onRequest} />}
         <Tool icon="git-branch" label={t("panels.branch")} title={t("panels.branchTitle")} disabled={off || p.unborn} onClick={p.onNewBranch} />
         <Tool icon="archive" label={t("panels.stash")} title={t("panels.stashTitle")} disabled={off || p.changes === 0} onClick={p.onStash} />
