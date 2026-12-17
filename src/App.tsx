@@ -7,6 +7,7 @@ import { RepoView } from "./components/RepoView";
 import { SettingsDialog, Theme } from "./components/SettingsDialog";
 import { RecentRepo, Welcome } from "./components/Welcome";
 import { below, IconButton, shortcut, splitError, useStored, useUI } from "./components/ui";
+import { UpdateButton, useUpdateNotice } from "./components/UpdateNotice";
 import { laneColor } from "./lanes";
 import { pickDirectory } from "./pick";
 import "./App.css";
@@ -54,6 +55,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useTheme();
   const ui = useUI();
+  useUpdateNotice();
 
   useEffect(() => localStorage.setItem(TABS_KEY, JSON.stringify(tabs)), [tabs]);
   useEffect(() => localStorage.setItem(RECENT_KEY, JSON.stringify(recent)), [recent]);
@@ -180,6 +182,7 @@ export default function App() {
           <button className="bar-btn" onClick={() => setActive(null)} title="Nueva pestaña" aria-label="Nueva pestaña"><Icon name="plus" /></button>
         </div>
         <span className="spacer" />
+        <UpdateButton />
         <button className="bar-btn" onClick={() => setSettingsOpen(true)} title={`Ajustes (${shortcut(",")})`} aria-label="Ajustes"><Icon name="sliders" /></button>
         <button
           className="bar-btn"

@@ -25,6 +25,12 @@
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/DanoGlez-Studio/GitOpen/releases/latest/download/latest.json"],
+      "pubkey": "@@PUBKEY@@"
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

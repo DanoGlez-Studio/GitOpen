@@ -1,0 +1,117 @@
+// Updates of the app itself: look for a new version, download it and restart into it.
+// Nothing is downloaded or restarted without the user asking for it.
+
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, Update } from "@tauri-apps/plugin-updater";
+import { useSyncExternalStore } from "react";
+import { whenIdle } from "./api";
+
+export type UpdateState =
+  | { step: "none" }
+  | { step: "available"; version: string }
+  /** `percent` is null while the size is unknown. */
+  | { step: "downloading"; version: string; percent: number | null }
+  /** Downloaded: restarting installs it. */
+  | { step: "ready"; version: string }
+  | { step: "installing"; version: string };
+
+const DAY = 24 * 60 * 60 * 1000;
+const RELEASES = "https://github.com/DanoGlez-Studio/GitOpen/releases";
+
+let state: UpdateState = { step: "none" };
+let update: Update | null = null;
+let lastCheck = 0;
+let checking: Promise<boolean> | null = null;
+const listeners = new Set<() => void>();
+
+function set(next: UpdateState) {
+  state = next;
+  listeners.forEach((l) => l());
+}
+
+export function useUpdate(): UpdateState {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => state,
+  );
+}
+
+/** Look for a new version. True if there is one; fails without a connection. */
+export function checkForUpdate(): Promise<boolean> {
+  // One already being downloaded or waiting for the restart stays.
+  if (state.step !== "none" && state.step !== "available") return Promise.resolve(true);
+  checking ??= check({ timeout: 20_000 })
+    .then((found) => {
+      lastCheck = Date.now();
+      update?.close().catch(() => {});
+      update = found;
+      set(found ? { step: "available", version: found.version } : { step: "none" });
+      return found !== null;
+    })
+    .finally(() => {
+      checking = null;
+    });
+  return checking;
+}
+
+export const dueForCheck = (last: number, now: number) => now - last >= DAY;
+
+/** Check now and once a day, while `wanted`. Without a connection it says nothing and tries again later. */
+export function watchForUpdates(wanted: () => boolean): () => void {
+  const look = () => {
+    if (wanted() && dueForCheck(lastCheck, Date.now())) checkForUpdate().catch(() => {});
+  };
+  look();
+  // A timer of a whole day would not count the time the computer sleeps.
+  const timer = setInterval(look, 60 * 60 * 1000);
+  return () => clearInterval(timer);
+}
+
+export function percentOf(done: number, total: number | undefined): number | null {
+  return total ? Math.min(100, Math.floor((done / total) * 100)) : null;
+}
+
+export async function downloadUpdate(): Promise<void> {
+  if (!update || state.step !== "available") return;
+  const { version } = update;
+  set({ step: "downloading", version, percent: null });
+  let total: number | undefined;
+  let done = 0;
+  try {
+    await update.download((e) => {
+      if (e.event === "Started") total = e.data.contentLength;
+      if (e.event !== "Progress") return;
+      done += e.data.chunkLength;
+      const percent = percentOf(done, total);
+      if (state.step === "downloading" && state.percent !== percent) set({ step: "downloading", version, percent });
+    });
+    set({ step: "ready", version });
+  } catch (e) {
+    set({ step: "available", version });
+    throw e;
+  }
+}
+
+/** Install the downloaded version and restart, once no Git operation is running. */
+export async function restartIntoUpdate(): Promise<void> {
+  if (!update || state.step !== "ready") return;
+  const { version } = update;
+  set({ step: "installing", version });
+  try {
+    await whenIdle();
+    await update.install();
+    await relaunch();
+  } catch (e) {
+    set({ step: "ready", version });
+    throw e;
+  }
+}
+
+export const currentVersion = getVersion;
+export const openReleaseNotes = (version: string) => openUrl(`${RELEASES}/tag/v${version}`);
+export const openDownloads = () => openUrl(`${RELEASES}/latest`);

@@ -239,7 +239,20 @@ export type HunkAction = "stage" | "unstage" | "discard";
 export type PullMode = "ff" | "merge" | "rebase";
 export type ResetMode = "soft" | "mixed" | "hard";
 
-const call = <T = void>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+let running = 0;
+let idle: (() => void)[] = [];
+
+function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  running++;
+  return invoke<T>(cmd, args).finally(() => {
+    if (--running > 0) return;
+    idle.forEach((resolve) => resolve());
+    idle = [];
+  });
+}
+
+/** Resolves once no command is running, so restarting the app can't cut a Git operation short. */
+export const whenIdle = () => (running === 0 ? Promise.resolve() : new Promise<void>((resolve) => idle.push(resolve)));
 
 export const api = {
   repoInfo: (path: string) => call<RepoInfo>("repo_info", { path }),

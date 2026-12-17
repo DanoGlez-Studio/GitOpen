@@ -1,0 +1,67 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const check = vi.fn();
+const relaunch = vi.fn();
+let finishCommand: () => void;
+vi.mock("@tauri-apps/plugin-updater", () => ({ check }));
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise<void>((r) => (finishCommand = r)) }));
+
+const found = (over = {}) => ({ version: "9.0.0", close: async () => {}, download: vi.fn(async () => {}), install: vi.fn(async () => {}), ...over });
+
+beforeEach(() => {
+  vi.resetModules();
+  check.mockReset();
+  relaunch.mockReset();
+});
+
+describe("updates", () => {
+  it("finds nothing, then a version, and shares a check already running", async () => {
+    const u = await import("./updates");
+    check.mockResolvedValueOnce(null);
+    expect(await u.checkForUpdate()).toBe(false);
+    check.mockResolvedValueOnce(found());
+    expect(await Promise.all([u.checkForUpdate(), u.checkForUpdate()])).toEqual([true, true]);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it("only installs what was downloaded, and waits for a running command", async () => {
+    const u = await import("./updates");
+    const { api } = await import("./api");
+    const update = found();
+    check.mockResolvedValue(update);
+    await u.checkForUpdate();
+    await u.restartIntoUpdate();
+    expect(update.install).not.toHaveBeenCalled();
+
+    await u.downloadUpdate();
+    const push = api.push("/repo", false);
+    const restart = u.restartIntoUpdate();
+    await new Promise((r) => setTimeout(r));
+    expect(update.install).not.toHaveBeenCalled();
+    finishCommand();
+    await push;
+    await restart;
+    expect(update.install).toHaveBeenCalledOnce();
+    expect(relaunch).toHaveBeenCalledOnce();
+  });
+
+  it("can be tried again after a failed download", async () => {
+    const u = await import("./updates");
+    const update = found({ download: vi.fn().mockRejectedValueOnce("signature").mockResolvedValueOnce(undefined) });
+    check.mockResolvedValue(update);
+    await u.checkForUpdate();
+    await expect(u.downloadUpdate()).rejects.toBe("signature");
+    await u.restartIntoUpdate();
+    expect(update.install).not.toHaveBeenCalled();
+    await u.downloadUpdate();
+    await u.restartIntoUpdate();
+    expect(update.install).toHaveBeenCalledOnce();
+  });
+
+  it("knows when a day has passed and how much is downloaded", async () => {
+    const u = await import("./updates");
+    expect([u.dueForCheck(0, 1e13), u.dueForCheck(1000, 2000)]).toEqual([true, false]);
+    expect([u.percentOf(50, 200), u.percentOf(300, 200), u.percentOf(5, undefined)]).toEqual([25, 100, null]);
+  });
+});

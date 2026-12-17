@@ -38,8 +38,12 @@ jobs:
           workspaces: src-tauri
 
       - run: pnpm install --frozen-lockfile
+      - name: Check that the version is the same everywhere
+        run: pnpm check-versions
       - name: Type-check and build the interface
         run: pnpm build
+      - name: Test the interface
+        run: pnpm test
       - name: Test the Rust core
         working-directory: src-tauri
         run: cargo test

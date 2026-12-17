@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
+import { checkForUpdate, currentVersion, useUpdate } from "../updates";
 import { Icon } from "./icons";
-import { Button, FieldRow, Modal, Segmented, SkeletonLines, useStored, useUI } from "./ui";
+import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
+import { AUTO_UPDATE, UpdateButton } from "./UpdateNotice";
 
 export type Theme = "system" | "dark" | "light";
 
@@ -73,6 +75,37 @@ function IdentityForm({ repoPath }: { repoPath: string }) {
   );
 }
 
+function Updates() {
+  const ui = useUI();
+  const update = useUpdate();
+  const [auto, setAuto] = useStored<boolean>(...AUTO_UPDATE);
+  const [version, setVersion] = useState("");
+  const [looking, setLooking] = useState(false);
+
+  useEffect(() => void currentVersion().then(setVersion), []);
+
+  const look = async () => {
+    setLooking(true);
+    try {
+      if (!(await checkForUpdate())) ui.toast("Tienes la última versión", "success");
+    } catch (e) {
+      ui.toast("No se ha podido buscar actualizaciones", "error", { text: "Comprueba la conexión y vuelve a intentarlo.", detail: splitError(String(e)).detail ?? String(e) });
+    } finally {
+      setLooking(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="version-row">
+        <span>GitOpen <span className="mono">{version}</span></span>
+        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>Buscar actualizaciones</Button> : <UpdateButton />}
+      </div>
+      <Checkbox checked={auto} onChange={setAuto}>Buscar versiones nuevas al abrir y una vez al día</Checkbox>
+    </>
+  );
+}
+
 export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath: string | null; theme: Theme; onTheme: (t: Theme) => void; onClose: () => void }) {
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
@@ -96,6 +129,10 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
         <section className="settings-section">
           <h4>Identidad de Git</h4>
           {repoPath ? <IdentityForm repoPath={repoPath} /> : <span className="hint">Abre un repositorio para ver con qué nombre firmas tus commits.</span>}
+        </section>
+        <section className="settings-section">
+          <h4>Actualizaciones</h4>
+          <Updates />
         </section>
       </div>
       <div className="modal-actions">

@@ -20,6 +20,8 @@ export interface ToastOptions {
   /** Git's own message, shown as code. */
   detail?: string;
   actions?: ToastAction[];
+  /** Stays until dismissed, as errors and warnings do. */
+  stays?: boolean;
 }
 
 export interface Field {
@@ -252,7 +254,7 @@ function ToastCard({ toast: t, onClose }: { toast: Toast; onClose: (id: number) 
   const ref = useRef<HTMLDivElement>(null);
   useExit(ref);
   // Errors and warnings stay until dismissed: they are often worth reading in full.
-  const stays = t.kind === "error" || t.kind === "warn";
+  const stays = t.stays || t.kind === "error" || t.kind === "warn";
   const close = () => onClose(t.id);
   return (
     <div ref={ref} className={`toast ${t.kind}`} role={stays ? "alert" : "status"}>
@@ -747,7 +749,7 @@ export function useMedia(query: string): boolean {
   );
 }
 
-function readStored<T>(key: string, initial: T): T {
+export function readStored<T>(key: string, initial: T): T {
   try {
     const raw = localStorage.getItem(key);
     return raw === null ? initial : (JSON.parse(raw) as T);
