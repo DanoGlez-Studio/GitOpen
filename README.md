@@ -49,7 +49,7 @@ The interface is in English and Spanish. It follows the language of your system,
 - Choosing a side when a submodule is in conflict, and pushing it together with its repository.
 - Git LFS.
 - Pull requests from GitHub and GitLab.
-- More languages.
+- More languages: Simplified Chinese, Brazilian Portuguese and Japanese.
 
 ## How it is built
 
