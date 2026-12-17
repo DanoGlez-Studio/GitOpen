@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { headRef, olderFirst, refName, tip } from "./compare";
+import { headRef, refName, tip } from "./compare";
 
 const branch = (name: string, target: string) => ({ name, target, isHead: false, upstream: null, ahead: 0, behind: 0 });
 
@@ -21,10 +21,4 @@ it("headRef is the branch, the commit of a detached HEAD, or nothing yet", () =>
 it("tip tells apart a branch and a tag with the same name", () => {
   const info = { localBranches: [branch("v1", "aaa")], remoteBranches: [branch("origin/v1", "bbb")], tags: ["v1"] };
   expect(["refs/heads/v1", "refs/remotes/origin/v1", "refs/tags/v1", "refs/heads/gone"].map((r) => tip(info, r))).toEqual(["aaa", "bbb", "tag", ""]);
-});
-
-it("olderFirst puts the oldest commit on the left, whatever was chosen first", () => {
-  const log = [{ id: "new" }, { id: "mid" }, { id: "old" }];
-  expect(olderFirst(log, "new", "old")).toEqual(["old", "new"]);
-  expect(olderFirst(log, "old", "mid")).toEqual(["old", "mid"]);
 });

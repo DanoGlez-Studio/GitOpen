@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { relativeTime } from "./api";
+import { fullDate, relativeTime } from "./api";
 import { setLanguage } from "./i18n";
 import { repoNameFromUrl } from "./components/CloneDialog";
 
@@ -24,4 +24,9 @@ describe("repoNameFromUrl", () => {
     ["https://example.com/ada/my%20engine/", "my%20engine"],
     ["", ""],
   ])("%s", (url, name) => expect(repoNameFromUrl(url)).toBe(name));
+});
+
+it("fullDate survives a date out of any calendar", () => {
+  expect(fullDate(9999999999999999)).toBe("—");
+  expect(fullDate(0)).toMatch(/19(70|69)/);
 });

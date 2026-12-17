@@ -21,9 +21,3 @@ export function tip(info: Pick<RepoInfo, "localBranches" | "remoteBranches" | "t
   const branch = (list: RepoInfo["localBranches"], remote: boolean) => list.find((b) => branchRef(b.name, remote) === ref)?.target;
   return branch(info.localBranches, false) ?? branch(info.remoteBranches, true) ?? (info.tags.some((t) => tagRef(t) === ref) ? "tag" : "");
 }
-
-/** Two commits in the order they were made, from the history, which is newest first. */
-export function olderFirst(commits: { id: string }[], a: string, b: string): [from: string, to: string] {
-  const at = (id: string) => commits.findIndex((c) => c.id === id);
-  return at(a) > at(b) ? [a, b] : [b, a];
-}

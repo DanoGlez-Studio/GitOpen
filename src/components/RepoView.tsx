@@ -1,10 +1,10 @@
 import { CSSProperties, lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, BranchInfo, CommitRow, PullMode, RefFilter, RefLabel, RepoInfo, StashEntry, StashFile, StatusEntry, SubmoduleFollow, SubmoduleInfo, Task, UndoInfo, WorkingStatus } from "../api";
-import { CompareTarget, branchRef, headRef, olderFirst, tagRef } from "../compare";
+import { CompareTarget, branchRef, headRef, tagRef } from "../compare";
 import { CommandError } from "../errors";
 import { commitWebUrl, requestFor } from "../forge";
-import { activeFilter, ALL_BRANCHES, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
+import { activeFilter, ALL_BRANCHES, canHide, commitOf, hideRefs, History, isFiltering, isShown, lastOf, refName, showRefs, useHistory } from "../history";
 import { HOSTS } from "../hosts";
 import { Key, t, tx } from "../i18n";
 import { notifyAway } from "../notify";
@@ -590,10 +590,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   };
 
   /** Two commits, with the oldest first; the current one goes by the name of its branch. */
-  const compareCommits = (a: string, b: string) => {
+  const compareCommits = async (a: string, b: string) => {
+    const turn = ++picks.current;
+    setReaching(false);
     const name = (id: string) => (id === info?.headTarget && compareHead ? compareHead : id);
-    const [from, to] = olderFirst(log?.commits ?? [], a, b);
-    compare(name(from), name(to), "direct");
+    try {
+      const [from, to] = await api.olderFirst(path, a, b);
+      if (turn === picks.current && mounted.current) compare(name(from), name(to), "direct");
+    } catch (e) {
+      if (mounted.current) ui.toast(t("repo.failed"), "error", errorToast(e));
+    }
   };
 
   const compareClick = (id: string) => {
@@ -846,10 +852,11 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     // Its own remote branch would keep the same commits in the graph.
     const refs = !remote && b.upstream?.endsWith(`/${b.name}`) ? [ref, refName(b.upstream, true)] : [ref];
     const only = filter.only.length > 0;
+    const own = only ? [ref] : refs;
     return [
       isShown(filter, ref)
-        ? { label: t("history.hide"), icon: "filter", disabled: !remote && b.isHead && !only, onClick: () => setRefFilter(hideRefs(filter, refs)) }
-        : { label: t("history.show"), icon: "filter", onClick: () => setRefFilter(showRefs(filter, only ? [ref] : refs)) },
+        ? { label: t("history.hide"), icon: "filter", disabled: (!remote && b.isHead && !only) || !canHide(filter, ref), onClick: () => setRefFilter(hideRefs(filter, own)) }
+        : { label: t("history.show"), icon: "filter", onClick: () => setRefFilter(showRefs(filter, own)) },
       { label: t("history.onlyThis"), disabled: only && filter.only.length === 1 && filter.only[0] === ref, onClick: () => setRefFilter({ only: [ref], hidden: [] }) },
       ...(isFiltering(filter) ? [{ label: t("history.showAll"), onClick: () => setRefFilter(ALL_BRANCHES) }] : []),
     ];

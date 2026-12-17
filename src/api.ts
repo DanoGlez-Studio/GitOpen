@@ -482,6 +482,8 @@ export const api = {
   fileImage: (path: string, { source, file, commit, base }: FileVersions) =>
     call<ImageSides>("file_image", { path, source, file, commit, base }),
   /** `from` and `to` are commits or full ref names, such as "refs/heads/main". */
+  /** Two commits with the oldest first, wherever they are. */
+  olderFirst: (path: string, a: string, b: string) => call<[from: string, to: string]>("older_first", { path, a, b }),
   compare: (path: string, from: string, to: string, mode: CompareMode) => call<Comparison>("compare", { path, from, to, mode }),
   stashList: (path: string) => call<StashEntry[]>("stash_list", { path }),
   stashDetail: (path: string, id: string) => call<StashDetail>("stash_detail", { path, id }),
@@ -593,5 +595,7 @@ export function relativeTime(seconds: number): string {
 }
 
 export function fullDate(seconds: number): string {
-  return dates().date.format(new Date(seconds * 1000));
+  const date = new Date(seconds * 1000);
+  // A broken commit can have one that no calendar reaches, and formatting it would fail.
+  return Number.isNaN(date.getTime()) ? "—" : dates().date.format(date);
 }

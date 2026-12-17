@@ -178,5 +178,11 @@ export const isShown = ({ only, hidden }: RefFilter, ref: string) => (only.lengt
 export const showRefs = ({ only, hidden }: RefFilter, refs: string[]): RefFilter =>
   only.length > 0 ? { only: [...new Set([...only, ...refs])], hidden } : { only, hidden: hidden.filter((r) => !refs.includes(r)) };
 
-export const hideRefs = ({ only, hidden }: RefFilter, refs: string[]): RefFilter =>
-  only.length > 0 ? { only: only.filter((r) => !refs.includes(r)), hidden } : { only, hidden: [...new Set([...hidden, ...refs])] };
+/** Not the only one shown: without any, there would be no filter, and everything would come back. */
+export const canHide = ({ only }: RefFilter, ref: string) => only.length !== 1 || only[0] !== ref;
+
+export function hideRefs({ only, hidden }: RefFilter, refs: string[]): RefFilter {
+  if (only.length === 0) return { only, hidden: [...new Set([...hidden, ...refs])] };
+  const rest = only.filter((r) => !refs.includes(r));
+  return { only: rest.length > 0 ? rest : only, hidden };
+}

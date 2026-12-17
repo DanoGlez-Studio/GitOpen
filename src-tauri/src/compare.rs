@@ -65,6 +65,21 @@ fn commits_between(repo: &Repository, from: Oid, to: Oid) -> Result<Commits> {
     Ok(out)
 }
 
+/// Two commits with the oldest first: the one the other descends from or, if they
+/// are on different branches, the one made before. The graph can't tell, since it
+/// may not have them.
+pub fn older_first(path: &str, a: &str, b: &str) -> Result<[String; 2]> {
+    let repo = open(path)?;
+    let (a, b) = (commit(&repo, a)?, commit(&repo, b)?);
+    let swap = if repo.graph_descendant_of(b.id(), a.id()).map_err(err)? {
+        false
+    } else {
+        repo.graph_descendant_of(a.id(), b.id()).map_err(err)? || a.time().seconds() > b.time().seconds()
+    };
+    let (a, b) = (a.id().to_string(), b.id().to_string());
+    Ok(if swap { [b, a] } else { [a, b] })
+}
+
 pub fn compare(path: &str, from: &str, to: &str, mode: Mode) -> Result<Comparison> {
     let repo = open(path)?;
     let (from, to) = (commit(&repo, from)?, commit(&repo, to)?);
@@ -166,6 +181,33 @@ mod tests {
         let same = compare(&d, "main", "main", Mode::Contribution).unwrap();
         assert!(same.added.list.is_empty() && same.files.is_empty());
         assert!(compare(&d, "main", "nothing", Mode::Direct).is_err_and(|e| e == "badCommit"));
+    }
+
+    #[test]
+    fn the_oldest_goes_first() {
+        let d = repo("compare-older");
+        let at = |message: &str, time: i64| {
+            let date = format!("@{time} +0000");
+            let out = ops::git_command(&d).args(["commit", "-q", "--allow-empty", "-m", message]).env("GIT_COMMITTER_DATE", &date).output().unwrap();
+            assert!(out.status.success());
+            git(&d, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = at("base", 2_000);
+        // Its clock was wrong: the ancestor counts, not the date.
+        let early = at("child with an earlier date", 1_000);
+        git(&d, &["switch", "-q", "-c", "side", &base]).unwrap();
+        let side = at("side", 3_000);
+        // No branch has it any more, so no graph does.
+        git(&d, &["switch", "-q", "--detach"]).unwrap();
+        let lost = at("lost", 4_000);
+        git(&d, &["switch", "-q", "main"]).unwrap();
+
+        for (old, new) in [(&base, &early), (&base, &side), (&early, &side), (&side, &lost), (&early, &lost)] {
+            let expected = [old.clone(), new.clone()];
+            assert_eq!(older_first(&d, old, new).unwrap(), expected);
+            assert_eq!(older_first(&d, new, old).unwrap(), expected);
+        }
+        assert!(older_first(&d, &base, "nope").is_err_and(|e| e == "badCommit"));
     }
 
     #[test]

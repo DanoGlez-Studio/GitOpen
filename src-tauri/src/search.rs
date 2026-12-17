@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStdout};
+use std::process::{Child, ChildStdout, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,6 +26,8 @@ const PAGE: usize = 1000;
 const GATHER: Duration = Duration::from_millis(80);
 /// How long to wait for the first one before answering that there is nothing yet.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// How often to look whether git has ended, once it has nothing else to say.
+const POLL: Duration = Duration::from_millis(5);
 
 /// What to look for. Empty fields don't count, and the rest have to match all at once.
 #[derive(Deserialize, Clone, Default)]
@@ -140,8 +142,20 @@ impl Git {
         // It fails if it had already finished.
         let _ = locked(&self.child).kill();
     }
+
+    /// Wait for it to end. The lock is free in between, so `stop` never has to wait for this.
+    fn ended(&self) -> std::io::Result<ExitStatus> {
+        loop {
+            if let Some(status) = locked(&self.child).try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
 }
 
+/// The next commit, or `None` at the end. A commit with a field that is missing or
+/// makes no sense is still a commit: without a date that can be read, it has 0.
 fn read_commit(out: &mut BufReader<ChildStdout>) -> Option<CommitBrief> {
     let mut field = || {
         let mut bytes = Vec::new();
@@ -150,7 +164,7 @@ fn read_commit(out: &mut BufReader<ChildStdout>) -> Option<CommitBrief> {
         (bytes.pop() == Some(0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
     };
     let id = field()?;
-    Some(CommitBrief { short_id: id.get(..7)?.to_string(), id, author: field()?, email: field()?, time: field()?.parse().ok()?, summary: field()? })
+    Some(CommitBrief { short_id: id.chars().take(7).collect(), id, author: field()?, email: field()?, time: field()?.parse().unwrap_or(0), summary: field()? })
 }
 
 /// Pass on what git finds, and its error if it fails. Once nobody can ask for the
@@ -168,11 +182,13 @@ fn follow(git: &Git, mut out: BufReader<ChildStdout>, stderr: impl Read + Send +
             break;
         }
     }
-    let status = locked(&git.child).wait();
-    let stderr = complaints.join().unwrap_or_default();
+    // If anything is left, git would wait for ever for somebody to read it.
+    drop(out);
+    let status = git.ended();
     if git.cancelled.load(Ordering::SeqCst) {
         return;
     }
+    let stderr = complaints.join().unwrap_or_default();
     let failure = match status {
         Ok(status) => finish(std::process::Output { status, stdout: Vec::new(), stderr }).err(),
         Err(e) => Some(e.into()),
@@ -192,14 +208,16 @@ pub fn start(path: &str, query: &Query) -> Result<u64> {
 
     static LAST: AtomicU64 = AtomicU64::new(0);
     let id = LAST.fetch_add(1, Ordering::SeqCst) + 1;
-    let mut searches = locked(&SEARCHES);
-    searches.retain(|_, s| {
-        if s.path == path {
-            s.git.stop();
-        }
-        s.path != path
-    });
-    searches.insert(id, Arc::new(Search { path: path.to_string(), git: git.clone(), found: Mutex::new(receive) }));
+    let search = Arc::new(Search { path: path.to_string(), git: git.clone(), found: Mutex::new(receive) });
+    let before: Vec<Arc<Search>> = {
+        let mut searches = locked(&SEARCHES);
+        let ids: Vec<u64> = searches.iter().filter(|(_, s)| s.path == path).map(|(id, _)| *id).collect();
+        let before = ids.iter().filter_map(|id| searches.remove(id)).collect();
+        searches.insert(id, search);
+        before
+    };
+    // With the registry free: whatever happens to these, the other repositories can search.
+    before.iter().for_each(|s| s.git.stop());
     std::thread::spawn(move || follow(&git, BufReader::new(stdout), stderr, send));
     Ok(id)
 }
@@ -242,7 +260,8 @@ pub fn next(id: u64) -> Result<Found> {
 }
 
 pub fn cancel(id: u64) {
-    if let Some(search) = locked(&SEARCHES).remove(&id) {
+    let search = locked(&SEARCHES).remove(&id);
+    if let Some(search) = search {
         search.git.stop();
     }
 }
@@ -399,6 +418,52 @@ mod tests {
         let after = next(id).unwrap();
         assert!(after.done && after.commits.is_empty());
         cancel(id);
+    }
+
+    /// Run it apart, so that a deadlock fails instead of hanging the tests.
+    fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(work()));
+        receive.recv_timeout(Duration::from_secs(20)).expect("it is stuck")
+    }
+
+    #[test]
+    fn a_broken_date_stops_nothing() {
+        // Without a date, and with one that fits in no number.
+        for (name, committer) in [("search-no-date", "Ada <ada@example.com>"), ("search-huge-date", "Ada <ada@example.com> 99999999999999999999999 +0000")] {
+            let d = long(name);
+            let tree = git(&d, &["rev-parse", "main^{tree}"]).unwrap();
+            let parent = git(&d, &["rev-parse", "main"]).unwrap();
+            let text = format!("tree {tree}\nparent {parent}\nauthor Ada <ada@example.com> 1700000000 +0000\ncommitter {committer}\n\nbroken ñ\n");
+            let broken = git_stdin(&d, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], text.as_bytes()).unwrap();
+            git(&d, &["update-ref", "refs/heads/main", &broken]).unwrap();
+
+            let found = soon(move || wait_for(start(&d, &Query { author: "Ada".into(), ..Default::default() }).unwrap()).unwrap());
+            assert_eq!((found.len(), found[0].summary.as_str(), found[0].time), (6001, "broken ñ", 0), "{name}");
+            assert_eq!(found[6000].summary, "c0001");
+        }
+    }
+
+    /// Whatever git does after its last result, stopping it doesn't have to wait.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_waits_for_a_process_that_goes_on() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exec >&-; exec sleep 60"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let process = Arc::new(Git { child: Mutex::new(child), cancelled: AtomicBool::new(false) });
+        let (send, receive) = sync_channel(PAGE);
+        let following = process.clone();
+        std::thread::spawn(move || follow(&following, BufReader::new(stdout), stderr, send));
+        std::thread::sleep(Duration::from_millis(300));
+        let stopped = process.clone();
+        soon(move || stopped.stop());
+        assert!(ended(&process));
+        assert!(soon(move || receive.recv().is_err()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { CommitRow, RefFilter, RepoInfo } from "./api";
-import { activeFilter, ALL_BRANCHES, commitOf, hideRefs, HistoryReader, isFiltering, isShown, readHistory, showRefs } from "./history";
+import { activeFilter, ALL_BRANCHES, canHide, commitOf, hideRefs, HistoryReader, isFiltering, isShown, readHistory, showRefs } from "./history";
 import { OnScreen, readRepo, RepoData } from "./readRepo";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -190,7 +190,15 @@ describe("filter by branch", () => {
     const only = { only: [a], hidden: [] };
     expect([a, b].map((r) => isShown(only, r))).toEqual([true, false]);
     expect(showRefs(only, [b, a]).only).toEqual([a, b]);
-    expect(isFiltering(hideRefs(only, [a]))).toBe(false);
+    expect(hideRefs({ only: [a, b], hidden: [] }, [a])).toEqual({ only: [b], hidden: [] });
+  });
+
+  it("never hides the only one shown, which would bring back all the others", () => {
+    const only = { only: [a], hidden: [] };
+    expect([a, b].map((r) => canHide(only, r))).toEqual([false, true]);
+    expect(hideRefs(only, [a])).toEqual(only);
+    expect(canHide({ only: [a, remote], hidden: [] }, a)).toBe(true);
+    expect(canHide({ only: [], hidden: [a] }, b)).toBe(true);
   });
 
   it("forgets branches that no longer exist", () => {

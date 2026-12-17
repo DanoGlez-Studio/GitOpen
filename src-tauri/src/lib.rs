@@ -127,6 +127,11 @@ async fn compare(path: String, from: String, to: String, mode: compare::Mode) ->
 }
 
 #[tauri::command]
+async fn older_first(path: String, a: String, b: String) -> Result<[String; 2]> {
+    blocking(move || compare::older_first(&path, &a, &b)).await
+}
+
+#[tauri::command]
 async fn stash_list(path: String) -> Result<Vec<worktree::StashEntry>> {
     blocking(move || worktree::stash_list(&path)).await
 }
@@ -459,6 +464,7 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         file_sides,
         file_image,
         compare,
+        older_first,
         stash_list,
         stash_detail,
         restore_file,

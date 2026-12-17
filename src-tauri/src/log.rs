@@ -486,6 +486,24 @@ mod tests {
         assert_eq!(loose.refs.iter().map(|r| (r.name.as_str(), r.kind)).collect::<Vec<_>>(), [("HEAD", "head")]);
     }
 
+    #[test]
+    fn a_commit_with_a_broken_date_is_one_more() {
+        let d = repo("broken-dates");
+        write(&d, "a.txt", "a\n");
+        ops::stage_all(&d).unwrap();
+        commit(&d, "c1", false).unwrap();
+        let tree = git(&d, &["rev-parse", "main^{tree}"]).unwrap();
+        for (i, (committer, time)) in [("Ada <ada@example.com>", 0), ("Ada <ada@example.com> 9999999999999999 +0000", 9999999999999999)].iter().enumerate() {
+            let parent = git(&d, &["rev-parse", "main"]).unwrap();
+            let text = format!("tree {tree}\nparent {parent}\nauthor {committer}\ncommitter {committer}\n\nbroken {i}\n");
+            let id = git_stdin(&d, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], text.as_bytes()).unwrap();
+            git(&d, &["update-ref", "refs/heads/main", &id]).unwrap();
+            let log = commit_log(&d, &all(), None, 0, 100).unwrap();
+            assert_eq!((log.commits[0].summary.as_str(), log.commits[0].time, log.total), (format!("broken {i}").as_str(), *time, i + 2), "{committer}");
+        }
+        assert_eq!(summaries(&d, &all()), ["broken 1", "broken 0", "c1"]);
+    }
+
     /// main: c1 - c2 ------------- m
     ///        \  \                /
     ///         \  feature: f1 - f2  (origin/feature at f1)
