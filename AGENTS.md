@@ -7,7 +7,7 @@ GitOpen is a Tauri 2 desktop app: a Rust core in `src-tauri/` and a React + Type
 ## Before pushing
 
 ```bash
-pnpm build && (cd src-tauri && cargo test)
+pnpm build && pnpm test && (cd src-tauri && cargo test)
 ```
 
 Also read the files in `.claude/rules/`, if there are any: they apply to every agent.
@@ -21,6 +21,8 @@ Also read the files in `.claude/rules/`, if there are any: they apply to every a
 - **Commands** exposed to the interface live in `src-tauri/src/lib.rs`. Mark them `#[tauri::command(async)]` so they run off the main thread, and run the ones that can take long (reading a repository, the network) through `blocking` so they don't hold up the rest, and keep their TypeScript types in `src/api.ts` in step.
 - The interface must work on macOS, Windows and Linux: no platform-only paths, fonts or shortcuts without a fallback.
 
+- The window has a content security policy (`tauri.conf.json`): no remote content, inline scripts or WebAssembly. Don't loosen it to make a library work.
+
 ## Releases
 
-No release pipeline yet. `main` is protected: changes go through a pull request, merged with squash.
+The steps are in the README. The version lives in four files: change it with `scripts/set-version.mjs`. `main` is protected: changes go through a pull request, merged with squash.

@@ -32,6 +32,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Stashes, tags and remotes**: save, apply, pop and drop stashes; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
+- **Updates**: GitOpen looks for new versions, shows what they bring, and installs them when you say so. Every update is signed, and one with another signature is refused.
 - **Settings**: light, dark or system theme, default pull mode, background fetch, and your Git name and email per repository or globally.
 - **Errors you can act on**: common Git failures (diverged branches, missing credentials, changes in the way, rejected pushes) come with a plain explanation before Git's own message.
 
@@ -75,15 +76,26 @@ Checks, also run on every push and pull request:
 
 ```bash
 pnpm build                     # type-checks and builds the interface
+pnpm test                      # tests for the interface
 cd src-tauri && cargo test     # tests for the Rust core
+```
+
+To use the interface in a normal browser, with its developer tools and real repositories, run these two and open `http://localhost:5299/?repo=/path/to/a/repository`:
+
+```bash
+(cd src-tauri && cargo run --example bridge -- 5298 http://localhost:5299)
+pnpm vite --config e2e/vite.config.ts
 ```
 
 ### Releasing
 
-1. Set the new version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, and merge that change into `main`.
-2. Tag it and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds for macOS, Windows and Linux and attaches the installers to a draft release.
-4. Check that every platform's files are there, then publish the draft on GitHub.
+Once, whoever maintains the project creates the key that signs the updates with `scripts/new-updater-key.sh`, puts its public half in `src-tauri/tauri.conf.json` and keeps a copy of the private one. If that key is lost, installed apps can't update themselves any more.
+
+1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
+2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
+3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release.
+4. On the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
+5. Write what is new and publish the draft. Installed apps find it from then on.
 
 ## License
 
