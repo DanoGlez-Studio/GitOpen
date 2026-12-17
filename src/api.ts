@@ -242,7 +242,20 @@ export type ResetMode = "soft" | "mixed" | "hard";
 let running = 0;
 let idle: (() => void)[] = [];
 
-function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+let held: Promise<void> | null = null;
+
+/** Make new commands wait until the returned function is called. */
+export function holdCommands(): () => void {
+  let release = () => {};
+  held = new Promise((resolve) => (release = resolve));
+  return () => {
+    held = null;
+    release();
+  };
+}
+
+async function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (held) await held;
   running++;
   return invoke<T>(cmd, args).finally(() => {
     if (--running > 0) return;

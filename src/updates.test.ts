@@ -46,6 +46,21 @@ describe("updates", () => {
     expect(relaunch).toHaveBeenCalledOnce();
   });
 
+  it("keeps the update being downloaded if a check ends meanwhile", async () => {
+    const u = await import("./updates");
+    const [first, second] = [found(), found({ version: "9.0.1" })];
+    check.mockResolvedValueOnce(first);
+    await u.checkForUpdate();
+    let answer!: (v: unknown) => void;
+    check.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const late = u.checkForUpdate();
+    await u.downloadUpdate();
+    answer(second);
+    expect(await late).toBe(true);
+    await u.restartIntoUpdate();
+    expect([first.install.mock.calls.length, second.install.mock.calls.length]).toEqual([1, 0]);
+  });
+
   it("can be tried again after a failed download", async () => {
     const u = await import("./updates");
     const update = found({ download: vi.fn().mockRejectedValueOnce("signature").mockResolvedValueOnce(undefined) });

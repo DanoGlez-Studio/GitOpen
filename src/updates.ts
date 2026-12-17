@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { useSyncExternalStore } from "react";
-import { whenIdle } from "./api";
+import { holdCommands, whenIdle } from "./api";
 
 export type UpdateState =
   | { step: "none" }
@@ -48,6 +48,11 @@ export function checkForUpdate(): Promise<boolean> {
   checking ??= check({ timeout: 20_000 })
     .then((found) => {
       lastCheck = Date.now();
+      // The one found before may be downloading by now: it must not be replaced.
+      if (state.step !== "none" && state.step !== "available") {
+        found?.close().catch(() => {});
+        return true;
+      }
       update?.close().catch(() => {});
       update = found;
       set(found ? { step: "available", version: found.version } : { step: "none" });
@@ -102,11 +107,14 @@ export async function restartIntoUpdate(): Promise<void> {
   if (!update || state.step !== "ready") return;
   const { version } = update;
   set({ step: "installing", version });
+  let release = () => {};
   try {
     await whenIdle();
+    release = holdCommands();
     await update.install();
     await relaunch();
   } catch (e) {
+    release();
     set({ step: "ready", version });
     throw e;
   }

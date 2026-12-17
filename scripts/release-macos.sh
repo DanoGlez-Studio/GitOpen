@@ -51,6 +51,7 @@ spctl --assess --type execute --verbose "$app"
 spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 xcrun stapler validate "$dmg"
 # What installed apps will download holds the same notarized app.
+node scripts/verify-updates.mjs "$update"
 mkdir "$work/update" && tar xzf "$update" -C "$work/update"
 xcrun stapler validate "$work/update/GitOpen.app"
 

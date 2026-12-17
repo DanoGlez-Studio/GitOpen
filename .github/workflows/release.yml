@@ -123,6 +123,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - name: Every installer has its update signature
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,3 +137,6 @@ jobs:
           done
           gh release download "$TAG" -p latest.json
           jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("windows-x86_64") and has("linux-x86_64")) and all(.platforms[]; .signature != "" and (.url | test("/download/" + "v" + $v + "/")))' latest.json
+          # Signed with the key that installed apps trust, not just signed.
+          mkdir files && gh release download "$TAG" -D files
+          node scripts/verify-updates.mjs files
