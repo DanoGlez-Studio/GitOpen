@@ -21,7 +21,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 ## Features
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. Large histories scroll smoothly. Search commits by message, author, SHA or branch.
-- **Stage and commit**: stage files or single hunks, discard changes, commit or amend. If nothing is staged, one click stages everything and commits.
+- **Stage and commit**: stage, unstage or discard whole files, single hunks or just the lines you choose, with the mouse or the keyboard; commit or amend. If nothing is staged, one click stages everything and commits.
 - **Diffs**: syntax colours for more than 50 languages, the changed words of each line, one column or side by side, and the unchanged lines around a block when you ask for them. Ignore whitespace, wrap long lines and jump from change to change. For working changes, staged changes and any commit's files; conflicted files show each side in its own colour.
 - **Branches**: create, check out (double-click), rename, delete, merge, rebase, and bring remote branches in as local ones.
 - **Commit actions**: cherry-pick, revert, reset (soft, mixed, hard), undo the last commit, check out a commit, tag it, open it on GitHub, GitLab or Bitbucket.

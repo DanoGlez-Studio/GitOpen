@@ -4,6 +4,7 @@ import { DiffLine, FileDiff, FileSides } from "../api";
 import { highlight, languageOf, Token } from "../diff/highlight";
 import { Cell, changeStarts, layout, pieces, Shown, ViewRow } from "../diff/layout";
 import { wordRanges } from "../diff/pairs";
+import { between, change, pickable, Picked, Side } from "../diff/picks";
 import { IconButton } from "./ui";
 
 /** Rows are drawn in blocks, and only the blocks near the screen: a diff can have 20,000. */
@@ -46,6 +47,9 @@ interface Props {
   /** The buttons of a hunk. */
   actions: (hunk: number) => ReactNode;
   nav: RefObject<DiffNav | null>;
+  picked: Picked;
+  /** Left out where lines can't be staged one by one. */
+  onPick?: (picked: Picked) => void;
 }
 
 const linesOf = (text: string | null) => {
@@ -70,7 +74,7 @@ function useColours(text: string | null, path: string): Token[][] | null {
   return done && done.text === text ? done.tokens : null;
 }
 
-export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, actions, nav }: Props) {
+export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, actions, nav, picked, onPick }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [view, setView] = useState({ top: 0, height: 800 });
@@ -159,6 +163,19 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
     return longest;
   }, [rows, wrap]);
 
+  /** Bring a row to the middle of the screen, drawing it first if it isn't. */
+  const show = (target: number) => {
+    const el = scroller.current!;
+    const find = () => el.querySelector(`[data-row="${target}"]`);
+    if (!find()) {
+      let y = 0;
+      for (let b = 0; b < Math.floor(target / BLOCK); b++) y += heights.current.get(b) ?? estimate(rows, b);
+      el.scrollTop = y;
+      flushSync(look);
+    }
+    find()?.scrollIntoView({ block: "center" });
+  };
+
   const current = useRef(-1);
   useImperativeHandle(nav, () => ({
     go: (step) => {
@@ -173,17 +190,82 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
       const target = step > 0 ? starts.find((i) => i > from) : starts.filter((i) => i < from).pop();
       if (target === undefined) return;
       current.current = target;
-      const el = scroller.current!;
-      const find = () => el.querySelector(`[data-row="${target}"]`);
-      if (!find()) {
-        let y = 0;
-        for (let b = 0; b < Math.floor(target / BLOCK); b++) y += heights.current.get(b) ?? estimate(rows, b);
-        el.scrollTop = y;
-        flushSync(look);
-      }
-      find()?.scrollIntoView({ block: "center" });
+      show(target);
     },
   }));
+
+  // Choosing lines: click or drag over the line numbers, Shift to reach from the last one,
+  // or the arrows and the space bar.
+  const anchor = useRef<{ row: number; side: Side | null } | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  useEffect(() => {
+    anchor.current = null;
+    setCursor(null);
+    // Rows are counted from the top: showing more lines moves them.
+  }, [diff, split, shown]);
+
+  const spot = (el: Element | null | undefined) => {
+    const row = el?.closest<HTMLElement>("[data-row]");
+    if (!row || !scroller.current?.contains(row)) return null;
+    const side: Side | null = !split ? null : el!.closest(".d-half.left") ? "left" : "right";
+    return { row: Number(row.dataset.row), side };
+  };
+
+  const startPicking = (e: React.PointerEvent) => {
+    const el = e.target as Element;
+    if (!onPick || e.button !== 0 || !el.closest(".ln-no, .ln-sign")) return;
+    const at = spot(el);
+    if (!at) return;
+    const own = pickable(rows[at.row], at.side);
+    if (e.shiftKey && anchor.current) {
+      onPick(change(picked, between(rows, anchor.current.row, at.row, anchor.current.side), true));
+      return;
+    }
+    if (!own.length) return;
+    e.preventDefault();
+    scroller.current!.focus({ preventScroll: true });
+    anchor.current = at;
+    setCursor(at.row);
+    // Dragging gives every line the state that the first one takes.
+    const on = !own.every((k) => picked.has(k));
+    const base = picked;
+    onPick(change(base, own, on));
+    const move = (m: PointerEvent) => {
+      const box = scroller.current!.getBoundingClientRect();
+      if (m.clientY > box.bottom - 24) scroller.current!.scrollTop += ROW;
+      if (m.clientY < box.top + 24) scroller.current!.scrollTop -= ROW;
+      const to = spot(document.elementFromPoint(box.left + 20, Math.max(box.top + 2, Math.min(box.bottom - 2, m.clientY))));
+      if (to) onPick(change(base, between(rows, at.row, to.row, at.side), on));
+    };
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  };
+
+  const pickWithKeys = (e: React.KeyboardEvent) => {
+    if (!onPick || e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (step) {
+      const from = cursor ?? (step > 0 ? -1 : rows.length);
+      let next = from + step;
+      while (next >= 0 && next < rows.length && !pickable(rows[next]).length) next += step;
+      if (!rows[next]) return;
+      e.preventDefault();
+      if (e.shiftKey && cursor !== null) onPick(change(picked, between(rows, cursor, next, null), true));
+      anchor.current = { row: next, side: null };
+      setCursor(next);
+      show(next);
+    } else if (e.key === " " && cursor !== null) {
+      e.preventDefault();
+      const own = pickable(rows[cursor]);
+      onPick(change(picked, own, !own.every((k) => picked.has(k))));
+    }
+  };
 
   // Selecting text in one column must not pick up the other.
   const [side, setSide] = useState<"left" | "right" | null>(null);
@@ -212,11 +294,16 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
         </div>
       );
 
+    const pick = (side: Side | null) => {
+      const keys = onPick ? pickable(row, side) : [];
+      return `${keys.length ? " can-pick" : ""}${keys.length && keys.every((k) => picked.has(k)) ? " picked" : ""}${keys.length && cursor === i ? " at" : ""}`;
+    };
+    const option = onPick && pickable(row).length ? { role: "option", id: `row-${i}`, "aria-selected": pickable(row).every((k) => picked.has(k)) } : {};
     const words = (c: Cell) => (row.hunk !== null && c.index !== null ? wordsOf(row.hunk).get(c.index) : undefined);
     if (row.type === "line") {
       const { line } = row.cell;
       return (
-        <div key={i} data-row={i} className={`d-row ${diff.conflict ? "one " : ""}${LINE_CLASS[line.kind] ?? ""}`}>
+        <div key={i} data-row={i} {...option} className={`d-row ${diff.conflict ? "one " : ""}${LINE_CLASS[line.kind] ?? ""}${pick(null)}`}>
           {!diff.conflict && <span className="ln-no">{line.oldNo ?? ""}</span>}
           <span className="ln-no">{line.newNo ?? ""}</span>
           <LineText line={line} tokens={coloursOf(line)} words={words(row.cell)} />
@@ -224,12 +311,12 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
       );
     }
     return (
-      <div key={i} data-row={i} className="d-row two">
+      <div key={i} data-row={i} {...option} className="d-row two">
         {(["left", "right"] as const).map((s) => {
           const c = row[s];
           if (!c) return <div key={s} className="d-half none" />;
           return (
-            <div key={s} className={`d-half ${s} ${LINE_CLASS[c.line.kind] ?? ""}`} onMouseDown={() => setSide(s)}>
+            <div key={s} className={`d-half ${s} ${LINE_CLASS[c.line.kind] ?? ""}${pick(s)}`} onMouseDown={() => setSide(s)}>
               <span className="ln-no">{(s === "left" ? c.line.oldNo : c.line.newNo) ?? ""}</span>
               <LineText line={c.line} tokens={coloursOf(c.line)} words={words(c)} />
             </div>
@@ -272,6 +359,9 @@ export function DiffBody({ diff, sides, split: wantSplit, wrap: wantWrap, action
       data-side={split ? side : undefined}
       style={{ "--columns": columns, "--view": `${width}px` } as CSSProperties}
       onScroll={look}
+      onPointerDown={startPicking}
+      onKeyDown={pickWithKeys}
+      {...(onPick && { tabIndex: 0, role: "listbox", "aria-multiselectable": true, "aria-label": "Líneas del diff", "aria-activedescendant": cursor !== null ? `row-${cursor}` : undefined })}
     >
       <div className="d-lines">
         <div style={{ height: before }} />

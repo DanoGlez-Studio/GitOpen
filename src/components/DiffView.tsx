@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, canStage, ConflictSide, DiffSource, FileDiff, FileSides, HunkAction, LinePick, RepoState } from "../api";
 import { conflictChoices, sideNames } from "../conflict";
+import { NONE, Picked, toPicks } from "../diff/picks";
 import { SubmoduleDiffView } from "./SubmoduleDiffView";
 import { Icon } from "./icons";
 import { DiffBody, DiffNav } from "./DiffBody";
@@ -20,7 +21,8 @@ interface Props {
   /** Changes whenever the repository may have changed, to reload the diff. */
   version: number;
   onClose: () => void;
-  onApply: (picks: LinePick[], action: HunkAction) => void;
+  /** `lines` is how many single lines are chosen, or null for a whole hunk. */
+  onApply: (picks: LinePick[], action: HunkAction, lines: number | null) => void;
   onFileAction?: (action: "stage" | "unstage" | "discard" | ConflictSide) => void;
   /** Open the file's history or blame. */
   onFileView?: (tab: "history" | "blame") => void;
@@ -38,6 +40,11 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
   const [wrap, setWrap] = useStored<boolean>("gitopen.diffWrap", true);
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
   const nav = useRef<DiffNav>(null);
+  // Lines are chosen on these very hunks: if they change, the choice is gone.
+  const hunksNow = `${target.source}\n${target.file}\n${diff?.hunks.map((h) => h.fingerprint).join() ?? ""}`;
+  const [choice, setChoice] = useState<{ of: string; lines: Picked }>({ of: "", lines: NONE });
+  const picked = choice.of === hunksNow ? choice.lines : NONE;
+  const setPicked = (lines: Picked) => setChoice({ of: hunksNow, lines });
 
   useEffect(() => {
     let live = true;
@@ -62,7 +69,9 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // A dialog or a menu on top takes its own Escape.
+      if (e.key === "Escape" && picked.size) setChoice({ of: "", lines: NONE });
+      else if (e.key === "Escape") onClose();
       if (e.key === "F7") {
         e.preventDefault();
         nav.current?.go(e.shiftKey ? -1 : 1);
@@ -70,7 +79,7 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, picked]);
 
   const slash = target.file.lastIndexOf("/");
   const editable = target.source !== "commit" && !diff?.conflict;
@@ -141,7 +150,13 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
         )}
       </div>
 
-      {ignoreWhitespace && text && editable && (
+      {diff?.filtered && text && editable && (
+        <div className="diff-note">
+          <Icon name="info" size={14} />
+          <span>Este archivo pasa por un filtro de Git (como LFS), así que solo se puede preparar o descartar entero.</span>
+        </div>
+      )}
+      {ignoreWhitespace && !diff?.filtered && text && editable && (
         <div className="diff-note">
           <Icon name="info" size={14} />
           <span>Los cambios de espacios están ocultos, así que no se pueden preparar bloques sueltos.</span>
@@ -188,16 +203,21 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
           split={split}
           wrap={wrap}
           nav={nav}
+          picked={picked}
+          onPick={editable && !ignoreWhitespace && !diff.filtered ? setPicked : undefined}
           actions={(i) => {
-            if (!editable || ignoreWhitespace) return null;
-            const apply = (action: HunkAction) => () => onApply([{ hunk: i, fingerprint: diff.hunks[i].fingerprint }], action);
+            if (!editable || ignoreWhitespace || diff.filtered) return null;
+            // With lines chosen, the buttons of their hunks act on all of them.
+            const some = [...picked].some((k) => k.startsWith(`${i}:`));
+            const what = !some ? "bloque" : picked.size === 1 ? "1 línea" : `${picked.size} líneas`;
+            const apply = (action: HunkAction) => () => onApply(some ? toPicks(picked, diff.hunks) : [{ hunk: i, fingerprint: diff.hunks[i].fingerprint }], action, some ? picked.size : null);
             return target.source === "unstaged" ? (
               <>
-                <Button small onClick={apply("discard")} title="Descartar estos cambios del archivo">Descartar bloque</Button>
-                <Button small onClick={apply("stage")}>Preparar bloque</Button>
+                <Button small onClick={apply("discard")} title="Descartar estos cambios del archivo">Descartar {what}</Button>
+                <Button small variant={some ? "primary" : undefined} onClick={apply("stage")}>Preparar {what}</Button>
               </>
             ) : (
-              <Button small onClick={apply("unstage")}>Quitar bloque</Button>
+              <Button small variant={some ? "primary" : undefined} onClick={apply("unstage")}>Quitar {what}</Button>
             );
           }}
         />

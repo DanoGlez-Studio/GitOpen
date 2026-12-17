@@ -6,6 +6,7 @@ use git2::{Delta, Diff, DiffOptions, FileMode, Oid, Repository, Status, StatusOp
 use serde::{Deserialize, Serialize};
 
 use crate::git::Result;
+use crate::ops;
 use crate::patch;
 use crate::submodules::{self, SubmoduleChange, SubmoduleDiff};
 
@@ -241,6 +242,9 @@ pub struct FileDiff {
     pub binary: bool,
     /// Too big to show; the hunks are left out.
     pub too_large: bool,
+    /// Git filters the file on its way into the repository, so it can only be
+    /// staged, unstaged or discarded whole. Always false in a commit.
+    pub filtered: bool,
     pub hunks: Vec<DiffHunk>,
     pub additions: usize,
     pub deletions: usize,
@@ -302,6 +306,14 @@ pub fn build_diff<'r>(
     find.renames(true).for_untracked(true);
     all.find_similar(Some(&mut find)).map_err(err)?;
     Ok(all)
+}
+
+/// The paths of a change: two if it is a rename.
+pub fn delta_paths(delta: &git2::DiffDelta) -> Vec<String> {
+    let mut paths: Vec<String> =
+        [delta.old_file(), delta.new_file()].iter().filter_map(|f| f.path()).map(|p| p.to_string_lossy().into_owned()).collect();
+    paths.dedup();
+    paths
 }
 
 pub fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
@@ -414,7 +426,9 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
             hunks.push(DiffHunk { header: hunk.header.clone(), fingerprint: hunk.fingerprint()?, lines });
         }
     }
-    Ok(FileDiff { path: file.into(), old_path, binary, too_large, hunks, additions, deletions, ..Default::default() })
+    // If this fails the diff is still worth showing: applying part of it asks again.
+    let filtered = source != DiffSource::Commit && !hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
+    Ok(FileDiff { path: file.into(), old_path, binary, too_large, filtered, hunks, additions, deletions, ..Default::default() })
 }
 
 /// The full text of the two versions a diff compares, to give its lines the

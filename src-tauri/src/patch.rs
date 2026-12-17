@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use git2::{Delta, ObjectType, Oid, Patch};
 
 use crate::git::Result;
-use crate::ops::LinePick;
-use crate::worktree::{DiffOpts, DiffSource, build_diff, delta_index, err, open};
+use crate::ops::{self, LinePick};
+use crate::worktree::{DiffOpts, DiffSource, build_diff, delta_index, delta_paths, err, open};
 
 const STALE: &str = "El archivo ha cambiado desde que viste este diff. Revísalo y vuelve a intentarlo.";
 const NOTHING: &str = "No has elegido ninguna línea cambiada.";
+const FILTERED: &str = "Este archivo pasa por un filtro de Git, así que solo se puede preparar entero.";
 const NO_NEWLINE: &[u8] = b"\\ No newline at end of file\n";
 
 pub struct Line<'p> {
@@ -190,6 +191,13 @@ pub fn build(dir: &str, source: DiffSource, file: &str, picks: &[LinePick], reve
     let delta = diff.get_delta(i).ok_or(STALE)?;
     if delta.status() == Delta::Conflicted {
         return Err("El archivo tiene conflictos. Resuélvelos antes de elegir líneas.".into());
+    }
+    // The diff has the file as it is on disk, without the filter. Staging those bytes
+    // would store what the filter is there to keep out, and discarding needs its
+    // output to match them. Unstaging would mix two outputs, and half of a Git LFS
+    // pointer is a broken one.
+    if ops::filtered(dir, &delta_paths(&delta))? {
+        return Err(FILTERED.into());
     }
     let patch = Patch::from_diff(&diff, i).map_err(err)?.ok_or(STALE)?;
 
@@ -631,6 +639,77 @@ mod tests {
             same(if matches!(action, Discard) { disk(&d, "f.txt") } else { index(&d, "f.txt") }, want);
             assert!(file_sides(&d, DiffSource::Unstaged, "f.txt", None).unwrap().new.is_none());
         }
+    }
+
+    #[track_caller]
+    fn refused(d: &str, file: &str, action: HunkAction) {
+        let seen = diff(d, file, action, OPTS);
+        assert!(seen.filtered);
+        let before = (tree(d), disk(d, file));
+        let pick = LinePick { hunk: 0, fingerprint: seen.hunks[0].fingerprint.clone(), lines: None };
+        assert_eq!(apply_lines(d, file, &[pick], action, OPTS).unwrap_err(), FILTERED);
+        assert_eq!((tree(d), disk(d, file)), before);
+    }
+
+    // The filter is a shell command.
+    #[cfg(unix)]
+    #[test]
+    fn a_filtered_file_only_goes_whole() {
+        let d = repo("lines-filter");
+        git(&d, &["config", "filter.redact.clean", "sed -e s/password=.*/password=REDACTED/"]).unwrap();
+        git(&d, &["config", "filter.redact.smudge", "sed -e s/REDACTED/hunter2/"]).unwrap();
+        write(&d, ".gitattributes", "[attr]secret filter=redact\n*.env secret\n*.other filter=missing\n*.plain -filter\n");
+        let (old, new) = ("a\npassword=hunter2\nb\n", "A\npassword=hunter2\nb\nc\n");
+        for file in ["[x] año.env", "f.other", "f.plain"] {
+            write(&d, file, old);
+        }
+        stage_all(&d).unwrap();
+        commit(&d, "base", false).unwrap();
+        for file in ["[x] año.env", "f.other", "f.plain"] {
+            write(&d, file, new);
+        }
+
+        let file = "[x] año.env";
+        refused(&d, file, Stage);
+        refused(&d, file, Discard);
+        ops::stage(&d, &[file.into()]).unwrap();
+        same(index(&d, file), b"A\npassword=REDACTED\nb\nc\n");
+        refused(&d, file, Unstage);
+        ops::unstage(&d, &[file.into()]).unwrap();
+        ops::discard(&d, &[file.into()]).unwrap();
+        same(disk(&d, file), old.as_bytes());
+
+        // An untracked file, and a name the filter starts to apply to.
+        write(&d, "new.env", "password=hunter2\n");
+        refused(&d, "new.env", Stage);
+        refused(&d, "new.env", Discard);
+        commit(&d, "nothing", true).unwrap();
+        std::fs::rename(Path::new(&d).join("f.plain"), Path::new(&d).join("f.env")).unwrap();
+        assert_eq!(diff(&d, "f.env", Stage, OPTS).old_path.as_deref(), Some("f.plain"));
+        refused(&d, "f.env", Stage);
+
+        // Without a program behind it, the attribute does nothing.
+        assert!(!diff(&d, "f.other", Stage, OPTS).filtered);
+        apply(&d, "f.other", Stage, &["+c"]);
+        same(index(&d, "f.other"), b"a\npassword=hunter2\nb\nc\n");
+        git(&d, &["config", "filter.missing.process", "git-lfs filter-process"]).unwrap();
+        refused(&d, "f.other", Stage);
+    }
+
+    /// Git stores these as UTF-8, which libgit2 doesn't do either.
+    #[test]
+    fn a_file_in_another_encoding_only_goes_whole() {
+        let d = repo("lines-encoding");
+        write(&d, ".gitattributes", "*.txt working-tree-encoding=ISO-8859-1\n*.md working-tree-encoding=UTF-8\n");
+        write(&d, "f.txt", b"a\xf1o\n");
+        write(&d, "f.md", "año\n");
+        stage_all(&d).unwrap();
+        same(index(&d, "f.txt"), "año\n".as_bytes());
+        write(&d, "f.txt", b"a\xf1o\n\xfc\n");
+        refused(&d, "f.txt", Stage);
+        write(&d, "f.md", "año\nmás\n");
+        apply(&d, "f.md", Stage, &["+más"]);
+        same(index(&d, "f.md"), "año\nmás\n".as_bytes());
     }
 
     #[test]

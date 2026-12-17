@@ -172,6 +172,8 @@ export interface FileDiff {
   oldPath: string | null;
   binary: boolean;
   tooLarge: boolean;
+  /** Git filters the file (Git LFS, for example): `applyLines` refuses it, it only goes whole. */
+  filtered: boolean;
   hunks: DiffHunk[];
   additions: number;
   deletions: number;

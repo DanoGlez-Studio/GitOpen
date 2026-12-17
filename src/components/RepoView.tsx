@@ -921,8 +921,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               state={status.state}
               version={version}
               onClose={() => setDiff(null)}
-              onApply={async (picks, action) => {
-                if (action === "discard" && !(await ui.confirm({ title: "¿Descartar este bloque?", message: "Los cambios de este bloque se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }))) return;
+              onApply={async (picks, action, lines) => {
+                const what = lines === null ? "este bloque" : lines === 1 ? "esta línea" : `estas ${lines} líneas`;
+                if (action === "discard" && !(await ui.confirm({ title: `¿Descartar ${what}?`, message: "Esos cambios se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }))) return;
                 run(() => api.applyLines(path, diff.file, picks, action));
               }}
               onFileView={(tab) => openFileView(diff.file, tab)}

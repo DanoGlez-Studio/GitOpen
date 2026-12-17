@@ -201,6 +201,40 @@ pub enum HunkAction {
     Discard,
 }
 
+/// Whether git changes what one of these files holds when it goes into the
+/// repository, in a way libgit2 doesn't: with a filter program (Git LFS, one that
+/// removes passwords) or from another encoding.
+///
+/// Asks git itself, because libgit2 doesn't read every file git takes attributes
+/// and settings from, such as the system ones of Homebrew's git.
+pub fn filtered(dir: &str, paths: &[String]) -> Result<bool> {
+    // Plain names, not `git_on`: this command takes no patterns.
+    let mut args = vec!["check-attr", "-z", "filter", "working-tree-encoding", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let out = git(dir, &args)?;
+    // Path, attribute and value, over and over.
+    let fields: Vec<&str> = out.split('\0').collect();
+    for field in fields.chunks_exact(3) {
+        let (attribute, value) = (field[1], field[2]);
+        if matches!(value, "unspecified" | "unset" | "set") {
+            continue;
+        }
+        if attribute == "working-tree-encoding" {
+            if !matches!(value.to_lowercase().as_str(), "utf-8" | "utf8") {
+                return Ok(true);
+            }
+            continue;
+        }
+        // Without a program, git leaves the file as it is.
+        for program in ["clean", "smudge", "process"] {
+            if !git(dir, &["config", "--default", "", "--get", &format!("filter.{value}.{program}")])?.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// What to apply of one hunk of the diff on screen.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

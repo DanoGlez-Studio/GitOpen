@@ -504,6 +504,11 @@ kbd { margin-right: 4px; padding: 1px 5px; border: 1px solid var(--line); border
 .d-body .ln-text { padding-right: 12px; white-space: pre; tab-size: 4; }
 .d-body.wrap .ln-text { white-space: pre-wrap; word-break: break-all; }
 .d-body[data-side="left"] .d-half.right .ln-text, .d-body[data-side="right"] .d-half.left .ln-text { user-select: none; -webkit-user-select: none; }
+.can-pick .ln-no, .can-pick .ln-sign { cursor: pointer; }
+.can-pick .ln-no:hover, .can-pick .ln-sign:hover { background: var(--accsoft); }
+.d-body .picked .ln-no, .d-body .picked .ln-sign { background: var(--acc); color: var(--acctx); opacity: 1; }
+.d-body:focus-visible { outline: none; }
+.d-body:focus-visible .at { outline: var(--focus); outline-offset: -2px; }
 .tok { color: var(--dark); }
 [data-theme="light"] .tok { color: var(--light); }
 .ln-add .strong { border-radius: 3px; background: var(--okstrong); }
