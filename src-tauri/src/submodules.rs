@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use git2::{Delta, DiffDelta, DiffFile, FileMode, Index, Oid, Repository, Sort, StatusOptions};
 use serde::Serialize;
 
-use crate::git::Result;
+use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
 use crate::ops::git;
 
@@ -19,12 +19,12 @@ use crate::ops::git;
 const GITLINK: u32 = 0o160000;
 const MAX_COMMITS: usize = 100;
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 fn workdir(repo: &Repository) -> Result<PathBuf> {
-    Ok(repo.workdir().ok_or("Repositorio sin directorio de trabajo")?.to_path_buf())
+    Ok(repo.workdir().ok_or("noWorkdir")?.to_path_buf())
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -86,7 +86,7 @@ fn loose_commits(repo: &Repository) -> usize {
 }
 
 /// How to settle a submodule in conflict, until the app can do it by itself.
-pub const CONFLICT_HELP: &str = "Es un submódulo en conflicto: las dos ramas lo dejan en commits distintos. Ábrelo desde «Submódulos», deja puesto el commit que quieras y márcalo como resuelto (✓).";
+pub const CONFLICT_HELP: &str = "submoduleConflict";
 
 /// The submodules in conflict: each side of the merge leaves them at another commit.
 fn conflicts(index: &Index) -> Vec<String> {
@@ -253,7 +253,7 @@ fn sub_dir(root: &str, path: &str) -> String {
 pub fn add(dir: &str, url: &str, path: &str, branch: Option<&str>) -> Result<()> {
     let (url, path) = (url.trim(), path.trim().trim_matches('/'));
     if url.is_empty() || path.is_empty() {
-        return Err("Escribe la URL y la carpeta del submódulo".into());
+        return Err("submoduleEmpty".into());
     }
     let mut args = vec!["submodule", "add"];
     if let Some(b) = branch.map(str::trim).filter(|b| !b.is_empty()) {
@@ -271,13 +271,16 @@ pub fn update(dir: &str, paths: &[String]) -> Result<()> {
         .into_iter()
         .filter(|s| s.state != State::Conflicted && if paths.is_empty() { s.url.is_some() } else { paths.contains(&s.path) });
     // One at a time: given them all, git stops at the first it can't download.
-    let errors: Vec<String> = targets
+    let failed: Vec<(String, Error)> = targets
         .filter_map(|s| {
             let e = git(&root, &["submodule", "update", "--init", "--recursive", "--", &s.path]).err()?;
-            Some(format!("{}: {e}", s.path))
+            Some((s.path, e))
         })
         .collect();
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
+    // They usually fail for the same reason, such as the credentials.
+    let Some((_, first)) = failed.first() else { return Ok(()) };
+    let all: Vec<String> = failed.iter().map(|(path, e)| format!("{path}: {}", e.text())).collect();
+    Err(Error::new(first.code).detail(all.join("\n\n")))
 }
 
 /// Move a submodule to the latest commit of its remote branch.
@@ -319,8 +322,8 @@ pub fn discard(dir: &str, path: &str) -> Result<()> {
 #[serde(rename_all = "camelCase")]
 pub struct Follow {
     pub updated: Vec<String>,
-    /// Ready to show: submodules left as they were, and why.
-    pub warnings: Vec<String>,
+    /// Submodules left as they were, and why.
+    pub warnings: Vec<Error>,
 }
 
 /// Run `op`, then take along the submodules that were at their recorded commit
@@ -335,19 +338,26 @@ pub fn following<T>(dir: &str, op: impl FnOnce() -> Result<T>) -> Result<Follow>
     let follow = follow(dir, &before);
     match result {
         Ok(_) => Ok(follow),
-        Err(e) if follow.warnings.is_empty() => Err(e),
-        Err(e) => Err(format!("{e}\n\n{}", follow.warnings.join("\n"))),
+        // The operation stopped, and that is what matters now: the state of each
+        // submodule is in the sidebar.
+        Err(e) => Err(e),
     }
 }
 
+enum Keep {
+    Dirty,
+    Loose,
+    Moved,
+}
+
 /// Why a submodule can't be moved without losing something, if that is so.
-fn keep_reason(s: &SubmoduleInfo) -> Option<String> {
+fn keep_reason(s: &SubmoduleInfo) -> Option<Keep> {
     if s.dirty {
-        Some("tiene cambios sin confirmar dentro".into())
+        Some(Keep::Dirty)
     } else if s.loose_commits > 0 {
-        Some("tiene commits que no están en ninguna rama".into())
+        Some(Keep::Loose)
     } else if s.state == State::Moved {
-        Some("ya estaba en otro commit".into())
+        Some(Keep::Moved)
     } else {
         None
     }
@@ -365,9 +375,16 @@ fn follow(dir: &str, before: &[SubmoduleInfo]) -> Follow {
         }
         let path = &old.path;
         match keep_reason(old) {
-            Some(why) => out.warnings.push(format!("El submódulo {path} no está en este commit, pero su carpeta se queda: {why}.")),
+            Some(why) => {
+                let code = match why {
+                    Keep::Dirty => "submoduleStaysDirty",
+                    Keep::Loose => "submoduleStaysLoose",
+                    Keep::Moved => "submoduleStaysMoved",
+                };
+                out.warnings.push(Error::new(code).with("path", path));
+            }
             None if !is_disposable(&folder) => {
-                out.warnings.push(format!("El submódulo {path} no está en este commit, pero su carpeta se queda: tiene archivos que Git ignora."))
+                out.warnings.push(Error::new("submoduleStaysIgnored").with("path", path))
             }
             None => remove_folder(Path::new(&root), &folder),
         }
@@ -381,7 +398,12 @@ fn follow(dir: &str, before: &[SubmoduleInfo]) -> Follow {
             (Some(b), State::Moved) if b.recorded != now.recorded => match keep_reason(b) {
                 None => true,
                 Some(why) => {
-                    out.warnings.push(format!("El submódulo {path} se queda como estaba: {why}. Este commit espera otra versión."));
+                    let code = match why {
+                        Keep::Dirty => "submoduleKeptDirty",
+                        Keep::Loose => "submoduleKeptLoose",
+                        Keep::Moved => "submoduleKeptMoved",
+                    };
+                    out.warnings.push(Error::new(code).with("path", path));
                     false
                 }
             },
@@ -389,7 +411,7 @@ fn follow(dir: &str, before: &[SubmoduleInfo]) -> Follow {
             (None, State::Missing) => {
                 let known = config.as_ref().is_some_and(|c| c.get_str(&format!("submodule.{}.url", now.name)).is_ok());
                 if !known {
-                    out.warnings.push(format!("El submódulo {path} está sin descargar. Descárgalo desde «Submódulos»."));
+                    out.warnings.push(Error::new("submoduleMissing").with("path", path));
                 }
                 known
             }
@@ -398,7 +420,7 @@ fn follow(dir: &str, before: &[SubmoduleInfo]) -> Follow {
         if update {
             match git(&root, &["submodule", "update", "--recursive", "--", path]) {
                 Ok(_) => out.updated.push(path.clone()),
-                Err(e) => out.warnings.push(format!("No se pudo actualizar el submódulo {path}.\n{e}")),
+                Err(e) => out.warnings.push(Error::new("submoduleNotUpdated").with("path", path).detail(e.text())),
             }
         }
     }
@@ -450,7 +472,7 @@ fn remove_folder(root: &Path, folder: &Path) {
 mod tests {
     use super::*;
     use crate::ops;
-    use crate::worktree::{DiffSource, file_diff, working_status};
+    use crate::worktree::{DiffOpts, DiffSource, file_diff, working_status};
 
     fn identity(d: &str) {
         for (key, value) in [
@@ -567,11 +589,11 @@ mod tests {
         write(&s.sub, "new.txt", "mine too\n");
         let f = go(&s, "next");
         assert!(f.updated.is_empty());
-        assert!(f.warnings[0].contains("cambios sin confirmar"), "{f:?}");
+        assert_eq!(f.warnings[0], "submoduleKeptDirty");
         assert_eq!(std::fs::read_to_string(Path::new(&s.sub).join("a.txt")).unwrap(), "mine\n");
 
         let f = go(&s, "bare");
-        assert!(f.warnings[0].contains("su carpeta se queda"), "{f:?}");
+        assert_eq!(f.warnings[0], "submoduleStaysDirty");
         assert!(Path::new(&s.sub).join("new.txt").exists());
 
         // The folder left behind is not swept into the next commit, nor deleted.
@@ -594,7 +616,7 @@ mod tests {
         assert_eq!((info.state, info.loose_commits), (State::Moved, 1));
         let f = go(&s, "next");
         assert!(f.updated.is_empty());
-        assert!(f.warnings[0].contains("ninguna rama"), "{f:?}");
+        assert_eq!(f.warnings[0], "submoduleKeptLoose");
         assert_eq!(only(&s.app).checked_out, info.checked_out);
 
         // Same when that commit is the recorded one: it would be left without a name.
@@ -602,7 +624,7 @@ mod tests {
         ops::commit(&s.app, "Use local work", false).unwrap();
         assert_eq!(only(&s.app).state, State::Current);
         let f = go(&s, "main");
-        assert!(f.warnings[0].contains("ninguna rama"), "{f:?}");
+        assert_eq!(f.warnings[0], "submoduleKeptLoose");
 
         // On a branch, the commits are safe and it moves.
         git(&s.sub, &["switch", "-q", "-c", "work"]).unwrap();
@@ -617,7 +639,7 @@ mod tests {
         ops::commit(&s.app, "Ignore a file", false).unwrap();
         assert!(!only(&s.app).dirty);
         let f = go(&s, "bare");
-        assert!(f.warnings[0].contains("archivos que Git ignora"), "{f:?}");
+        assert_eq!(f.warnings[0], "submoduleStaysIgnored");
         assert!(Path::new(&s.sub).join("secret.env").exists());
     }
 
@@ -643,17 +665,17 @@ mod tests {
         assert_eq!(st.unstaged.len(), 1);
         assert_eq!(st.unstaged[0].submodule, Some(change));
 
-        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert!(d.known && d.change.dirty && d.removed.is_empty());
         assert_eq!(d.added.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["a.txt: two"]);
 
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Staged, "vendor/my lib", None, DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.to.as_ref(), d.change.dirty), (Some(&s.v2), false));
         ops::unstage(&s.app, &["vendor/my lib".into()]).unwrap();
 
         let next = git(&s.app, &["rev-parse", "next"]).unwrap();
-        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next)).unwrap().submodule.unwrap();
+        let d = file_diff(&s.app, DiffSource::Commit, "vendor/my lib", Some(&next), DiffOpts::default()).unwrap().submodule.unwrap();
         assert_eq!((d.change.from, d.change.to), (Some(s.v1.clone()), Some(s.v2.clone())));
         let files = crate::git::commit_detail(&s.app, &next).unwrap().files;
         assert!(files[0].submodule && files[0].additions == 0);
@@ -688,7 +710,7 @@ mod tests {
         let copy = Path::new(&s.app).with_file_name("copy").to_str().unwrap().to_string();
         ops::clone(&s.app, &copy).unwrap();
         let e = update(&copy, &[]).unwrap_err();
-        assert!(e.starts_with("a-private: "), "{e}");
+        assert!(e.text().starts_with("a-private: "), "{e}");
         let states: Vec<_> = list(&copy).unwrap().into_iter().map(|s| (s.path, s.state)).collect();
         assert_eq!(states, [("a-private".into(), State::Missing), ("vendor/my lib".into(), State::Current)]);
     }
@@ -748,7 +770,7 @@ mod tests {
         go(&s, "main");
         save(&s.app, "readme.txt", "main\n");
         let e = following(&s.app, || ops::merge(&s.app, "next", false)).unwrap_err();
-        assert!(e.starts_with("Hay conflictos"), "{e}");
+        assert_eq!(e, "conflicts");
         assert_eq!(only(&s.app).checked_out, Some(s.v2.clone()));
         following(&s.app, || ops::sequence(&s.app, "abort")).unwrap();
         assert_eq!(only(&s.app).checked_out, Some(s.v1.clone()));
@@ -765,7 +787,7 @@ mod tests {
         assert_eq!((info.state, info.checked_out), (State::Conflicted, Some(v3.clone())));
         let conflicted: Vec<_> = working_status(&s.app).unwrap().conflicted.into_iter().map(|e| e.path).collect();
         assert_eq!(conflicted, ["readme.txt", "vendor/my lib"]);
-        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None).err().unwrap(), CONFLICT_HELP);
+        assert_eq!(file_diff(&s.app, DiffSource::Unstaged, "vendor/my lib", None, DiffOpts::default()).err().unwrap(), CONFLICT_HELP);
         assert_eq!(ops::resolve(&s.app, "vendor/my lib", "ours").unwrap_err(), CONFLICT_HELP);
         ops::resolve(&s.app, "readme.txt", "ours").unwrap();
         ops::stage(&s.app, &["vendor/my lib".into()]).unwrap();

@@ -1,7 +1,7 @@
 {
   "name": "gitopen",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.8.0",
   "description": "Free and open-source visual Git client for macOS, Windows and Linux",
   "license": "MIT",
   "repository": {
@@ -12,15 +12,23 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test": "vitest run",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check-versions": "node scripts/check-versions.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "~2.9.0",
     "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "shiki": "^4.6.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
@@ -28,7 +36,8 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@10.33.4"
 }

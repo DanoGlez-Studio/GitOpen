@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, BlameHunk, CommitBrief, relativeTime } from "../api";
+import { t } from "../i18n";
 import { Avatar, EmptyState, ErrorState, IconButton, Segmented, SkeletonLines } from "./ui";
 
 export type FileTab = "history" | "blame";
@@ -18,17 +19,17 @@ interface Props {
 }
 
 function History({ commits, onOpen, onPick }: { commits: CommitBrief[]; onOpen: (c: CommitBrief) => void; onPick: (id: string) => void }) {
-  if (commits.length === 0) return <EmptyState title="Sin historial">Ningún commit de la rama actual cambia este archivo.</EmptyState>;
+  if (commits.length === 0) return <EmptyState title={t("diff.noHistory")}>{t("diff.noHistoryHint")}</EmptyState>;
   return (
     <div className="fh-list">
-      <div className="fh-count">{commits.length === 1 ? "1 commit cambió este archivo" : `${commits.length} commits cambiaron este archivo`}</div>
+      <div className="fh-count">{t("diff.fileCommits", { n: commits.length })}</div>
       {commits.map((c) => (
         <div
           key={c.id}
           className="fh-row"
           role="button"
           tabIndex={0}
-          title="Ver el cambio de este commit en el archivo"
+          title={t("diff.openFileCommit")}
           onClick={() => onOpen(c)}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
@@ -43,7 +44,7 @@ function History({ commits, onOpen, onPick }: { commits: CommitBrief[]; onOpen: 
           </span>
           <button
             className="link mono"
-            title="Mostrar en el historial"
+            title={t("diff.showInHistory")}
             onClick={(e) => {
               e.stopPropagation();
               onPick(c.id);
@@ -114,18 +115,18 @@ export function FileView({ repo, file, tab, version, onTab, onClose, onOpenCommi
   return (
     <div className="diff-view">
       <div className="diff-head">
-        <IconButton icon="arrow-left" label="Volver (Esc)" onClick={onClose} />
+        <IconButton icon="arrow-left" label={t("diff.back")} onClick={onClose} />
         <span className="diff-path selectable" title={file}>
           <span className="muted">{slash > 0 ? file.slice(0, slash + 1) : ""}</span>
           <strong>{file.slice(slash + 1)}</strong>
         </span>
         <span className="spacer" />
-        <Segmented label="Vista del archivo" value={tab} options={[["history", "Historial"], ["blame", "Blame"]]} onChange={onTab} />
+        <Segmented label={t("diff.fileView")} value={tab} options={[["history", t("diff.history")], ["blame", t("diff.blame")]]} onChange={onTab} />
       </div>
 
       <div className={tab === "history" ? "diff-body flush" : "diff-body"}>
         {error ? (
-          <ErrorState title="No se ha podido leer el archivo" message={error} />
+          <ErrorState title={t("diff.fileError")} message={error} />
         ) : !data ? (
           <SkeletonLines widths={["70%", "90%", "55%", "80%", "65%"]} />
         ) : tab === "history" ? (

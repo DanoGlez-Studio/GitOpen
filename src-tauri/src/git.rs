@@ -9,17 +9,18 @@ use std::path::Path;
 use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Sort};
 use serde::Serialize;
 
+use crate::error::{Error, Result};
+
 use crate::graph::{GraphBuilder, GraphRow};
 use crate::submodules;
 
-pub type Result<T> = std::result::Result<T, String>;
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
 fn open(path: &str) -> Result<Repository> {
-    Repository::open(path).map_err(|e| format!("No es un repositorio Git: {}", e.message()))
+    Repository::open(path).map_err(|e| Error::new("notARepo").detail(e.message()))
 }
 
 #[derive(Serialize)]
@@ -48,6 +49,8 @@ pub struct RepoInfo {
     pub remotes: Vec<String>,
     /// Fetch URL of each remote, in the order of `remotes`.
     pub remote_urls: Vec<String>,
+    /// Main branch of each remote (its `HEAD`), in the same order, if it is known here.
+    pub remote_heads: Vec<Option<String>>,
     pub stashes: usize,
     pub changed_files: usize,
 }
@@ -189,6 +192,15 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         .map(|r: &String| repo.find_remote(r).ok().and_then(|r| r.url().ok().map(str::to_string)).unwrap_or_default())
         .collect();
 
+    let remote_heads = remotes
+        .iter()
+        .map(|r| {
+            let head = repo.find_reference(&format!("refs/remotes/{r}/HEAD")).ok()?;
+            let target = head.symbolic_target().ok()??;
+            target.strip_prefix(&format!("refs/remotes/{r}/")).map(str::to_string)
+        })
+        .collect();
+
     let local_branches = branch_infos(&repo, BranchType::Local)?;
     let remote_branches = branch_infos(&repo, BranchType::Remote)?;
 
@@ -208,6 +220,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
         tags,
         remotes,
         remote_urls,
+        remote_heads,
         stashes,
         changed_files,
     })
@@ -424,6 +437,12 @@ mod tests {
         assert_eq!(names, ["feature", "main"]);
         assert_eq!(info.tags, ["v1"]);
         assert_eq!(info.changed_files, 1);
+        for (name, url) in [("origin", "https://example.com/me/x"), ("upstream", "https://example.com/ada/x")] {
+            git(&dir, &["remote", "add", name, url]);
+        }
+        git(&dir, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/team/main"]);
+        let info = repo_info(path).unwrap();
+        assert_eq!((info.remotes, info.remote_heads), (vec!["origin".into(), "upstream".into()], vec![None, Some("team/main".into())]));
 
         let log = commit_log(path, 100).unwrap();
         let summaries: Vec<_> = log.commits.iter().map(|c| c.summary.as_str()).collect();

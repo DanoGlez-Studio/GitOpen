@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, CommitDetail, FileChange, fullDate } from "../api";
+import { number, t } from "../i18n";
 import { Avatar, CopyButton, ErrorState, FilePath, IconButton, Pill, SkeletonLines, StatusDot } from "./ui";
 
 interface Props {
@@ -60,7 +61,7 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
     if (scroller.current) scroller.current.scrollTop = 0;
   }, [detail?.id]);
 
-  if (error) return <aside className="panel"><ErrorState title="No se ha podido leer el commit" message={error} /></aside>;
+  if (error) return <aside className="panel"><ErrorState title={t("panels.commitError")} message={error} /></aside>;
   // Going through commits quickly, the last one stays (out of reach) until the
   // next is read, so the panel doesn't flicker.
   const stale = detail?.id !== id;
@@ -79,11 +80,11 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
             <div className="panel-title selectable">{title}</div>
             {body && <pre className="panel-body selectable">{body}</pre>}
           </div>
-          <IconButton icon="more-horizontal" label="Acciones del commit" onClick={onMenu} />
+          <IconButton icon="more-horizontal" label={t("panels.commitActions")} onClick={onMenu} />
         </div>
 
         <dl className="meta">
-          <dt>Autor</dt>
+          <dt>{t("panels.author")}</dt>
           <dd className="meta-person" title={`${detail.author} <${detail.email}>`}>
             <Avatar name={detail.author} email={detail.email} size={22} />
             <span>
@@ -94,7 +95,7 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
           </dd>
           {detail.committer !== detail.author && (
             <>
-              <dt>Commit de</dt>
+              <dt>{t("panels.committer")}</dt>
               <dd>
                 {detail.committer}
                 <div className="muted small">{fullDate(detail.commitTime)}</div>
@@ -104,14 +105,14 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
           <dt>SHA</dt>
           <dd className="meta-sha">
             <span className="mono selectable" title={detail.id}>{detail.id}</span>
-            <CopyButton text={detail.id} label="Copiar SHA" />
+            <CopyButton text={detail.id} label={t("panels.copySha")} />
           </dd>
           {detail.parents.length > 0 && (
             <>
-              <dt>{detail.parents.length > 1 ? "Padres" : "Padre"}</dt>
+              <dt>{t("panels.parents", { n: detail.parents.length })}</dt>
               <dd>
                 {detail.parents.map((p) => (
-                  <button key={p} className="link" onClick={() => onPick(p)} title="Ir a este commit">
+                  <button key={p} className="link" onClick={() => onPick(p)} title={t("panels.goToCommit")}>
                     {p.slice(0, 7)}
                   </button>
                 ))}
@@ -121,10 +122,10 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
         </dl>
 
         <div className="files-head">
-          {detail.files.length} {detail.files.length === 1 ? "archivo" : "archivos"}
-          <span className="add">+{adds}</span>
-          <span className="del">−{dels}</span>
-          {detail.parents.length > 1 && <span className="muted small">(respecto al primer padre)</span>}
+          {t("panels.files", { n: detail.files.length })}
+          <span className="add">+{number(adds)}</span>
+          <span className="del">−{number(dels)}</span>
+          {detail.parents.length > 1 && <span className="muted small">{t("panels.firstParent")}</span>}
         </div>
         <ul className="files">
           {detail.files.map((f) => (
@@ -139,9 +140,9 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
             >
               <StatusDot status={f.status} />
               <FilePath path={f.path} />
-              {f.submodule && <Pill tone="accent">submódulo</Pill>}
-              {f.additions > 0 && <span className="add">+{f.additions}</span>}
-              {f.deletions > 0 && <span className="del">−{f.deletions}</span>}
+              {f.submodule && <Pill tone="accent">{t("panels.submodule")}</Pill>}
+              {f.additions > 0 && <span className="add">+{number(f.additions)}</span>}
+              {f.deletions > 0 && <span className="del">−{number(f.deletions)}</span>}
               <ChangeBar additions={f.additions} deletions={f.deletions} />
             </li>
           ))}

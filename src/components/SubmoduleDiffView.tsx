@@ -1,7 +1,6 @@
 import { CommitBrief, relativeTime, SubmoduleDiff } from "../api";
+import { t, tx } from "../i18n";
 import { Button, Pill } from "./ui";
-
-const commits = (n: number) => `${n} ${n === 1 ? "commit" : "commits"}`;
 
 function Commits({ title, list }: { title: string; list: CommitBrief[] }) {
   if (list.length === 0) return null;
@@ -23,11 +22,11 @@ function Commits({ title, list }: { title: string; list: CommitBrief[] }) {
 
 function summary({ from, to, added, removed, known }: SubmoduleDiff): { text: string; warn?: boolean } | null {
   if (!from || !to || from === to) return null;
-  if (!known) return { text: "No se pueden leer sus commits: el submódulo no está descargado o le faltan." };
-  if (removed.length === 0) return { text: `Avanza ${commits(added.length)}.` };
+  if (!known) return { text: t("diff.submoduleUnknown") };
+  if (removed.length === 0) return { text: t("diff.submoduleForward", { n: added.length }) };
   // Going back is usually a slip: the folder was left at an older version.
-  if (added.length === 0) return { text: `Retrocede ${commits(removed.length)}: vuelve a una versión anterior.`, warn: true };
-  return { text: `Cambia de historia: ${added.length === 1 ? "entra" : "entran"} ${commits(added.length)} y ${removed.length === 1 ? "sale" : "salen"} ${removed.length}.`, warn: true };
+  if (added.length === 0) return { text: t("diff.submoduleBack", { n: removed.length }), warn: true };
+  return { text: t(removed.length === 1 ? "diff.submoduleDivergedOne" : "diff.submoduleDiverged", { n: added.length, out: removed.length }), warn: true };
 }
 
 /** What changed in a submodule: the commit it points to, rather than lines of text. */
@@ -38,26 +37,26 @@ export function SubmoduleDiffView({ diff, onOpen }: { diff: SubmoduleDiff; onOpe
   return (
     <div className="sub-diff">
       <div className="sub-diff-head">
-        <Pill tone="accent">{diff.foreign ? "otro repositorio" : "submódulo"}</Pill>
+        <Pill tone="accent">{diff.foreign ? t("diff.otherRepository") : t("diff.submodule")}</Pill>
         <span className="mono selectable">
-          {diff.foreign ? <>En {to ?? "ningún commit"}</>
-            : !from ? <>Se añade en {to}</>
-            : !to ? <>Se quita (estaba en {from})</>
-            : from === to ? <>Sigue en {from}</>
+          {diff.foreign ? to ? t("diff.submoduleAt", { commit: to }) : t("diff.submoduleAtNone")
+            : !from ? t("diff.submoduleAdded", { commit: to ?? "" })
+            : !to ? t("diff.submoduleRemoved", { commit: from })
+            : from === to ? t("diff.submoduleSame", { commit: from })
             : <>{from} → {to}</>}
         </span>
         <span className="spacer" />
-        {onOpen && <Button small onClick={onOpen}>Abrir en una pestaña</Button>}
+        {onOpen && <Button small onClick={onOpen}>{t("diff.openInTab")}</Button>}
       </div>
       {direction && <p className={direction.warn ? "warn-text" : undefined}>{direction.text}</p>}
       {diff.foreign && (
         <p className="muted">
-          Es un repositorio dentro de este que no está en <code>.gitmodules</code>. GitOpen no lo incluye al preparar todo ni lo borra al descartar.
+          {tx("diff.submoduleForeign", { file: <code>.gitmodules</code> })}
         </p>
       )}
-      {diff.dirty && <p className="warn-text">Tiene cambios sin confirmar dentro. Para guardarlos, ábrelo y haz el commit allí.</p>}
-      <Commits title="Entran" list={diff.added} />
-      <Commits title="Salen" list={diff.removed} />
+      {diff.dirty && <p className="warn-text">{t("diff.submoduleDirty")}</p>}
+      <Commits title={t("diff.commitsIn")} list={diff.added} />
+      <Commits title={t("diff.commitsOut")} list={diff.removed} />
     </div>
   );
 }

@@ -21,21 +21,24 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 ## Features
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. Large histories scroll smoothly. Search commits by message, author, SHA or branch.
-- **Stage and commit**: stage files or single hunks, discard changes, commit or amend. If nothing is staged, one click stages everything and commits.
-- **Diffs**: old and new line numbers for working changes, staged changes and any commit's files; conflicted files show each side in its own colour.
+- **Stage and commit**: stage, unstage or discard whole files, single hunks or just the lines you choose, with the mouse or the keyboard; commit or amend. If nothing is staged, one click stages everything and commits.
+- **Diffs**: syntax colours for more than 50 languages, the changed words of each line, one column or side by side, and the unchanged lines around a block when you ask for them. Ignore whitespace, wrap long lines and jump from change to change. For working changes, staged changes and any commit's files; conflicted files show each side in its own colour.
 - **Branches**: create, check out (double-click), rename, delete, merge, rebase, and bring remote branches in as local ones.
 - **Commit actions**: cherry-pick, revert, reset (soft, mixed, hard), undo the last commit, check out a commit, tag it, open it on GitHub, GitLab or Bitbucket.
+- **Undo**: ⌘Z / Ctrl+Z takes back the last commit, merge, rebase, pull, reset, checkout, deleted branch, tag or stash, and even discarded changes, for as long as GitOpen stays open. It never touches a repository that has changed since. The activity view lists everywhere your branch has been, to go back to any point.
 - **Interactive rebase**: reorder, reword, squash, fixup or drop commits from a dialog. No editor opens.
 - **Sync**: fetch, pull (fast-forward only, merge or rebase, with local changes set aside and restored), push (sets the upstream on the first push, force with lease when needed), and background fetch every few minutes.
-- **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; conflicted files show both sides, named after where each one comes from, and one click keeps the one you choose. If one side deleted the file, you choose whether to keep it.
+- **Conflicts**: a banner to continue, skip or abort a merge, rebase, cherry-pick or revert; an editor shows both sides of each conflict, named after where each one comes from, with the result below: take one, both, or write your own. One click also keeps a whole version. If one side deleted the file, you choose whether to keep it.
 - **Submodules**: see which are missing, at another commit or changed inside; download, update, add, remove, and open them in their own tab. They follow when you switch branches or pull, unless that would lose work inside them, and their diff lists the commits that come in and out. Cloning can download them too.
+- **Pull requests**: one click opens GitHub, GitLab, Bitbucket, Codeberg or your own server with the branch ready to propose, pushing it first if needed. From a fork, it goes to the original repository.
 - **Stashes, tags and remotes**: save, apply, pop and drop stashes; create, push and delete tags; add and remove remotes.
 - **File history and blame**: every commit that changed a file, and who last changed each line.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
+- **Updates**: GitOpen looks for new versions, shows what they bring, and installs them when you say so. Every update is signed, and one with another signature is refused.
 - **Settings**: light, dark or system theme, default pull mode, background fetch, and your Git name and email per repository or globally.
 - **Errors you can act on**: common Git failures (diverged branches, missing credentials, changes in the way, rejected pushes) come with a plain explanation before Git's own message.
 
-The interface is in Spanish for now.
+The interface is in English and Spanish. It follows the language of your system, and you can change it in Settings.
 
 ### Coming next
 
@@ -43,7 +46,7 @@ The interface is in Spanish for now.
 - Choosing a side when a submodule is in conflict, and pushing it together with its repository.
 - Git LFS.
 - Pull requests from GitHub and GitLab.
-- An interface in English and other languages.
+- More languages.
 
 ## How it is built
 
@@ -71,19 +74,30 @@ pnpm tauri dev -- -- ~/code/repo   # run it with a repository open
 pnpm tauri build                   # build installers for your system
 ```
 
-Checks, also run on every push and pull request:
+Checks, all at once with `scripts/check.sh`. On every pull request they also run on Windows and Linux; the Mac is only checked on the maintainer's computer, so run them before pushing:
 
 ```bash
 pnpm build                     # type-checks and builds the interface
+pnpm test                      # tests for the interface
 cd src-tauri && cargo test     # tests for the Rust core
+```
+
+To use the interface in a normal browser, with its developer tools and real repositories, run these two and open `http://localhost:5299/?repo=/path/to/a/repository`:
+
+```bash
+(cd src-tauri && cargo run --example bridge -- 5298 http://localhost:5299)
+pnpm vite --config e2e/vite.config.ts
 ```
 
 ### Releasing
 
-1. Set the new version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, and merge that change into `main`.
-2. Tag it and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds for macOS, Windows and Linux and attaches the installers to a draft release.
-4. Check that every platform's files are there, then publish the draft on GitHub.
+Once, whoever maintains the project creates the key that signs the updates with `scripts/new-updater-key.sh`, puts its public half in `src-tauri/tauri.conf.json` and keeps a copy of the private one. If that key is lost, installed apps can't update themselves any more.
+
+1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
+2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
+3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release.
+4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
+5. Write what is new and publish the draft. Installed apps find it from then on.
 
 ## License
 

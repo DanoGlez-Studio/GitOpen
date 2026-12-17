@@ -1,7 +1,13 @@
-import { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { CommandError } from "../errors";
+import { commitWebUrl, requestFor } from "../forge";
+import { HOSTS } from "../hosts";
+import { Key, t, tx } from "../i18n";
+import { undoLabel } from "../undo";
 import { isReading, readRepo } from "../readRepo";
+import { ActivityView } from "./ActivityView";
 import { CommitGraph, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel, PanelSkeleton } from "./CommitPanel";
@@ -11,23 +17,24 @@ import { RebaseDialog } from "./RebaseDialog";
 import { Sidebar, SidebarSkeleton } from "./Sidebar";
 import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
-import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
+import { below, Button, EmptyState, ErrorState, MenuEntry, MenuPoint, Resizer, Skeleton, SkeletonLines, splitError, ToastOptions, useMedia, useStored, useUI } from "./ui";
 import { WorkingPanel } from "./WorkingPanel";
 
-const STATE_TEXT: Record<string, string> = {
-  merge: "Merge en curso",
-  rebase: "Rebase en curso",
-  "cherry-pick": "Cherry-pick en curso",
-  revert: "Revert en curso",
-  bisect: "Bisect en curso",
-  apply: "Aplicando parches",
+// CodeMirror is only loaded when there is a conflict to resolve.
+const ConflictEditor = lazy(() => import("./ConflictEditor"));
+
+const STATE_TEXT: Record<string, Key> = {
+  merge: "repo.stateMerge",
+  rebase: "repo.stateRebase",
+  "cherry-pick": "repo.stateCherryPick",
+  revert: "repo.stateRevert",
+  bisect: "repo.stateBisect",
+  apply: "repo.stateApply",
 };
 
 const isFollow = (v: unknown): v is SubmoduleFollow => typeof v === "object" && v !== null && "warnings" in v && "updated" in v;
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-const badBranchName = (name: string) => (/\s/.test(name) ? "Los nombres de rama no pueden tener espacios." : null);
+const badBranchName = (name: string) => (/\s/.test(name) ? t("repo.branchNoSpaces") : null);
 
 /** What an error message looks like as a toast: the explanation, then git's own words. */
 function errorToast(error: unknown): ToastOptions {
@@ -53,6 +60,10 @@ interface RepoRead {
   log: CommitLog;
 }
 
+// Toasts outlive the view that showed them, since each tab mounts its own: they
+// find the one on screen by its repository.
+const undoFromToast = new Map<string, (id: number) => void>();
+
 interface Props {
   path: string;
   /** `lane`: graph lane of the current commit, for the color of the tab. */
@@ -73,6 +84,10 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
   const [diff, setDiff] = useState<DiffTarget | null>(null);
   const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
+  const [activity, setActivity] = useState(false);
+  const [undoInfo, setUndoInfo] = useState<UndoInfo | null>(null);
+  /** The conflicted file where whole versions are chosen, instead of going conflict by conflict. */
+  const [wholeFile, setWholeFile] = useState<string | null>(null);
   const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -98,7 +113,18 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     };
   }, []);
 
+  /** Read what can be undone now, and say if it is something new. */
+  const lastUndo = useRef(0);
+  const readUndo = useCallback(async () => {
+    const info = await api.undoLast(path).catch(() => null);
+    if (mounted.current) setUndoInfo(info);
+    const isNew = !!info && info.id > lastUndo.current;
+    if (isNew) lastUndo.current = info.id;
+    return isNew ? info : null;
+  }, [path]);
+
   const load = useCallback(async (fresh = true) => {
+    readUndo();
     try {
       const [i, l, s, st, subs] = await readRepo(path, fresh);
       // The tab was closed while reading: don't bring it back.
@@ -118,7 +144,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       if (mounted.current) setError(String(e));
       return false;
     }
-  }, [path]);
+  }, [path, readUndo]);
 
   useEffect(() => {
     load(false);
@@ -150,7 +176,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     if (found.size === 0) return null;
     const ids = after.log.commits.filter((c) => found.has(c.id)).map((c) => c.id);
     setFresh(ids);
-    return { ids, text: `${plural(ids.length, "commit nuevo", "commits nuevos")} en ${moved.length === 1 ? moved[0].name : `${moved.length} ramas`}` };
+    return { ids, text: t("repo.newCommits", { n: ids.length, where: moved.length === 1 ? moved[0].name : t("repo.severalBranches", { count: moved.length }) }) };
   }, [load]);
 
   // Only the moment they arrive: scrolling must not play it again.
@@ -202,7 +228,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       try {
         await api.fetch(path);
         const news = await loadNews(before);
-        if (news && mounted.current) ui.toast(news.text, "info", { text: "Traídos con el fetch automático." });
+        if (news && mounted.current) ui.toast(news.text, "info", { text: t("repo.byAutoFetch") });
       } catch {
         /* try again next time */
       }
@@ -213,20 +239,29 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   /** Say which submodules moved with the repository, and which could not. */
   const noteSubmodules = useCallback(
     ({ updated, warnings }: SubmoduleFollow) => {
-      if (updated.length === 1) ui.toast(`Submódulo ${updated[0]} actualizado`);
-      if (updated.length > 1) ui.toast(`${updated.length} submódulos actualizados`);
-      if (warnings.length > 0) ui.toast("Submódulos sin actualizar", "warn", { text: warnings.join("\n\n") });
+      if (updated.length === 1) ui.toast(t("repo.submoduleUpdated", { name: updated[0] }));
+      if (updated.length > 1) ui.toast(t("repo.submodulesUpdated", { count: updated.length }));
+      if (warnings.length > 0) ui.toast(t("repo.submodulesNotUpdated"), "warn", { text: warnings.map((w) => String(CommandError.from(w))).join("\n\n") });
     },
     [ui],
   );
 
+  const undoAction = (undo: UndoInfo | null) =>
+    undo
+      ? [{
+          label: t("repo.undo"),
+          onClick: () => (undoFromToast.get(path) ?? (() => ui.toast(t("repo.backToTabUndo"))))(undo.id),
+        }]
+      : undefined;
+
   /** Run a Git action: busy state, a toast on failure (or success), then reload. */
   const run = useCallback(
-    async (fn: () => Promise<unknown>, success?: string, { label = "Trabajando…", failure = "No se ha podido completar" }: RunOptions = {}) => {
+    async (fn: () => Promise<unknown>, success?: string, { label = t("repo.working"), failure = t("repo.failed") }: RunOptions = {}) => {
       setBusy(label);
       try {
         const result = await fn();
-        if (success) ui.toast(success, "success");
+        const undo = await readUndo();
+        if (success) ui.toast(success, "success", { actions: undoAction(undo) });
         if (isFollow(result)) noteSubmodules(result);
         return true;
       } catch (e) {
@@ -237,22 +272,44 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         await load();
       }
     },
-    [ui, load, noteSubmodules],
+    [ui, load, noteSubmodules, readUndo],
   );
+
+  const undo = async (info: UndoInfo) => {
+    if (
+      info.pushed &&
+      !(await ui.confirm({
+        title: t("repo.undoAsk", { action: undoLabel(info) }),
+        message: t("repo.undoPushed"),
+        confirm: t("repo.undoHere"),
+      }))
+    )
+      return;
+    const done = await run(() => api.undoRun(path, info.id), undefined, { label: t("repo.undoing"), failure: t("repo.undoFailed") });
+    if (done) ui.toast(t("repo.undone", { action: undoLabel(info) }), "success");
+  };
+  useEffect(() => {
+    undoFromToast.set(path, (id) => {
+      if (busyRef.current) ui.toast(t("repo.waitBusy"));
+      else if (undoInfo?.id !== id) ui.toast(t("repo.undoNotLast"));
+      else undo(undoInfo);
+    });
+    return () => void undoFromToast.delete(path);
+  });
 
   const head = info?.localBranches.find((b) => b.isHead) ?? null;
   const headName = info?.head ?? "HEAD";
-  const remoteName = info?.remotes.length === 1 ? info.remotes[0] : "los remotos";
+  const remoteName = info?.remotes.length === 1 ? info.remotes[0] : t("repo.theRemotes");
 
   const doFetch = async () => {
     const before = last.current;
-    setBusy(`Trayendo cambios de ${remoteName}…`);
+    setBusy(t("repo.fetchingFrom", { remote: remoteName }));
     try {
       await api.fetch(path);
       const news = await loadNews(before);
-      ui.toast("Fetch hecho", "success", { text: news ? `${news.text}.` : news === null ? "No hay commits nuevos." : undefined });
+      ui.toast(t("repo.fetched"), "success", { text: news ? t("repo.sentence", { text: news.text }) : news === null ? t("repo.noNewCommits") : undefined });
     } catch (e) {
-      ui.toast("No se ha podido hacer fetch", "error", errorToast(e));
+      ui.toast(t("repo.fetchFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
@@ -261,14 +318,15 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const doPull = async (mode = pullMode) => {
     const before = last.current;
-    setBusy(`Trayendo cambios de ${head?.upstream ?? remoteName}…`);
+    setBusy(t("repo.fetchingFrom", { remote: head?.upstream ?? remoteName }));
     try {
       const follow = await api.pull(path, mode);
+      const undo = await readUndo();
       const news = await loadNews(before);
-      ui.toast("Pull hecho", "success", { text: news ? `${news.text}.` : undefined });
+      ui.toast(t("repo.pulled"), "success", { text: news ? t("repo.sentence", { text: news.text }) : undefined, actions: undoAction(undo) });
       if (isFollow(follow)) noteSubmodules(follow);
     } catch (e) {
-      ui.toast("No se ha podido hacer pull", "error", errorToast(e));
+      ui.toast(t("repo.pullFailed"), "error", errorToast(e));
       await load();
     } finally {
       setBusy(null);
@@ -278,23 +336,26 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const doPush = async (force: boolean) => {
     const ahead = head?.ahead ?? 0;
     const target = head?.upstream;
-    setBusy(`Subiendo a ${target ?? remoteName}…`);
+    setBusy(t("repo.pushingTo", { remote: target ?? remoteName }));
     try {
       await api.push(path, force);
-      ui.toast("Push hecho", "success", { text: target && ahead > 0 ? `${plural(ahead, "commit subido", "commits subidos")} a ${target}.` : undefined });
+      // The first push of a branch is usually to propose it.
+      const first = !target && request ? [{ label: t(request.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"), onClick: () => void openUrl(request.url) }] : undefined;
+      ui.toast(t("repo.pushed"), "success", { text: target && ahead > 0 ? t("repo.commitsPushed", { n: ahead, target }) : undefined, actions: first, stays: !!first });
+      return true;
     } catch (e) {
-      const rejected = /\[rejected\]/.test(String(e));
+      const rejected = e instanceof CommandError && e.code === "pushRejected";
       const canPull = rejected && !force && !!target;
-      ui.toast(rejected ? "Push rechazado" : "No se ha podido hacer push", "error", {
+      ui.toast(rejected ? t("repo.pushRejected") : t("repo.pushFailed"), "error", {
         ...errorToast(e),
         actions: !canPull
           ? undefined
           : pullMode !== "ff"
-            ? [{ label: "Hacer pull", primary: true, onClick: () => pullLater.current(pullMode) }]
+            ? [{ label: t("repo.doPull"), primary: true, onClick: () => pullLater.current(pullMode) }]
             : // Both sides have commits: a fast-forward pull, the default, would only fail again.
               [
-                { label: "Pull con merge", primary: true, onClick: () => pullLater.current("merge") },
-                { label: "Pull con rebase", onClick: () => pullLater.current("rebase") },
+                { label: t("repo.pullMerge"), primary: true, onClick: () => pullLater.current("merge") },
+                { label: t("repo.pullRebase"), onClick: () => pullLater.current("rebase") },
               ],
       });
     } finally {
@@ -302,12 +363,29 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       await load();
     }
   };
+
+  const [hosts] = useStored(...HOSTS);
+  const requestOf = (b: BranchInfo | null) => (info && b ? requestFor(info, b.name, b.upstream, hosts) : null);
+  const request = requestOf(head);
+
+  /** Open the website with the pull request ready, pushing first what it would lack. */
+  const createRequest = async (b: BranchInfo) => {
+    const page = requestOf(b);
+    if (!page) return;
+    if (b.upstream && b.ahead === 0) return void openUrl(page.url);
+    const v = await ui.confirm({
+      title: t("repo.requestPushTitle"),
+      message: b.upstream ? t("repo.requestPushAhead", { n: b.ahead, branch: b.name }) : t("repo.requestPushNew", { branch: b.name }),
+      confirm: b.isHead ? t("repo.pushAndCreate") : t("repo.createWithout"),
+    });
+    if (v && (!b.isHead || (await doPush(false)))) openUrl(page.url);
+  };
   // A toast can outlive the moment it was shown: by then something else may be
   // running, or this repository may not be the one on screen.
   const pullLater = useRef<(mode: PullMode) => void>(() => {});
   pullLater.current = (mode) => {
-    if (!mounted.current) ui.toast("Vuelve a la pestaña del repositorio para hacer pull");
-    else if (busyRef.current) ui.toast("Espera a que termine lo que está en marcha");
+    if (!mounted.current) ui.toast(t("repo.backToTabPull"));
+    else if (busyRef.current) ui.toast(t("repo.waitBusy"));
     else doPull(mode);
   };
 
@@ -376,54 +454,60 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         searchRef.current?.focus();
         searchRef.current?.select();
       }
+      // In a text field it undoes text, and a dialog on top has to be answered first.
+      const typing = e.target instanceof HTMLElement && e.target.closest("input:not([type=checkbox]), textarea, [contenteditable]");
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing && !document.querySelector(".overlay:not(.ghost)")) {
+        e.preventDefault();
+        if (undoInfo && !busy) undo(undoInfo);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  });
 
   // --- Actions -------------------------------------------------------------
   const newBranch = async (start: string | null, startLabel: string) => {
     const v = await ui.prompt({
-      title: "Nueva rama",
-      message: <>Desde <code>{startLabel}</code></>,
+      title: t("repo.newBranch"),
+      message: tx("repo.from", { ref: <code>{startLabel}</code> }),
       fields: [
-        { name: "name", label: "Nombre", placeholder: "feature/mi-cambio", mono: true, validate: badBranchName },
-        { name: "switch", label: "Cambiar a la rama nueva", checkbox: true, value: "true" },
+        { name: "name", label: t("repo.name"), placeholder: t("repo.branchExample"), mono: true, validate: badBranchName },
+        { name: "switch", label: t("repo.switchToNew"), checkbox: true, value: "true" },
       ],
-      confirm: "Crear rama",
+      confirm: t("repo.createBranch"),
     });
     if (!v?.name.trim()) return;
-    run(() => api.createBranch(path, v.name.trim(), start, v.switch === "true"), `Rama ${v.name.trim()} creada`);
+    run(() => api.createBranch(path, v.name.trim(), start, v.switch === "true"), t("repo.branchCreated", { name: v.name.trim() }));
   };
 
   const newTag = async (sha: string) => {
     const v = await ui.prompt({
-      title: "Nueva etiqueta",
-      message: <>En <code>{sha.slice(0, 7)}</code></>,
+      title: t("repo.newTag"),
+      message: tx("repo.at", { ref: <code>{sha.slice(0, 7)}</code> }),
       fields: [
-        { name: "name", label: "Nombre", placeholder: "v1.0.0", mono: true },
-        { name: "message", label: "Mensaje (opcional: crea una etiqueta anotada)", multiline: true },
+        { name: "name", label: t("repo.name"), placeholder: "v1.0.0", mono: true },
+        { name: "message", label: t("repo.tagMessage"), multiline: true },
       ],
-      confirm: "Crear etiqueta",
+      confirm: t("repo.createTag"),
     });
     if (!v?.name.trim()) return;
-    run(() => api.createTag(path, v.name.trim(), sha, v.message || null), `Etiqueta ${v.name.trim()} creada`);
+    run(() => api.createTag(path, v.name.trim(), sha, v.message || null), t("repo.tagCreated", { name: v.name.trim() }));
   };
 
   const checkout = (branch: string, remote: boolean) =>
-    run(() => api.checkout(path, branch, remote), `Ahora estás en ${remote ? branch.split("/").slice(1).join("/") : branch}`, { label: "Cambiando de rama…" });
+    run(() => api.checkout(path, branch, remote), t("repo.nowOn", { branch: remote ? branch.split("/").slice(1).join("/") : branch }), { label: t("repo.switching") });
 
   const stash = async () => {
-    if (!wipFiles) return ui.toast("No hay cambios que guardar");
+    if (!wipFiles) return ui.toast(t("repo.nothingToStash"));
     const v = await ui.prompt({
-      title: "Guardar cambios en un stash",
+      title: t("repo.stashTitle"),
       fields: [
-        { name: "message", label: "Mensaje (opcional)" },
-        { name: "untracked", label: "Incluir archivos nuevos sin seguimiento", checkbox: true, value: "true" },
+        { name: "message", label: t("repo.optionalMessage") },
+        { name: "untracked", label: t("repo.stashUntracked"), checkbox: true, value: "true" },
       ],
-      confirm: "Guardar stash",
+      confirm: t("repo.saveStash"),
     });
-    if (v) run(() => api.stashSave(path, v.message || null, v.untracked === "true"), "Cambios guardados en un stash");
+    if (v) run(() => api.stashSave(path, v.message || null, v.untracked === "true"), t("repo.stashed"));
   };
 
   /** Throw away the unstaged changes of these entries, after asking. */
@@ -432,33 +516,35 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     const subs = entries.filter((e) => e.submodule);
     const loose = submodules.filter((s) => s.looseCommits > 0 && subs.some((e) => e.path === s.path));
     const [only] = entries;
+    const back = await api.canRestore(path, entries.map((e) => e.path)).catch(() => false);
     const ok = await ui.confirm({
-      title: entries.length === 1 ? "¿Descartar los cambios?" : `¿Descartar los cambios de ${entries.length} archivos?`,
+      title: t("repo.discardAsk", { n: entries.length }),
       message: (
         <>
           {entries.length > 1 ? (
-            <>Se perderán los cambios sin preparar. Los archivos nuevos se borran. </>
+            t("repo.discardMany")
           ) : only.submodule ? (
-            <>El submódulo <code>{only.path}</code> volverá al commit <code>{only.submodule.from?.slice(0, 7)}</code>. Se pierden los cambios y los archivos nuevos que tenga dentro. </>
+            tx("repo.discardSubmodule", { path: <code>{only.path}</code>, sha: <code>{only.submodule.from?.slice(0, 7)}</code> })
           ) : (
-            <>Se perderán los cambios sin preparar de <code>{only.path}</code>. Los archivos nuevos se borran. </>
+            tx("repo.discardOne", { path: <code>{only.path}</code> })
           )}
-          {entries.length > 1 && subs.length > 0 && <>Los submódulos vuelven a su commit registrado y pierden lo que tengan dentro. </>}
+          {entries.length > 1 && subs.length > 0 && <> {t("repo.discardSubmodules")}</>}
           {loose.map((s) => (
-            <span key={s.path}><strong>{s.path} tiene {plural(s.looseCommits, "commit", "commits")} sin rama</strong>: crea una rama dentro si quieres conservarlos. </span>
+            <span key={s.path}> <strong>{t("repo.looseCommits", { n: s.looseCommits, path: s.path })}</strong></span>
           ))}
-          No se puede deshacer.
+          {" "}
+          {back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}
         </>
       ),
-      confirm: "Descartar",
+      confirm: t("repo.discard"),
       danger: true,
     });
-    return ok && run(() => api.discard(path, entries.map((e) => e.path)), "Cambios descartados");
+    return ok && run(() => api.discard(path, entries.map((e) => e.path)), t("repo.discarded"));
   };
 
   // --- Submodules ----------------------------------------------------------
   const downloadSubmodules = (files: string[]) =>
-    run(() => api.submoduleUpdate(path, files), files.length === 1 ? `Submódulo ${files[0]} descargado` : "Submódulos descargados", { label: "Descargando submódulos…" });
+    run(() => api.submoduleUpdate(path, files), files.length === 1 ? t("repo.submoduleDownloaded", { name: files[0] }) : t("repo.submodulesDownloaded"), { label: t("repo.downloadingSubmodules") });
 
   const openSubmodule = (s: SubmoduleInfo) => {
     if (s.state === "missing") downloadSubmodules([s.path]);
@@ -469,43 +555,43 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const canLeave = async (s: SubmoduleInfo) =>
     s.looseCommits === 0 ||
     ui.confirm({
-      title: "El submódulo tiene commits sin rama",
-      message: <><code>{s.path}</code> tiene {plural(s.looseCommits, "commit que no está", "commits que no están")} en ninguna rama. Si lo mueves, será difícil recuperarlos. Para conservarlos, ábrelo y crea una rama.</>,
-      confirm: "Mover igualmente",
+      title: t("repo.looseTitle"),
+      message: tx("repo.looseText", { n: s.looseCommits, path: <code>{s.path}</code> }),
+      confirm: t("repo.moveAnyway"),
       danger: true,
     });
 
   const addSubmodule = async () => {
     const v = await ui.prompt({
-      title: "Añadir submódulo",
-      message: "Otro repositorio dentro de este, fijado en un commit concreto.",
+      title: t("repo.addSubmodule"),
+      message: t("repo.addSubmoduleText"),
       fields: [
-        { name: "url", label: "URL del repositorio", placeholder: "https://github.com/usuario/repo.git", mono: true },
-        { name: "dest", label: "Carpeta (opcional: por defecto, el nombre del repositorio)", placeholder: "vendor/repo", mono: true },
-        { name: "branch", label: "Rama que seguir (opcional)" },
+        { name: "url", label: t("repo.repoUrl"), placeholder: t("repo.urlExample"), mono: true },
+        { name: "dest", label: t("repo.submoduleFolder"), placeholder: "vendor/repo", mono: true },
+        { name: "branch", label: t("repo.submoduleBranch") },
       ],
-      confirm: "Añadir",
+      confirm: t("repo.add"),
     });
     if (!v?.url.trim()) return;
     const dest = v.dest.trim() || repoNameFromUrl(v.url);
-    run(() => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null), `Submódulo ${dest} añadido: haz un commit para guardarlo`, { label: "Descargando el submódulo…" });
+    run(() => api.submoduleAdd(path, v.url.trim(), dest, v.branch.trim() || null), t("repo.submoduleAdded", { name: dest }), { label: t("repo.downloadingSubmodule") });
   };
 
   const removeSubmodule = async (s: SubmoduleInfo) => {
     const ok = await ui.confirm({
-      title: `¿Quitar el submódulo ${s.path}?`,
+      title: t("repo.removeSubmoduleAsk", { name: s.path }),
       message: (
         <>
-          Se borra su carpeta y su entrada en <code>.gitmodules</code>. Queda preparado para tu próximo commit; su repositorio remoto no cambia.
-          {s.dirty && <strong> Tiene cambios sin confirmar dentro, que se perderán.</strong>}
-          {s.looseCommits > 0 && <strong> Tiene {plural(s.looseCommits, "commit", "commits")} sin rama.</strong>}
+          {tx("repo.removeSubmoduleText", { file: <code>.gitmodules</code> })}
+          {s.dirty && <strong> {t("repo.removeSubmoduleDirty")}</strong>}
+          {s.looseCommits > 0 && <strong> {t("repo.removeSubmoduleLoose", { n: s.looseCommits })}</strong>}
         </>
       ),
-      confirm: "Quitar",
+      confirm: t("repo.remove"),
       danger: true,
     });
     // Forced only for what the message mentioned: git refuses if something else changed meanwhile.
-    if (ok) run(() => api.submoduleRemove(path, s.path, s.dirty || s.state === "moved"), `Submódulo ${s.path} quitado: haz un commit para guardarlo`);
+    if (ok) run(() => api.submoduleRemove(path, s.path, s.dirty || s.state === "moved"), t("repo.submoduleRemoved", { name: s.path }));
   };
 
   const submoduleMenu = (e: React.MouseEvent, s: SubmoduleInfo) => {
@@ -513,11 +599,11 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     const changed = status?.unstaged.some((x) => x.path === s.path) ?? false;
     ui.menu(e, [
       s.state === "missing"
-        ? { label: "Descargar", icon: "download", disabled: !s.url, onClick: () => downloadSubmodules([s.path]) }
-        : { label: "Abrir en una pestaña", icon: "external-link", onClick: () => openSubmodule(s) },
-      ...(missing.length > 1 ? [{ label: `Descargar los ${missing.length} que faltan`, onClick: () => downloadSubmodules(missing.map((x) => x.path)) }] : []),
+        ? { label: t("repo.download"), icon: "download", disabled: !s.url, onClick: () => downloadSubmodules([s.path]) }
+        : { label: t("repo.openInTab"), icon: "external-link", onClick: () => openSubmodule(s) },
+      ...(missing.length > 1 ? [{ label: t("repo.downloadMissing", { count: missing.length }), onClick: () => downloadSubmodules(missing.map((x) => x.path)) }] : []),
       {
-        label: "Ver cambios",
+        label: t("repo.viewChanges"),
         disabled: !changed,
         onClick: () => {
           setSelected(WIP);
@@ -526,49 +612,48 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       },
       "-",
       {
-        label: "Volver al commit registrado",
+        label: t("repo.backToRecorded"),
         hint: s.recorded?.slice(0, 7),
         disabled: s.state !== "moved" || !s.url,
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleUpdate(path, [s.path]), `${s.path} vuelve a ${s.recorded?.slice(0, 7)}`, { label: "Actualizando submódulo…" });
+          if (await canLeave(s)) run(() => api.submoduleUpdate(path, [s.path]), t("repo.submoduleBack", { name: s.path, sha: s.recorded?.slice(0, 7) ?? "" }), { label: t("repo.updatingSubmodule") });
         },
       },
       {
-        label: "Actualizar a lo último de su remoto",
+        label: t("repo.updateToLatest"),
         disabled: !s.url || s.state === "conflicted",
         onClick: async () => {
-          if (await canLeave(s)) run(() => api.submoduleLatest(path, s.path), `${s.path} está en lo último de su remoto`, { label: "Actualizando submódulo…" });
+          if (await canLeave(s)) run(() => api.submoduleLatest(path, s.path), t("repo.submoduleLatest", { name: s.path }), { label: t("repo.updatingSubmodule") });
         },
       },
       "-",
-      { label: "Mostrar en la carpeta", icon: "folder-open", onClick: () => revealFile(s.path) },
-      { label: "Copiar ruta", icon: "copy", onClick: () => navigator.clipboard.writeText(s.path) },
-      ...(s.url ? [{ label: "Copiar URL", onClick: () => navigator.clipboard.writeText(s.url!) }] : []),
+      { label: t("repo.showInFolder"), icon: "folder-open", onClick: () => revealFile(s.path) },
+      { label: t("repo.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(s.path) },
+      ...(s.url ? [{ label: t("repo.copyUrl"), onClick: () => navigator.clipboard.writeText(s.url!) }] : []),
       "-",
-      { label: "Añadir otro submódulo…", icon: "plus", onClick: addSubmodule },
-      { label: "Quitar…", icon: "trash-2", danger: true, disabled: s.state === "conflicted", onClick: () => removeSubmodule(s) },
+      { label: t("repo.addAnotherSubmodule"), icon: "plus", onClick: addSubmodule },
+      { label: t("repo.removeMenu"), icon: "trash-2", danger: true, disabled: s.state === "conflicted", onClick: () => removeSubmodule(s) },
     ]);
   };
 
   const deleteBranch = async (b: BranchInfo) => {
-    const ok = await ui.confirm({ title: `¿Eliminar la rama ${b.name}?`, message: "Solo se borra la rama local.", confirm: "Eliminar", danger: true });
+    const ok = await ui.confirm({ title: t("repo.deleteBranchAsk", { name: b.name }), message: t("repo.onlyLocalBranch"), confirm: t("repo.delete"), danger: true });
     if (!ok) return;
     try {
       await api.deleteBranch(path, b.name, false);
-      ui.toast(`Rama ${b.name} eliminada`, "success");
+      ui.toast(t("repo.branchDeleted", { name: b.name }), "success", { actions: undoAction(await readUndo()) });
     } catch (e) {
-      const msg = String(e);
-      if (/not fully merged|no está fusionad/i.test(msg)) {
+      if (e instanceof CommandError && e.code === "branchNotMerged") {
         const force = await ui.confirm({
-          title: "La rama tiene commits sin fusionar",
-          message: `Si eliminas ${b.name}, sus commits que no están en otra rama se perderán.`,
-          confirm: "Eliminar igualmente",
+          title: t("repo.unmergedTitle"),
+          message: t("repo.unmergedText", { name: b.name }),
+          confirm: t("repo.deleteAnyway"),
           danger: true,
         });
-        if (force) await run(() => api.deleteBranch(path, b.name, true), `Rama ${b.name} eliminada`);
+        if (force) await run(() => api.deleteBranch(path, b.name, true), t("repo.branchDeleted", { name: b.name }));
         return;
       }
-      ui.toast(`No se ha podido eliminar ${b.name}`, "error", errorToast(msg));
+      ui.toast(t("repo.branchNotDeleted", { name: b.name }), "error", errorToast(e));
     }
     load();
   };
@@ -576,36 +661,47 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const branchMenu = (e: React.MouseEvent, b: BranchInfo, remote: boolean): void => {
     const isHead = !remote && b.isHead;
     const items: MenuEntry[] = [
-      { label: remote ? "Traer como rama local (checkout)" : "Checkout", icon: "square-check", hint: "doble clic", disabled: isHead, onClick: () => checkout(b.name, remote) },
+      { label: remote ? t("repo.checkoutRemote") : t("repo.checkout"), icon: "square-check", hint: t("repo.doubleClick"), disabled: isHead, onClick: () => checkout(b.name, remote) },
       "-",
-      { label: `Merge de ${b.name} en ${headName}`, icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), "Merge hecho", { label: "Haciendo merge…" }) },
-      { label: `Rebase de ${headName} sobre ${b.name}`, icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), "Rebase hecho", { label: "Haciendo rebase…" }) },
+      { label: t("repo.mergeInto", { from: b.name, into: headName }), icon: "git-merge", disabled: isHead || !info?.head, onClick: () => run(() => api.merge(path, b.name, false), t("repo.merged"), { label: t("repo.merging") }) },
+      { label: t("repo.rebaseOnto", { branch: headName, onto: b.name }), icon: "list", disabled: isHead || !info?.head, onClick: () => run(() => api.rebase(path, b.name), t("repo.rebased"), { label: t("repo.rebasing") }) },
       "-",
-      { label: "Crear rama desde aquí…", icon: "git-branch", onClick: () => newBranch(b.name, b.name) },
+      { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(b.name, b.name) },
     ];
     if (!remote) {
       items.push({
-        label: "Renombrar…",
+        label: t("repo.rename"),
         onClick: async () => {
-          const v = await ui.prompt({ title: "Renombrar rama", fields: [{ name: "name", label: "Nuevo nombre", value: b.name, mono: true, validate: badBranchName }], confirm: "Renombrar" });
-          if (v?.name.trim() && v.name.trim() !== b.name) run(() => api.renameBranch(path, b.name, v.name.trim()), "Rama renombrada");
+          const v = await ui.prompt({ title: t("repo.renameTitle"), fields: [{ name: "name", label: t("repo.newName"), value: b.name, mono: true, validate: badBranchName }], confirm: t("repo.renameConfirm") });
+          if (v?.name.trim() && v.name.trim() !== b.name) run(() => api.renameBranch(path, b.name, v.name.trim()), t("repo.branchRenamed"));
         },
       });
       if (isHead) items.push({ label: "Push", icon: "arrow-up-from-line", onClick: () => push(false) });
     }
-    items.push("-", { label: "Copiar nombre", icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
+    const page = remote ? null : requestOf(b);
+    if (page) {
+      items.push({
+        label: t(page.service === "gitlab" ? "repo.newMergeRequest" : "repo.newPullRequest"),
+        icon: "git-pull-request",
+        // Only the current branch can be pushed from here.
+        hint: !b.upstream && !b.isHead ? t("repo.notPushed") : undefined,
+        disabled: !b.upstream && !b.isHead,
+        onClick: () => createRequest(b),
+      });
+    }
+    items.push("-", { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(b.name) }, "-");
     if (remote) {
       items.push({
-        label: "Eliminar del remoto…",
+        label: t("repo.deleteFromRemote"),
         icon: "trash-2",
         danger: true,
         onClick: async () => {
-          const ok = await ui.confirm({ title: `¿Eliminar ${b.name} del remoto?`, message: "La rama se borrará en el servidor para todo el mundo.", confirm: "Eliminar", danger: true });
-          if (ok) run(() => api.deleteRemoteBranch(path, b.name), `${b.name} eliminada del remoto`, { label: "Eliminando…" });
+          const ok = await ui.confirm({ title: t("repo.deleteRemoteAsk", { name: b.name }), message: t("repo.deleteRemoteText"), confirm: t("repo.delete"), danger: true });
+          if (ok) run(() => api.deleteRemoteBranch(path, b.name), t("repo.remoteDeleted", { name: b.name }), { label: t("repo.deleting") });
         },
       });
     } else {
-      items.push({ label: "Eliminar…", icon: "trash-2", danger: true, disabled: isHead, onClick: () => deleteBranch(b) });
+      items.push({ label: t("repo.deleteMenu"), icon: "trash-2", danger: true, disabled: isHead, onClick: () => deleteBranch(b) });
     }
     ui.menu(e, items);
   };
@@ -613,17 +709,17 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const tagMenu = (e: React.MouseEvent, tag: string) => {
     const remote = info?.remotes.includes("origin") ? "origin" : info?.remotes[0];
     ui.menu(e, [
-      { label: remote ? `Subir a ${remote}` : "Subir (no hay remotos)", disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), `Etiqueta ${tag} subida`, { label: "Subiendo…" }) },
-      { label: "Crear rama desde aquí…", icon: "git-branch", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
-      { label: "Copiar nombre", icon: "copy", onClick: () => navigator.clipboard.writeText(tag) },
+      { label: remote ? t("repo.pushTag", { remote }) : t("repo.pushTagNoRemote"), disabled: !remote, onClick: () => remote && run(() => api.pushTag(path, remote, tag), t("repo.tagPushed", { name: tag }), { label: t("repo.pushing") }) },
+      { label: t("repo.branchFromHere"), icon: "git-branch", onClick: () => newBranch(`refs/tags/${tag}`, tag) },
+      { label: t("repo.copyName"), icon: "copy", onClick: () => navigator.clipboard.writeText(tag) },
       "-",
       {
-        label: "Eliminar etiqueta…",
+        label: t("repo.deleteTagMenu"),
         icon: "trash-2",
         danger: true,
         onClick: async () => {
-          const ok = await ui.confirm({ title: `¿Eliminar la etiqueta ${tag}?`, message: "Solo se borra en local.", confirm: "Eliminar", danger: true });
-          if (ok) run(() => api.deleteTag(path, tag), `Etiqueta ${tag} eliminada`);
+          const ok = await ui.confirm({ title: t("repo.deleteTagAsk", { name: tag }), message: t("repo.onlyLocal"), confirm: t("repo.delete"), danger: true });
+          if (ok) run(() => api.deleteTag(path, tag), t("repo.tagDeleted", { name: tag }));
         },
       },
     ]);
@@ -631,44 +727,44 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const stashMenu = (e: React.MouseEvent, s: StashEntry) =>
     ui.menu(e, [
-      { label: "Aplicar", icon: "archive-restore", onClick: () => run(() => api.stashAction(path, "apply", s.index), "Stash aplicado") },
-      { label: "Aplicar y borrar (pop)", onClick: () => run(() => api.stashAction(path, "pop", s.index), "Stash aplicado y borrado") },
+      { label: t("repo.apply"), icon: "archive-restore", onClick: () => run(() => api.stashAction(path, "apply", s.index), t("repo.stashApplied")) },
+      { label: t("repo.pop"), onClick: () => run(() => api.stashAction(path, "pop", s.index), t("repo.stashPopped")) },
       "-",
       {
-        label: "Borrar…",
+        label: t("repo.dropMenu"),
         icon: "trash-2",
         danger: true,
         onClick: async () => {
-          const ok = await ui.confirm({ title: "¿Borrar este stash?", message: s.message, confirm: "Borrar", danger: true });
-          if (ok) run(() => api.stashAction(path, "drop", s.index), "Stash borrado");
+          const ok = await ui.confirm({ title: t("repo.dropAsk"), message: s.message, confirm: t("repo.drop"), danger: true });
+          if (ok) run(() => api.stashAction(path, "drop", s.index), t("repo.stashDropped"));
         },
       },
     ]);
 
   const addRemote = async () => {
     const v = await ui.prompt({
-      title: "Añadir remoto",
+      title: t("repo.addRemote"),
       fields: [
-        { name: "name", label: "Nombre", value: info?.remotes.length ? "" : "origin" },
-        { name: "url", label: "URL", placeholder: "https://github.com/usuario/repo.git", mono: true },
+        { name: "name", label: t("repo.name"), value: info?.remotes.length ? "" : "origin" },
+        { name: "url", label: "URL", placeholder: t("repo.urlExample"), mono: true },
       ],
-      confirm: "Añadir",
+      confirm: t("repo.add"),
     });
-    if (v?.name.trim() && v.url.trim()) run(() => api.addRemote(path, v.name.trim(), v.url.trim()), "Remoto añadido");
+    if (v?.name.trim() && v.url.trim()) run(() => api.addRemote(path, v.name.trim(), v.url.trim()), t("repo.remoteAdded"));
   };
 
   const remoteMenu = (e: React.MouseEvent, remote: string) =>
     ui.menu(e, [
       { label: "Fetch", icon: "rotate-cw", onClick: () => doFetch() },
-      { label: "Añadir otro remoto…", icon: "plus", onClick: addRemote },
+      { label: t("repo.addAnotherRemote"), icon: "plus", onClick: addRemote },
       "-",
       {
-        label: `Quitar ${remote}…`,
+        label: t("repo.removeNamed", { name: remote }),
         icon: "trash-2",
         danger: true,
         onClick: async () => {
-          const ok = await ui.confirm({ title: `¿Quitar el remoto ${remote}?`, message: "Se quita de este repositorio; el servidor no cambia.", confirm: "Quitar", danger: true });
-          if (ok) run(() => api.removeRemote(path, remote), "Remoto quitado");
+          const ok = await ui.confirm({ title: t("repo.removeRemoteAsk", { name: remote }), message: t("repo.removeRemoteText"), confirm: t("repo.remove"), danger: true });
+          if (ok) run(() => api.removeRemote(path, remote), t("repo.remoteRemoved"));
         },
       },
     ]);
@@ -676,7 +772,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const webUrl = (sha: string) => {
     if (!info) return null;
     const i = Math.max(0, info.remotes.indexOf("origin"));
-    return info.remoteUrls[i] ? commitWebUrl(info.remoteUrls[i], sha) : null;
+    return info.remoteUrls[i] ? commitWebUrl(info.remoteUrls[i], sha, hosts) : null;
   };
 
   const commitMenu = (e: MenuPoint, c: { id: string; summary: string; parents?: string[] }) => {
@@ -686,66 +782,67 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     const url = webUrl(c.id);
     const host = url ? new URL(url).hostname.replace(/^www\./, "") : "";
     ui.menu(e, [
-      { label: "Checkout de este commit", icon: "square-check", hint: "HEAD separado", disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), `HEAD en ${short}`, { label: "Cambiando…" }) },
-      { label: "Crear rama aquí…", icon: "git-branch", onClick: () => newBranch(c.id, short) },
-      { label: "Crear etiqueta aquí…", icon: "tag", onClick: () => newTag(c.id) },
+      { label: t("repo.checkoutCommit"), icon: "square-check", hint: t("repo.detached"), disabled: isHead, onClick: () => run(() => api.checkoutCommit(path, c.id), t("repo.headAt", { sha: short }), { label: t("repo.switchingShort") }) },
+      { label: t("repo.branchHere"), icon: "git-branch", onClick: () => newBranch(c.id, short) },
+      { label: t("repo.tagHere"), icon: "tag", onClick: () => newTag(c.id) },
       "-",
       ...(isHead
         ? [
             {
-              label: "Deshacer este commit",
+              label: t("repo.undoCommit"),
               icon: "undo-2" as const,
-              hint: "conserva los cambios",
+              hint: t("repo.keepsChanges"),
               disabled: parents.length !== 1,
-              onClick: () => run(() => api.reset(path, "HEAD~1", "soft"), "Commit deshecho: sus cambios siguen preparados"),
+              onClick: () => run(() => api.reset(path, "HEAD~1", "soft"), t("repo.commitUndone")),
             },
           ]
         : []),
-      { label: `Cherry-pick en ${headName}`, icon: "git-commit", disabled: isHead, onClick: () => run(() => api.cherryPick(path, c.id), "Cherry-pick hecho", { label: "Haciendo cherry-pick…" }) },
-      { label: "Revertir este commit", icon: "undo-2", onClick: () => run(() => api.revert(path, c.id), "Commit revertido", { label: "Revirtiendo…" }) },
-      { label: "Rebase interactivo desde aquí…", icon: "list", hint: "reordena, edita, fusiona", disabled: isHead || !info?.head, onClick: () => setRebaseBase({ sha: c.id, label: short }) },
+      { label: t("repo.cherryPickInto", { branch: headName }), icon: "git-commit", disabled: isHead, onClick: () => run(() => api.cherryPick(path, c.id), t("repo.cherryPicked"), { label: t("repo.cherryPicking") }) },
+      { label: t("repo.revertCommit"), icon: "undo-2", onClick: () => run(() => api.revert(path, c.id), t("repo.reverted"), { label: t("repo.reverting") }) },
+      { label: t("repo.rebaseFromHere"), icon: "list", hint: t("repo.rebaseHint"), disabled: isHead || !info?.head, onClick: () => setRebaseBase({ sha: c.id, label: short }) },
       "-",
-      { heading: `Reset de ${headName} aquí` },
-      { label: "Soft", hint: "conserva los cambios preparados", disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "soft"), `Reset a ${short}`) },
-      { label: "Mixed", hint: "conserva los cambios sin preparar", disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "mixed"), `Reset a ${short}`) },
+      { heading: t("repo.resetHere", { branch: headName }) },
+      { label: "Soft", hint: t("repo.softHint"), disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "soft"), t("repo.resetTo", { sha: short })) },
+      { label: "Mixed", hint: t("repo.mixedHint"), disabled: isHead, onClick: () => run(() => api.reset(path, c.id, "mixed"), t("repo.resetTo", { sha: short })) },
       {
         label: "Hard…",
-        hint: "descarta los cambios",
+        hint: t("repo.hardHint"),
         danger: true,
         onClick: async () => {
           const ok = await ui.confirm({
-            title: "¿Reset hard?",
-            message: `${headName} apuntará a ${short} y se perderán los cambios sin confirmar. Los commits posteriores quedarán fuera de la rama.`,
-            confirm: "Hacer reset hard",
+            title: t("repo.resetHardAsk"),
+            message: t("repo.resetHardText", { branch: headName, sha: short }),
+            confirm: t("repo.resetHard"),
             danger: true,
           });
-          if (ok) run(() => api.reset(path, c.id, "hard"), `Reset a ${short}`);
+          if (ok) run(() => api.reset(path, c.id, "hard"), t("repo.resetTo", { sha: short }));
         },
       },
       "-",
-      ...(url ? [{ label: `Abrir en ${host}`, icon: "external-link" as const, onClick: () => openUrl(url) }] : []),
-      { label: "Copiar SHA", icon: "copy", onClick: () => navigator.clipboard.writeText(c.id) },
-      { label: "Copiar mensaje", onClick: () => navigator.clipboard.writeText(c.summary) },
+      ...(url ? [{ label: t("repo.openOn", { host }), icon: "external-link" as const, onClick: () => openUrl(url) }] : []),
+      { label: t("repo.copySha"), icon: "copy", onClick: () => navigator.clipboard.writeText(c.id) },
+      { label: t("repo.copyMessage"), onClick: () => navigator.clipboard.writeText(c.summary) },
     ]);
   };
 
   const fileMenu = (e: React.MouseEvent, file: string, submodule: boolean, extra: MenuEntry[] = []) =>
     ui.menu(e, [
       ...extra,
-      { label: "Historial del archivo", onClick: () => openFileView(file, "history") },
-      { label: "Blame", hint: "quién cambió cada línea", disabled: submodule, onClick: () => openFileView(file, "blame") },
-      { label: "Mostrar en la carpeta", icon: "folder-open", onClick: () => revealFile(file) },
-      { label: "Copiar ruta", icon: "copy", onClick: () => navigator.clipboard.writeText(file) },
+      { label: t("repo.fileHistory"), onClick: () => openFileView(file, "history") },
+      { label: "Blame", hint: t("repo.blameHint"), disabled: submodule, onClick: () => openFileView(file, "blame") },
+      { label: t("repo.showInFolder"), icon: "folder-open", onClick: () => revealFile(file) },
+      { label: t("repo.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(file) },
     ]);
 
   const openFileView = (file: string, tab: FileTab) => {
     setDiff(null);
+    setActivity(false);
     setFileView({ file, tab });
   };
 
   const revealFile = (file: string) => {
     if (!info) return;
-    revealItemInDir(`${info.path}/${file}`).catch((e) => ui.toast("No se ha podido abrir la carpeta", "error", errorToast(e)));
+    revealItemInDir(`${info.path}/${file}`).catch((e) => ui.toast(t("repo.folderFailed"), "error", errorToast(e)));
   };
 
   const refMenu = (e: React.MouseEvent, r: RefLabel) => {
@@ -757,11 +854,11 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const wipMenu = (e: React.MouseEvent) =>
     ui.menu(e, [
-      { label: "Preparar todo", icon: "plus", onClick: () => run(() => api.stageAll(path)) },
-      { label: "Guardar en un stash…", icon: "archive", onClick: stash },
+      { label: t("repo.stageAll"), icon: "plus", onClick: () => run(() => api.stageAll(path)) },
+      { label: t("repo.stashMenu"), icon: "archive", onClick: stash },
       "-",
       {
-        label: "Descartar todos los cambios…",
+        label: t("repo.discardAll"),
         icon: "undo-2",
         danger: true,
         onClick: () => discard(status?.unstaged.filter((x) => !x.submodule?.foreign) ?? []),
@@ -778,9 +875,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const push = async (force: boolean) => {
     if (force) {
       const ok = await ui.confirm({
-        title: "¿Push forzado?",
-        message: "Se reescribirá la rama remota con la tuya. Usa --force-with-lease: falla si alguien subió cambios que no tienes.",
-        confirm: "Push forzado",
+        title: t("repo.forcePushAsk"),
+        message: t("repo.forcePushText"),
+        confirm: t("repo.forcePush"),
         danger: true,
       });
       if (!ok) return;
@@ -806,10 +903,19 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onFetch={doFetch}
       onPull={() => doPull()}
       onPush={push}
+      request={request?.service ?? null}
+      onRequest={() => head && createRequest(head)}
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
-      onPop={() => run(() => api.stashAction(path, "pop", 0), "Stash aplicado")}
-      onRefresh={() => run(async () => {}, undefined, { label: "Actualizando…" })}
+      onPop={() => run(() => api.stashAction(path, "pop", 0), t("repo.stashApplied"))}
+      undo={undoInfo}
+      onUndo={() => undoInfo && undo(undoInfo)}
+      onActivity={() => {
+        setDiff(null);
+        setFileView(null);
+        setActivity(true);
+      }}
+      onRefresh={() => run(async () => {}, undefined, { label: t("repo.refreshing") })}
       searchRef={searchRef}
       query={query}
       onQuery={setQuery}
@@ -823,9 +929,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const layout = { "--side": `${sideWidth}px`, "--panel": `${panelWidth}px` } as CSSProperties;
   const columns = (
     <div className="history-head">
-      <span className="col-graph">Mensaje</span>
-      <span className="col-author">Autor</span>
-      <span className="col-time">Fecha</span>
+      <span className="col-graph">{t("repo.colMessage")}</span>
+      <span className="col-author">{t("repo.colAuthor")}</span>
+      <span className="col-time">{t("repo.colDate")}</span>
       <span className="col-sha">SHA</span>
     </div>
   );
@@ -836,9 +942,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       <div className="repo-wrap">
         {toolbar}
         {failed ? (
-          <ErrorState title="No se ha podido abrir el repositorio" message={error} onRetry={() => load()} />
+          <ErrorState title={t("repo.openFailed")} message={error} onRetry={() => load()} />
         ) : (
-          <div className="repo-view" style={layout} role="status" aria-label="Leyendo el repositorio…">
+          <div className="repo-view" style={layout} role="status" aria-label={t("repo.reading")}>
             <SidebarSkeleton />
             <span />
             <main className="history">
@@ -865,6 +971,20 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   }
 
   const empty = log.commits.length === 0;
+  // Uncommitted changes are what you most likely came for, until you choose a commit.
+  const showChanges = empty || (wipFiles > 0 && (selected === null || selected === WIP));
+  const editable = ({ source, file }: DiffTarget) =>
+    source !== "commit" && wholeFile !== file && status.conflicted.some((e) => e.path === file && e.gone === null) && !submodules.some((s) => s.path === file);
+  const openNextConflict = (after: string) => {
+    const rest = status.conflicted.filter((e) => e.path !== after);
+    const next = rest.find((e) => e.path > after) ?? rest[0];
+    setDiff(next ? { source: "unstaged", file: next.path } : null);
+  };
+  /** Settle a conflicted file at once: with one side, or as it is on disk. */
+  const settleFile = async (file: string, action: "stage" | "ours" | "theirs") => {
+    const done = await run(() => (action === "stage" ? api.stage(path, [file]) : api.resolve(path, file, action)), t("repo.conflictResolved"));
+    if (done) openNextConflict(file);
+  };
   const canOpen = (file: string) =>
     submodules.some((s) => s.path === file && s.state !== "missing") || status.unstaged.some((e) => e.path === file && e.submodule?.foreign);
 
@@ -875,20 +995,25 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       {status.state !== "clean" && (
         <div className="state-banner" role="status">
           <Icon name="triangle-alert" />
-          <strong>{STATE_TEXT[status.state] ?? status.state}</strong>
+          <strong>{STATE_TEXT[status.state] ? t(STATE_TEXT[status.state]) : status.state}</strong>
           <span>
             {status.conflicted.length > 0
-              ? `${plural(status.conflicted.length, "archivo", "archivos")} en conflicto. Resuélvelos en Cambios sin confirmar.`
-              : "Sin conflictos: puedes continuar."}
+              ? t("repo.conflicts", { n: status.conflicted.length })
+              : status.state === "merge"
+                ? t("repo.mergeReady")
+                : t("repo.noConflicts")}
           </span>
           <span className="spacer" />
           {(status.state === "rebase" || status.state === "cherry-pick") && (
-            <Button small onClick={() => run(() => api.sequence(path, "skip"), "Commit saltado")}>Saltar commit</Button>
+            <Button small onClick={() => run(() => api.sequence(path, "skip"), t("repo.commitSkipped"))}>{t("repo.skipCommit")}</Button>
           )}
-          <Button small onClick={() => run(() => api.sequence(path, "abort"), "Operación cancelada")}>Abortar</Button>
-          <Button small variant="primary" disabled={status.conflicted.length > 0} onClick={() => run(() => api.sequence(path, "continue"), "Operación completada")}>
-            Continuar
-          </Button>
+          <Button small onClick={() => run(() => api.sequence(path, "abort"), t("repo.aborted"))}>{t("repo.abort")}</Button>
+          {/* A merge ends with a commit, and the panel has that button already. */}
+          {status.state !== "merge" && (
+            <Button small variant="primary" disabled={status.conflicted.length > 0} onClick={() => run(() => api.sequence(path, "continue"), t("repo.completed"))}>
+              {t("repo.continue")}
+            </Button>
+          )}
         </div>
       )}
 
@@ -905,40 +1030,46 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           onTagMenu={tagMenu}
           onStashMenu={stashMenu}
           onRemoteMenu={remoteMenu}
-          onNewBranch={() => newBranch(null, headName)}
           onAddRemote={addRemote}
-          onStash={stash}
           onSubmoduleOpen={openSubmodule}
           onSubmoduleMenu={submoduleMenu}
           onAddSubmodule={addSubmodule}
         />
         <Resizer value={sideWidth} onChange={setSideWidth} min={180} max={420} />
         <main className="history">
-          {diff ? (
+          {diff && editable(diff) ? (
+            <Suspense fallback={<SkeletonLines widths={["45%", "70%", "60%", "85%"]} />}>
+              <ConflictEditor
+                key={diff.file}
+                repo={info.path}
+                file={diff.file}
+                state={status.state}
+                onClose={() => setDiff(null)}
+                onWholeFile={() => setWholeFile(diff.file)}
+                onFileAction={(action) => settleFile(diff.file, action)}
+                onSaved={() => {
+                  openNextConflict(diff.file);
+                  load();
+                }}
+              />
+            </Suspense>
+          ) : diff ? (
             <DiffView
               repo={info.path}
               target={diff}
               state={status.state}
               version={version}
               onClose={() => setDiff(null)}
-              onHunk={(i, action) => {
-                if (action === "discard") {
-                  ui.confirm({ title: "¿Descartar este bloque?", message: "Los cambios de este bloque se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }).then(
-                    (ok) => {
-                      if (ok) run(() => api.applyHunk(path, diff.file, i, action));
-                    },
-                  );
-                } else run(() => api.applyHunk(path, diff.file, i, action));
+              onApply={async (picks, action, lines) => {
+                const what = lines === null ? t("repo.discardHunkAsk") : t("repo.discardLinesAsk", { n: lines });
+                const discarding = action === "discard";
+                if (discarding && !(await ui.confirm({ title: what, message: (await api.canRestore(path, [diff.file]).catch(() => false)) ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>, confirm: t("repo.discard"), danger: true }))) return;
+                run(() => api.applyLines(path, diff.file, picks, action), discarding ? t("repo.discarded") : undefined);
               }}
               onFileView={(tab) => openFileView(diff.file, tab)}
               onReveal={() => revealFile(diff.file)}
               onOpenSubmodule={canOpen(diff.file) ? () => onOpenRepo(`${info.path}/${diff.file}`) : undefined}
-              onFileAction={(action) => {
-                if (action === "ours" || action === "theirs") run(() => api.resolve(path, diff.file, action), "Conflicto resuelto").then(() => setDiff(null));
-                if (action === "stage") run(() => api.stage(path, [diff.file])).then(() => setDiff({ ...diff, source: "staged" }));
-                if (action === "unstage") run(() => api.unstage(path, [diff.file])).then(() => setDiff({ ...diff, source: "unstaged" }));
-                if (action === "discard") discard(status.unstaged.filter((e) => e.path === diff.file)).then((done) => done && setDiff(null));
-              }}
+              onFileAction={(action) => settleFile(diff.file, action)}
             />
           ) : fileView ? (
             <FileView
@@ -957,9 +1088,28 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 pick(id);
               }}
             />
+          ) : activity ? (
+            <ActivityView
+              repo={info.path}
+              version={version}
+              onClose={() => setActivity(false)}
+              onPick={(id) => {
+                setActivity(false);
+                pick(id);
+              }}
+              onBranchHere={(e) => newBranch(e.id, e.shortId)}
+              onReturn={async (e) => {
+                const ok = await ui.confirm({
+                  title: t("repo.returnAsk", { sha: e.shortId }),
+                  message: tx("repo.returnText", { branch: headName, commit: <code>{e.summary}</code> }),
+                  confirm: t("repo.return"),
+                });
+                if (ok) run(() => api.reset(path, e.id, "keep"), t("repo.returned", { branch: headName, sha: e.shortId }));
+              }}
+            />
           ) : empty && wipFiles === 0 ? (
             <EmptyState
-              title="Todavía no hay commits"
+              title={t("repo.noCommits")}
               art={
                 <svg width="220" height="70" viewBox="0 0 220 70" fill="none" strokeLinecap="round" aria-hidden="true">
                   <path d="M20 35H200" stroke="var(--line2)" strokeWidth="5" strokeDasharray="2 12" />
@@ -968,7 +1118,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 </svg>
               }
             >
-              Crea o copia archivos en la carpeta del repositorio. Aparecerán en Cambios sin confirmar y podrás hacer el primer commit.
+              {t("repo.noCommitsText")}
             </EmptyState>
           ) : (
             <>
@@ -979,7 +1129,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 headName={info.head}
                 fresh={fresh}
                 wip={wipFiles > 0 ? { files: wipFiles, conflicts: status.conflicted.length } : null}
-                selected={selected}
+                selected={selected ?? (showChanges ? WIP : null)}
                 onSelect={select}
                 reveal={reveal}
                 matches={matchSet}
@@ -989,12 +1139,12 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                 onActivate={activate}
                 key={path}
               />
-              {log.truncated && <div className="history-foot">Se muestran los {log.commits.length.toLocaleString("es")} commits más recientes.</div>}
+              {log.truncated && <div className="history-foot">{t("repo.truncated", { count: log.commits.length })}</div>}
             </>
           )}
         </main>
         <Resizer value={panelWidth} onChange={setPanelWidth} min={280} max={640} invert />
-        {(selected === WIP && wipFiles > 0) || empty ? (
+        {showChanges ? (
           <WorkingPanel repo={info.path} status={status} submodules={submodules} openDiff={diff} onOpenFile={setDiff} run={run} onFileView={openFileView} onDiscard={discard} />
         ) : selected && selected !== WIP ? (
           <CommitPanel
@@ -1003,7 +1153,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
             onPick={pick}
             activeFile={diff?.source === "commit" ? diff.file : null}
             onOpenFile={(file) => setDiff({ source: "commit", file, commit: selected })}
-            onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: "Ver cambios", onClick: () => setDiff({ source: "commit", file: f.path, commit: selected }) }, "-"])}
+            onFileMenu={(e, f) => fileMenu(e, f.path, f.submodule, [{ label: t("repo.viewChanges"), onClick: () => setDiff({ source: "commit", file: f.path, commit: selected }) }, "-"])}
             onMenu={(e) => {
               const c = log.commits.find((x) => x.id === selected);
               commitMenu(below(e.currentTarget, "right"), c ?? { id: selected, summary: "" });
@@ -1019,9 +1169,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
                   <circle cx="86" cy="22" r="8" stroke="var(--acc)" />
                 </svg>
               }
-              action={wipFiles > 0 && <Button variant="primary" onClick={() => select(WIP)}>Ver cambios y hacer commit</Button>}
             >
-              {wipFiles > 0 ? `Tienes ${plural(wipFiles, "archivo cambiado", "archivos cambiados")}.` : "Elige un commit para ver sus cambios."}
+              {t("repo.chooseCommit")}
             </EmptyState>
           </aside>
         )}
@@ -1035,7 +1184,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           onDone={(ok, message, follow) => {
             setRebaseBase(null);
             if (ok) ui.toast(message, "success");
-            else ui.toast("El rebase no ha terminado", "error", errorToast(message));
+            else ui.toast(t("repo.rebaseStopped"), "error", errorToast(message));
             if (follow) noteSubmodules(follow);
             load();
           }}

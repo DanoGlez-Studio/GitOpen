@@ -2,6 +2,7 @@
 // Dialogs, menus and toasts are reached through useUI().
 
 import { ButtonHTMLAttributes, createContext, CSSProperties, ReactNode, RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Key, t } from "../i18n";
 import { Icon, IconName } from "./icons";
 
 // --- Types -------------------------------------------------------------------
@@ -20,6 +21,8 @@ export interface ToastOptions {
   /** Git's own message, shown as code. */
   detail?: string;
   actions?: ToastAction[];
+  /** Stays until dismissed, as errors and warnings do. */
+  stays?: boolean;
 }
 
 export interface Field {
@@ -248,22 +251,22 @@ export function UIProvider({ children }: { children: ReactNode }) {
 
 const TOAST_ICON: Record<ToastKind, IconName> = { info: "info", success: "check", warn: "triangle-alert", error: "alert" };
 
-function ToastCard({ toast: t, onClose }: { toast: Toast; onClose: (id: number) => void }) {
+function ToastCard({ toast, onClose }: { toast: Toast; onClose: (id: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useExit(ref);
   // Errors and warnings stay until dismissed: they are often worth reading in full.
-  const stays = t.kind === "error" || t.kind === "warn";
-  const close = () => onClose(t.id);
+  const stays = toast.stays || toast.kind === "error" || toast.kind === "warn";
+  const close = () => onClose(toast.id);
   return (
-    <div ref={ref} className={`toast ${t.kind}`} role={stays ? "alert" : "status"}>
-      <span className="toast-icon"><Icon name={TOAST_ICON[t.kind]} size={12} /></span>
+    <div ref={ref} className={`toast ${toast.kind}`} role={stays ? "alert" : "status"}>
+      <span className="toast-icon"><Icon name={TOAST_ICON[toast.kind]} size={12} /></span>
       <div className="toast-text">
-        <strong>{t.title}</strong>
-        {t.text && <span>{t.text}</span>}
-        {t.detail && <pre className="error-block">{t.detail}</pre>}
-        {(t.actions?.length || t.detail) && (
+        <strong>{toast.title}</strong>
+        {toast.text && <span>{toast.text}</span>}
+        {toast.detail && <pre className="error-block">{toast.detail}</pre>}
+        {(toast.actions?.length || toast.detail) && (
           <div className="toast-actions">
-            {t.actions?.map((a) => (
+            {toast.actions?.map((a) => (
               <Button
                 key={a.label}
                 small
@@ -276,11 +279,11 @@ function ToastCard({ toast: t, onClose }: { toast: Toast; onClose: (id: number) 
                 {a.label}
               </Button>
             ))}
-            {t.detail && <Button small onClick={() => navigator.clipboard.writeText(t.detail!)}>Copiar error</Button>}
+            {toast.detail && <Button small onClick={() => navigator.clipboard.writeText(toast.detail!)}>{t("app.copyError")}</Button>}
           </div>
         )}
       </div>
-      <IconButton icon="x" label="Cerrar aviso" size={22} iconSize={13} onClick={close} />
+      <IconButton icon="x" label={t("app.dismiss")} size={22} iconSize={13} onClick={close} />
       {/* The line is also the timer: hovering the toast pauses both. */}
       {!stays && <span className="toast-life" onAnimationEnd={close} />}
     </div>
@@ -342,7 +345,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   return (
     <IconButton
       icon={copied ? "check" : "copy"}
-      label={copied ? "Copiado" : label}
+      label={copied ? t("app.copied") : label}
       size={24}
       iconSize={13}
       className={copied ? "copied" : undefined}
@@ -460,7 +463,7 @@ export function Modal({ title, subtitle, children, onClose, width = 460, danger 
             <h3 id={titleId}>{title}</h3>
             {subtitle && <div className="hint">{subtitle}</div>}
           </div>
-          {!danger && <IconButton icon="x" label="Cerrar" onClick={onClose} />}
+          {!danger && <IconButton icon="x" label={t("app.close")} onClick={onClose} />}
         </div>
         {children}
       </div>
@@ -509,9 +512,9 @@ function PromptDialog({ opts, onDone }: { opts: PromptOptions; onDone: (v: Recor
         </div>
         <div className="modal-actions">
           {/* A dangerous button never starts with the focus. */}
-          <Button onClick={() => onDone(null)} data-autofocus={opts.danger && !firstText ? "" : undefined}>Cancelar</Button>
+          <Button onClick={() => onDone(null)} data-autofocus={opts.danger && !firstText ? "" : undefined}>{t("app.cancel")}</Button>
           <Button type="submit" variant={opts.danger ? "danger" : "primary"} disabled={invalid} data-autofocus={!opts.danger && !firstText ? "" : undefined}>
-            {opts.confirm ?? "Aceptar"}
+            {opts.confirm ?? t("app.ok")}
           </Button>
         </div>
       </form>
@@ -628,7 +631,7 @@ export function ErrorState({ title, message, onRetry }: { title: string; message
       <h3>{title}</h3>
       {note && <p>{note}</p>}
       {detail && <pre className="error-block">{detail}</pre>}
-      {onRetry && <Button variant="primary" icon="rotate-cw" onClick={onRetry}>Reintentar</Button>}
+      {onRetry && <Button variant="primary" icon="rotate-cw" onClick={onRetry}>{t("app.retry")}</Button>}
     </div>
   );
 }
@@ -641,7 +644,7 @@ export function Skeleton({ width, height = 12, round, style }: { width: number |
 /** A few skeleton lines, for text. */
 export function SkeletonLines({ widths }: { widths: (number | string)[] }) {
   return (
-    <div className="skeleton-lines" role="status" aria-label="Cargando">
+    <div className="skeleton-lines" role="status" aria-label={t("app.loading")}>
       {widths.map((w, i) => <Skeleton key={i} width={w} />)}
     </div>
   );
@@ -653,20 +656,21 @@ export function Pill({ tone, children }: { tone?: "warn" | "bad" | "accent"; chi
   return <span className={`pill${tone ? ` ${tone}` : ""}`}>{children}</span>;
 }
 
-const STATUS: Record<string, [letter: string, name: string]> = {
-  added: ["A", "Nuevo"],
-  deleted: ["D", "Borrado"],
-  modified: ["M", "Modificado"],
-  renamed: ["R", "Renombrado"],
-  copied: ["C", "Copiado"],
-  typechange: ["T", "Cambio de tipo"],
-  untracked: ["U", "Sin seguimiento"],
-  conflicted: ["!", "En conflicto"],
+const STATUS: Record<string, [letter: string, name: Key]> = {
+  added: ["A", "app.statusAdded"],
+  deleted: ["D", "app.statusDeleted"],
+  modified: ["M", "app.statusModified"],
+  renamed: ["R", "app.statusRenamed"],
+  copied: ["C", "app.statusCopied"],
+  typechange: ["T", "app.statusTypechange"],
+  untracked: ["U", "app.statusUntracked"],
+  conflicted: ["!", "app.statusConflicted"],
 };
 
 /** A file's status: a letter besides the color. */
 export function StatusDot({ status }: { status: string }) {
-  const [letter, name] = STATUS[status] ?? ["?", status];
+  const [letter, key] = STATUS[status] ?? ["?", null];
+  const name = key ? t(key) : status;
   return <span className={`status st-${status}`} title={name}>{letter}</span>;
 }
 
@@ -747,7 +751,7 @@ export function useMedia(query: string): boolean {
   );
 }
 
-function readStored<T>(key: string, initial: T): T {
+export function readStored<T>(key: string, initial: T): T {
   try {
     const raw = localStorage.getItem(key);
     return raw === null ? initial : (JSON.parse(raw) as T);

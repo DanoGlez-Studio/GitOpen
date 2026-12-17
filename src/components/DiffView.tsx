@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
-import { api, canStage, ConflictSide, DiffSource, FileDiff, HunkAction, RepoState } from "../api";
-import { conflictChoices, sideNames } from "../conflict";
+import { useEffect, useRef, useState } from "react";
+import { api, ConflictSide, DiffSource, FileDiff, FileSides, HunkAction, LinePick, RepoState } from "../api";
+import { conflictChoices, goneText, sideNames } from "../conflict";
+import { t } from "../i18n";
+import { NONE, Picked, toPicks } from "../diff/picks";
 import { SubmoduleDiffView } from "./SubmoduleDiffView";
 import { Icon } from "./icons";
-import { Button, EmptyState, ErrorState, IconButton, SkeletonLines } from "./ui";
+import { DiffBody, DiffNav } from "./DiffBody";
+import { below, Button, EmptyState, ErrorState, IconButton, SkeletonLines, useStored, useUI } from "./ui";
 
 export interface DiffTarget {
   source: DiffSource;
@@ -19,8 +22,10 @@ interface Props {
   /** Changes whenever the repository may have changed, to reload the diff. */
   version: number;
   onClose: () => void;
-  onHunk: (hunk: number, action: HunkAction) => void;
-  onFileAction?: (action: "stage" | "unstage" | "discard" | ConflictSide) => void;
+  /** `lines` is how many single lines are chosen, or null for a whole hunk. */
+  onApply: (picks: LinePick[], action: HunkAction, lines: number | null) => void;
+  /** For a conflict: take a whole side, or "stage" it as it is. */
+  onFileAction?: (action: "stage" | ConflictSide) => void;
   /** Open the file's history or blame. */
   onFileView?: (tab: "history" | "blame") => void;
   onReveal?: () => void;
@@ -28,29 +33,30 @@ interface Props {
   onOpenSubmodule?: () => void;
 }
 
-const LINE_CLASS: Record<string, string> = {
-  "+": "ln-add",
-  "-": "ln-del",
-  "\\": "ln-meta",
-  "<": "ln-ours",
-  ">": "ln-theirs",
-  "|": "ln-base",
-  "=": "ln-marker",
-};
-
-const SIGN: Record<string, string> = { "\\": "", "<": "‹", ">": "›", "|": "", "=": "" };
-
-export function DiffView({ repo, target, state, version, onClose, onHunk, onFileAction, onFileView, onReveal, onOpenSubmodule }: Props) {
+export function DiffView({ repo, target, state, version, onClose, onApply, onFileAction, onFileView, onReveal, onOpenSubmodule }: Props) {
+  const ui = useUI();
   const [diff, setDiff] = useState<FileDiff | null>(null);
+  const [sides, setSides] = useState<{ of: FileDiff; value: FileSides } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [split, setSplit] = useStored<boolean>("gitopen.diffSplit", false);
+  const [wrap, setWrap] = useStored<boolean>("gitopen.diffWrap", true);
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const nav = useRef<DiffNav>(null);
+  // Lines are chosen on these very hunks: if they change, the choice is gone.
+  const hunksNow = `${target.source}\n${target.file}\n${diff?.hunks.map((h) => h.fingerprint).join() ?? ""}`;
+  const [choice, setChoice] = useState<{ of: string; lines: Picked }>({ of: "", lines: NONE });
+  const picked = choice.of === hunksNow ? choice.lines : NONE;
+  const setPicked = (lines: Picked) => setChoice({ of: hunksNow, lines });
 
   useEffect(() => {
     let live = true;
-    api.fileDiff(repo, target.source, target.file, target.commit).then(
+    api.fileDiff(repo, target.source, target.file, target.commit, { ignoreWhitespace }).then(
       (d) => {
         if (!live) return;
         setDiff(d);
         setError(null);
+        // The whole file is for the colours and the lines around; without it the diff is still good.
+        if (d.hunks.length && !d.conflict) api.fileSides(repo, target.source, target.file, target.commit).then((value) => live && setSides({ of: d, value }), () => {});
       },
       (e) => {
         if (!live) return;
@@ -61,19 +67,26 @@ export function DiffView({ repo, target, state, version, onClose, onHunk, onFile
     return () => {
       live = false;
     };
-  }, [repo, target.source, target.file, target.commit, version]);
+  }, [repo, target.source, target.file, target.commit, version, ignoreWhitespace]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // A dialog or a menu on top takes its own Escape.
+      if (e.key === "Escape" && picked.size) setChoice({ of: "", lines: NONE });
+      else if (e.key === "Escape") onClose();
+      if (e.key === "F7") {
+        e.preventDefault();
+        nav.current?.go(e.shiftKey ? -1 : 1);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, picked]);
 
   const slash = target.file.lastIndexOf("/");
   const editable = target.source !== "commit" && !diff?.conflict;
   const submodule = diff?.submodule ?? null;
+  const text = !!diff && diff.hunks.length > 0;
   const names = sideNames(state);
 
   const message = (title: string, text: string) => <EmptyState title={title}>{text}</EmptyState>;
@@ -81,18 +94,18 @@ export function DiffView({ repo, target, state, version, onClose, onHunk, onFile
   return (
     <div className="diff-view">
       <div className="diff-head with-actions">
-        <IconButton icon="arrow-left" label="Volver al historial (Esc)" onClick={onClose} />
+        <IconButton icon="arrow-left" label={t("diff.backToHistory")} onClick={onClose} />
         {diff?.conflict ? (
-          <span className="diff-source src-conflict">En conflicto</span>
+          <span className="diff-source src-conflict">{t("diff.conflicted")}</span>
         ) : (
           <span className={`diff-source src-${target.source}`}>
-            {target.source === "commit" ? target.commit?.slice(0, 7) : target.source === "staged" ? "Preparado" : "Sin preparar"}
+            {target.source === "commit" ? target.commit?.slice(0, 7) : target.source === "staged" ? t("diff.staged") : t("diff.unstaged")}
           </span>
         )}
         <span className="diff-path selectable" title={target.file}>
           <span className="muted">{slash > 0 ? target.file.slice(0, slash + 1) : ""}</span>
           <strong>{target.file.slice(slash + 1)}</strong>
-          {diff?.oldPath && <span className="muted"> (antes {diff.oldPath})</span>}
+          {diff?.oldPath && <span className="muted"> {t("diff.renamedFrom", { path: diff.oldPath })}</span>}
         </span>
         {diff && !submodule && !diff.conflict && (
           <>
@@ -101,44 +114,65 @@ export function DiffView({ repo, target, state, version, onClose, onHunk, onFile
           </>
         )}
         <span className="spacer" />
+        {text && (
+          <span className="diff-tools">
+            <IconButton icon="chevron-up" label={t("diff.previousChange")} onClick={() => nav.current?.go(-1)} />
+            <IconButton icon="chevron-down" label={t("diff.nextChange")} onClick={() => nav.current?.go(1)} />
+            {!diff.conflict && <IconButton icon="columns" label={split ? t("diff.oneColumn") : t("diff.sideBySide")} aria-pressed={split} onClick={() => setSplit(!split)} />}
+            <IconButton
+              icon="sliders"
+              label={t("diff.options")}
+              onClick={(e) =>
+                ui.menu(below(e.currentTarget, "right"), [
+                  { label: t("diff.wrapLines"), checked: wrap || split, disabled: split, onClick: () => setWrap(!wrap) },
+                  { label: t("diff.ignoreWhitespace"), checked: ignoreWhitespace, disabled: diff.conflict, onClick: () => setIgnoreWhitespace(!ignoreWhitespace) },
+                ])
+              }
+            />
+          </span>
+        )}
         {onFileView && (
           <span className="diff-links">
-            <button className="link quiet" onClick={() => onFileView("history")}>Historial</button>
-            {!submodule && <button className="link quiet" onClick={() => onFileView("blame")}>Blame</button>}
-            {onReveal && <button className="link quiet" onClick={onReveal}>Mostrar en carpeta</button>}
+            <button className="link quiet" onClick={() => onFileView("history")}>{t("diff.history")}</button>
+            {!submodule && <button className="link quiet" onClick={() => onFileView("blame")}>{t("diff.blame")}</button>}
+            {onReveal && <button className="link quiet" onClick={onReveal}>{t("diff.reveal")}</button>}
           </span>
         )}
         {diff?.conflict && onFileAction && (
-          <Button small onClick={() => onFileAction("stage")} title="Ya lo editaste: marcarlo como resuelto">Marcar resuelto</Button>
-        )}
-        {onFileAction && target.source === "unstaged" && diff && !diff.conflict && (
-          <>
-            {!submodule?.foreign && <Button small onClick={() => onFileAction("discard")}>{submodule ? "Descartar" : "Descartar archivo"}</Button>}
-            {canStage(submodule) && <Button small variant="primary" onClick={() => onFileAction("stage")}>{submodule ? "Preparar" : "Preparar archivo"}</Button>}
-          </>
-        )}
-        {onFileAction && target.source === "staged" && (
-          <Button small onClick={() => onFileAction("unstage")}>{submodule ? "Quitar de preparados" : "Quitar archivo"}</Button>
+          <Button small onClick={() => onFileAction("stage")} title={t("diff.markResolvedHint")}>{t("diff.markResolved")}</Button>
         )}
       </div>
 
-      <div className="diff-body">
-        {error && <ErrorState title="No se ha podido leer el diff" message={error} />}
+      {diff?.filtered && text && editable && (
+        <div className="diff-note">
+          <Icon name="info" size={14} />
+          <span>{t("diff.filtered")}</span>
+        </div>
+      )}
+      {ignoreWhitespace && !diff?.filtered && text && editable && (
+        <div className="diff-note">
+          <Icon name="info" size={14} />
+          <span>{t("diff.whitespaceHidden")}</span>
+          <button className="link" onClick={() => setIgnoreWhitespace(false)}>{t("diff.showWhitespace")}</button>
+        </div>
+      )}
+      <div className={text ? "diff-top" : "diff-body"}>
+        {error && <ErrorState title={t("diff.loadError")} message={error} />}
         {!diff && !error && <SkeletonLines widths={["45%", "70%", "60%", "85%", "40%", "65%"]} />}
         {diff?.conflict && onFileAction && (
           <div className="conflict-bar">
             <Icon name="triangle-alert" />
-            <p>
-              {diff.gone === "both"
-                ? "Ninguno de los dos lados tiene ya este archivo: se borró o cambió de nombre en ambos."
-                : diff.gone
-                  ? `${names[diff.gone]} no tiene este archivo (se borró o cambió de nombre) y ${names[diff.gone === "ours" ? "theirs" : "ours"].toLowerCase()} sí.`
-                  : "Este archivo tiene un conflicto. Elige una versión o edítalo y márcalo como resuelto."}
-            </p>
-            {!diff.gone && diff.hunks.length > 0 && (
+            {diff.gone ? (
+              <p>{goneText(state, diff.gone)}</p>
+            ) : (
               <>
-                <span className="legend">{names.ours}</span>
-                <span className="legend theirs">{names.theirs}</span>
+                <p>{t("diff.conflictHint")}</p>
+                {diff.hunks.length > 0 && (
+                  <>
+                    <span className="legend">{names.ours}</span>
+                    <span className="legend theirs">{names.theirs}</span>
+                  </>
+                )}
               </>
             )}
             {conflictChoices(state, diff.gone).map((c) => (
@@ -146,39 +180,41 @@ export function DiffView({ repo, target, state, version, onClose, onHunk, onFile
             ))}
           </div>
         )}
-        {diff?.binary && message("Archivo binario", "No se puede mostrar el diff.")}
-        {diff?.tooLarge && message("Diff demasiado grande", `Tiene ${(diff.additions + diff.deletions).toLocaleString("es")} líneas y no se muestra.`)}
+        {diff?.binary && message(t("diff.binary"), t("diff.binaryHint"))}
+        {diff?.tooLarge && message(t("diff.tooLarge"), t("diff.tooLargeHint", { n: diff.additions + diff.deletions }))}
         {submodule && <SubmoduleDiffView diff={submodule} onOpen={onOpenSubmodule} />}
-        {diff && !submodule && !diff.gone && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && message("Sin cambios de contenido", "Puede ser un cambio de permisos o un archivo vacío.")}
-        {diff?.hunks.map((h, i) => (
-          <div key={i} className="hunk">
-            <div className="hunk-head">
-              <span className="mono" title={h.header}>{h.header}</span>
-              {editable &&
-                (target.source === "unstaged" ? (
-                  <>
-                    <Button small onClick={() => onHunk(i, "discard")} title="Descartar estos cambios del archivo">Descartar bloque</Button>
-                    <Button small onClick={() => onHunk(i, "stage")}>Preparar bloque</Button>
-                  </>
-                ) : (
-                  <Button small onClick={() => onHunk(i, "unstage")}>Quitar bloque</Button>
-                ))}
-            </div>
-            <table className="diff-table">
-              <tbody>
-                {h.lines.map((l, j) => (
-                  <tr key={j} className={LINE_CLASS[l.kind] ?? ""}>
-                    {!diff.conflict && <td className="ln-no">{l.oldNo ?? ""}</td>}
-                    <td className="ln-no">{l.newNo ?? ""}</td>
-                    <td className="ln-sign">{SIGN[l.kind] ?? l.kind}</td>
-                    <td className="ln-text selectable">{l.kind === "\\" ? "Sin salto de línea al final del archivo" : l.text || " "}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {diff && !submodule && !diff.gone && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (ignoreWhitespace ? (
+          <EmptyState title={t("diff.onlyWhitespace")} action={<Button onClick={() => setIgnoreWhitespace(false)}>{t("diff.showWhitespace")}</Button>} />
+        ) : (
+          message(t("diff.noContentChange"), t("diff.noContentChangeHint"))
         ))}
       </div>
+      {text && (
+        <DiffBody
+          diff={diff}
+          sides={sides?.of === diff ? sides.value : null}
+          split={split}
+          wrap={wrap}
+          nav={nav}
+          picked={picked}
+          onPick={editable && !ignoreWhitespace && !diff.filtered ? setPicked : undefined}
+          actions={(i) => {
+            if (!editable || ignoreWhitespace || diff.filtered) return null;
+            // With lines chosen, the buttons of their hunks act on all of them.
+            const some = [...picked].some((k) => k.startsWith(`${i}:`));
+            const n = picked.size;
+            const apply = (action: HunkAction) => () => onApply(some ? toPicks(picked, diff.hunks) : [{ hunk: i, fingerprint: diff.hunks[i].fingerprint }], action, some ? n : null);
+            return target.source === "unstaged" ? (
+              <>
+                <Button small onClick={apply("discard")} title={t("diff.discardHint")}>{some ? t("diff.discardLines", { n }) : t("diff.discardHunk")}</Button>
+                <Button small variant={some ? "primary" : undefined} onClick={apply("stage")}>{some ? t("diff.stageLines", { n }) : t("diff.stageHunk")}</Button>
+              </>
+            ) : (
+              <Button small variant={some ? "primary" : undefined} onClick={apply("unstage")}>{some ? t("diff.unstageLines", { n }) : t("diff.unstageHunk")}</Button>
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

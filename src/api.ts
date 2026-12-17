@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { CommandError, Failure } from "./errors";
+import { language, t } from "./i18n";
 
 export interface BranchInfo {
   name: string;
@@ -20,6 +22,8 @@ export interface RepoInfo {
   remotes: string[];
   /** Fetch URL of each remote, in the order of `remotes`. */
   remoteUrls: string[];
+  /** Main branch of each remote, in the same order, or null if it isn't known here. */
+  remoteHeads: (string | null)[];
   stashes: number;
   changedFiles: number;
 }
@@ -113,6 +117,24 @@ export interface StatusEntry {
   gone: GoneSide | null;
 }
 
+export type ConflictSegment =
+  | { type: "clean"; lines: string[] }
+  | { type: "conflict"; base: string[]; ours: string[]; theirs: string[] };
+
+/** A conflicted file: the lines git could join, and both versions where it could not. */
+export interface ConflictFile {
+  path: string;
+  segments: ConflictSegment[];
+  /** Fingerprint of the file on disk, to save only over what was read. */
+  disk: string;
+  /** The file on disk is no longer what git left: the user has already worked on it. */
+  edited: boolean;
+  /** Only if `edited`: what it has now. Null if it was deleted or isn't text. */
+  diskText: string | null;
+  crlf: boolean;
+  finalNewline: boolean;
+}
+
 /** Whether staging an entry does something: always for a file, and for a submodule only if its commit changed. */
 export function canStage(submodule: SubmoduleChange | null): boolean {
   return !submodule || (!submodule.foreign && submodule.from !== submodule.to);
@@ -131,6 +153,13 @@ export interface WorkingStatus {
 
 export type DiffSource = "unstaged" | "staged" | "commit";
 
+export interface DiffOpts {
+  /** Unchanged lines around each change, 3 by default. A large number gives the whole file. */
+  context?: number;
+  /** Such a diff is only for reading: `applyLines` refuses it. */
+  ignoreWhitespace?: boolean;
+}
+
 export interface DiffLine {
   /** Conflict views also use "<" (ours), ">" (theirs), "|" (base) and "=" (marker lines). */
   kind: "+" | "-" | " " | "\\" | "<" | ">" | "|" | "=";
@@ -141,6 +170,8 @@ export interface DiffLine {
 
 export interface DiffHunk {
   header: string;
+  /** Changes when the hunk does; `applyLines` needs the one of the diff on screen. */
+  fingerprint: string;
   lines: DiffLine[];
 }
 
@@ -163,9 +194,25 @@ export interface FileDiff {
   oldPath: string | null;
   binary: boolean;
   tooLarge: boolean;
+  /** Git filters the file (Git LFS, for example): `applyLines` refuses it, it only goes whole. */
+  filtered: boolean;
   hunks: DiffHunk[];
   additions: number;
   deletions: number;
+}
+
+/** Full text of each version a diff compares; null if it doesn't exist or isn't text that can be shown. */
+export interface FileSides {
+  old: string | null;
+  new: string | null;
+}
+
+/** What to apply of one hunk. */
+export interface LinePick {
+  hunk: number;
+  fingerprint: string;
+  /** Positions in the hunk's `lines`; leave it out for the whole hunk. */
+  lines?: number[];
 }
 
 export interface StashEntry {
@@ -200,8 +247,8 @@ export interface SubmoduleInfo {
 /** What happened to the submodules after an operation that moves HEAD. */
 export interface SubmoduleFollow {
   updated: string[];
-  /** Ready to show: submodules left as they were, and why. */
-  warnings: string[];
+  /** Submodules left as they were, and why. */
+  warnings: Failure[];
 }
 
 export interface CommitBrief {
@@ -228,6 +275,32 @@ export interface RebaseStep {
   message?: string | null;
 }
 
+/** An action that can be undone. */
+export interface UndoInfo {
+  id: number;
+  kind:
+    | "commit" | "amend" | "merge" | "rebase" | "cherryPick" | "revert" | "pull" | "reset" | "checkout" | "createBranch"
+    | "renameBranch" | "deleteBranch" | "moveBranch" | "deleteTag" | "createTag" | "dropStash" | "discard";
+  /** A branch, tag, short SHA, stash message or file; for several files, how many. */
+  subject: string | null;
+  /** The commits it made are already in the branch's remote, where undoing changes nothing. */
+  pushed: boolean;
+}
+
+/** One of the places HEAD has been. */
+export interface ReflogEntry {
+  index: number;
+  id: string;
+  shortId: string;
+  previous: string | null;
+  /** Git's name for what moved it: "commit (amend)", "rebase (finish)", "checkout"… */
+  action: string;
+  message: string;
+  time: number;
+  /** Null if the commit no longer exists. */
+  summary: string | null;
+}
+
 export interface Identity {
   name: string | null;
   email: string | null;
@@ -237,9 +310,41 @@ export interface Identity {
 
 export type HunkAction = "stage" | "unstage" | "discard";
 export type PullMode = "ff" | "merge" | "rebase";
-export type ResetMode = "soft" | "mixed" | "hard";
+/** "keep" moves the branch and the files, but stops if local changes are in the way. */
+export type ResetMode = "soft" | "mixed" | "hard" | "keep";
 
-const call = <T = void>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+let running = 0;
+let idle: (() => void)[] = [];
+
+let held: Promise<void> | null = null;
+
+/** Make new commands wait until the returned function is called. */
+export function holdCommands(): () => void {
+  let release = () => {};
+  held = new Promise((resolve) => (release = resolve));
+  return () => {
+    held = null;
+    release();
+  };
+}
+
+async function call<T = void>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (held) await held;
+  running++;
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw CommandError.from(e);
+  } finally {
+    if (--running === 0) {
+      idle.forEach((resolve) => resolve());
+      idle = [];
+    }
+  }
+}
+
+/** Resolves once no command is running, so restarting the app can't cut a Git operation short. */
+export const whenIdle = () => (running === 0 ? Promise.resolve() : new Promise<void>((resolve) => idle.push(resolve)));
 
 export const api = {
   repoInfo: (path: string) => call<RepoInfo>("repo_info", { path }),
@@ -248,8 +353,10 @@ export const api = {
   initialPath: () => call<string | null>("initial_path"),
 
   workingStatus: (path: string) => call<WorkingStatus>("working_status", { path }),
-  fileDiff: (path: string, source: DiffSource, file: string, commit?: string) =>
-    call<FileDiff>("file_diff", { path, source, file, commit }),
+  fileDiff: (path: string, source: DiffSource, file: string, commit?: string, opts?: DiffOpts) =>
+    call<FileDiff>("file_diff", { path, source, file, commit, opts }),
+  fileSides: (path: string, source: DiffSource, file: string, commit?: string) =>
+    call<FileSides>("file_sides", { path, source, file, commit }),
   stashList: (path: string) => call<StashEntry[]>("stash_list", { path }),
   headMessage: (path: string) => call<string>("head_message", { path }),
 
@@ -258,8 +365,9 @@ export const api = {
   unstage: (path: string, files: string[]) => call("unstage", { path, files }),
   unstageAll: (path: string) => call("unstage_all", { path }),
   discard: (path: string, files: string[]) => call("discard", { path, files }),
-  applyHunk: (path: string, file: string, hunk: number, action: HunkAction) =>
-    call("apply_hunk", { path, file, hunk, action }),
+  /** `opts` must be the ones of the diff the picks come from. */
+  applyLines: (path: string, file: string, picks: LinePick[], action: HunkAction, opts?: DiffOpts) =>
+    call("apply_lines", { path, file, picks, action, opts }),
   commit: (path: string, message: string, amend: boolean) => call<string>("commit", { path, message, amend }),
 
   checkout: (path: string, branch: string, remote: boolean) => call<SubmoduleFollow>("checkout", { path, branch, remote }),
@@ -277,6 +385,9 @@ export const api = {
   sequence: (path: string, action: "continue" | "abort" | "skip") => call<SubmoduleFollow>("sequence", { path, action }),
   resolve: (path: string, file: string, side: ConflictSide) => call("resolve", { path, file, side }),
 
+  conflictLoad: (path: string, file: string) => call<ConflictFile>("conflict_load", { path, file }),
+  conflictSave: (path: string, file: string, text: string, disk: string) => call("conflict_save", { path, file, text, disk }),
+
   createTag: (path: string, name: string, sha: string, message: string | null) =>
     call("create_tag", { path, name, sha, message }),
   deleteTag: (path: string, name: string) => call("delete_tag", { path, name }),
@@ -292,6 +403,12 @@ export const api = {
     call("stash_save", { path, message, includeUntracked }),
   stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
     call<string>("stash_action", { path, action, index }),
+
+  undoLast: (path: string) => call<UndoInfo | null>("undo_last", { path }),
+  undoRun: (path: string, id: number) => call<SubmoduleFollow>("undo_run", { path, id }),
+  /** Whether discarding these files could be undone afterwards. */
+  canRestore: (path: string, files: string[]) => call<boolean>("can_restore", { path, files }),
+  reflog: (path: string, limit?: number) => call<ReflogEntry[]>("reflog", { path, limit }),
 
   submodules: (path: string) => call<SubmoduleInfo[]>("submodules", { path }),
   submoduleAdd: (path: string, url: string, dest: string, branch: string | null) =>
@@ -316,8 +433,14 @@ export const api = {
   initRepo: (path: string) => call("init_repo", { path }),
 };
 
-const rtf = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
-const dateFmt = new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "short" });
+let formats: { lang: string; relative: Intl.RelativeTimeFormat; date: Intl.DateTimeFormat } | null = null;
+function dates() {
+  const lang = language();
+  if (formats?.lang !== lang) {
+    formats = { lang, relative: new Intl.RelativeTimeFormat(lang, { numeric: "auto" }), date: new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }) };
+  }
+  return formats;
+}
 
 export function relativeTime(seconds: number): string {
   const diff = seconds - Date.now() / 1000;
@@ -331,23 +454,11 @@ export function relativeTime(seconds: number): string {
     ["minute", 60],
   ];
   for (const [unit, size] of units) {
-    if (abs >= size) return rtf.format(Math.round(diff / size), unit);
+    if (abs >= size) return dates().relative.format(Math.round(diff / size), unit);
   }
-  return "ahora";
+  return t("app.now");
 }
 
 export function fullDate(seconds: number): string {
-  return dateFmt.format(new Date(seconds * 1000));
-}
-
-/** The web page of a commit on GitHub, GitLab, Bitbucket or Codeberg, from a remote URL. */
-export function commitWebUrl(remoteUrl: string, sha: string): string | null {
-  const m =
-    remoteUrl.match(/^(?:https?:\/\/)(?:[^@/]+@)?([^/]+)\/(.+?)(?:\.git)?\/?$/) ??
-    remoteUrl.match(/^(?:ssh:\/\/)?[^@]+@([^:/]+)[:/](?:\d+\/)?(.+?)(?:\.git)?\/?$/);
-  if (!m) return null;
-  const [, host, repo] = m;
-  if (host.includes("bitbucket")) return `https://${host}/${repo}/commits/${sha}`;
-  if (host.includes("gitlab")) return `https://${host}/${repo}/-/commit/${sha}`;
-  return `https://${host}/${repo}/commit/${sha}`;
+  return dates().date.format(new Date(seconds * 1000));
 }

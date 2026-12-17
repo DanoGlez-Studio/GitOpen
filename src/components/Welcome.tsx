@@ -1,5 +1,6 @@
 import { CSSProperties, useEffect, useState } from "react";
 import { laneColor } from "../lanes";
+import { t, tx } from "../i18n";
 import { Icon, IconName } from "./icons";
 import { Logo } from "./Logo";
 import { IconButton, shortcut } from "./ui";
@@ -30,15 +31,15 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
   }, []);
 
   const stations: { icon: IconName; title: string; text: string; onClick: () => void }[] = [
-    { icon: "folder-open", title: "Abrir", text: `Un repositorio de tu equipo · ${shortcut("O")}`, onClick: onOpen },
-    { icon: "download", title: "Clonar", text: "Desde GitHub, GitLab o cualquier URL", onClick: onClone },
-    { icon: "folder-plus", title: "Iniciar", text: "Un repositorio nuevo en una carpeta", onClick: onInit },
+    { icon: "folder-open", title: t("app.open"), text: t("app.openText", { keys: shortcut("O") }), onClick: onOpen },
+    { icon: "download", title: t("app.clone"), text: t("app.cloneText"), onClick: onClone },
+    { icon: "folder-plus", title: t("app.init"), text: t("app.initText"), onClick: onInit },
   ];
 
   return (
     <main className={intro ? "welcome intro" : "welcome"}>
       <h1><Logo height={48} /></h1>
-      <p className="welcome-lead">Tu historial de Git, dibujado como un mapa.</p>
+      <p className="welcome-lead">{t("app.lead")}</p>
       <div className="metro">
         <span className="metro-line" />
         {stations.map((s, i) => (
@@ -51,7 +52,7 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
       </div>
       {recent.length > 0 ? (
         <section className="recent">
-          <h2>Recientes</h2>
+          <h2>{t("app.recent")}</h2>
           {recent.map((r) => (
             <div
               key={r.path}
@@ -70,8 +71,8 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
               <IconButton
                 icon="x"
                 iconSize={14}
-                label={`Quitar ${r.name} de recientes`}
-                title="Quitar de recientes"
+                label={t("app.forgetNamed", { name: r.name })}
+                title={t("app.forget")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onForget(r.path);
@@ -84,7 +85,7 @@ export function Welcome({ recent, onOpen, onClone, onInit, onOpenRecent, onForge
         <div className="first-use">
           <Icon name="info" size={20} />
           <span>
-            GitOpen usa el <strong>git</strong> de tu equipo: tus credenciales, claves SSH y hooks funcionan como en la terminal. Los repositorios que abras aparecerán aquí.
+            {tx("app.firstUse", { git: <strong>git</strong> })}
           </span>
         </div>
       )}

@@ -1,15 +1,20 @@
+mod conflicts;
 mod env;
+mod error;
 mod git;
 mod graph;
 mod history;
 mod ops;
+mod patch;
 mod submodules;
+mod undo;
 mod worktree;
 
-use git::Result;
-use ops::HunkAction;
+use error::{Error, Result};
+use ops::{HunkAction, LinePick};
 use submodules::{Follow, following};
-use worktree::DiffSource;
+use undo::{Action, recorded};
+use worktree::{DiffOpts, DiffSource};
 
 // Commands run off the main thread (`async`), so a large repo or a slow
 // network never freezes the window.
@@ -19,9 +24,11 @@ use worktree::DiffSource;
 // picker while a large repository loads.
 //
 // The ones that move HEAD go through `following`, so submodules move with it.
+//
+// The ones that can be undone go through `recorded`, inside `following`.
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| Error::from(e.to_string()))?
 }
 
 #[tauri::command]
@@ -45,8 +52,19 @@ async fn working_status(path: String) -> Result<worktree::WorkingStatus> {
 }
 
 #[tauri::command]
-async fn file_diff(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileDiff> {
-    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref())).await
+async fn file_diff(
+    path: String,
+    source: DiffSource,
+    file: String,
+    commit: Option<String>,
+    opts: Option<DiffOpts>,
+) -> Result<worktree::FileDiff> {
+    blocking(move || worktree::file_diff(&path, source, &file, commit.as_deref(), opts.unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn file_sides(path: String, source: DiffSource, file: String, commit: Option<String>) -> Result<worktree::FileSides> {
+    blocking(move || worktree::file_sides(&path, source, &file, commit.as_deref())).await
 }
 
 #[tauri::command]
@@ -81,37 +99,44 @@ fn unstage_all(path: String) -> Result<()> {
 
 #[tauri::command(async)]
 fn discard(path: String, files: Vec<String>) -> Result<()> {
-    ops::discard(&path, &files)
+    recorded(&path, Action::Discard { files: files.clone() }, || ops::discard(&path, &files))
 }
 
-#[tauri::command(async)]
-fn apply_hunk(path: String, file: String, hunk: usize, action: HunkAction) -> Result<()> {
-    ops::apply_hunk(&path, &file, hunk, action)
+#[tauri::command]
+async fn apply_lines(path: String, file: String, picks: Vec<LinePick>, action: HunkAction, opts: Option<DiffOpts>) -> Result<()> {
+    blocking(move || {
+        let apply = || ops::apply_lines(&path, &file, &picks, action, opts.unwrap_or_default());
+        match action {
+            HunkAction::Discard => recorded(&path, Action::DiscardLines { file: file.clone() }, apply),
+            _ => apply(),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
 async fn commit(path: String, message: String, amend: bool) -> Result<String> {
-    blocking(move || ops::commit(&path, &message, amend)).await
+    blocking(move || recorded(&path, if amend { Action::Amend } else { Action::Commit }, || ops::commit(&path, &message, amend))).await
 }
 
 #[tauri::command]
 async fn checkout(path: String, branch: String, remote: bool) -> Result<Follow> {
-    blocking(move || following(&path, || ops::checkout(&path, &branch, remote))).await
+    blocking(move || following(&path, || recorded(&path, Action::Checkout { to: branch.clone() }, || ops::checkout(&path, &branch, remote)))).await
 }
 
 #[tauri::command]
 async fn checkout_commit(path: String, sha: String) -> Result<Follow> {
-    blocking(move || following(&path, || ops::checkout_commit(&path, &sha))).await
+    blocking(move || following(&path, || recorded(&path, Action::Checkout { to: sha.clone() }, || ops::checkout_commit(&path, &sha)))).await
 }
 
 #[tauri::command]
 async fn create_branch(path: String, name: String, start: Option<String>, switch: bool) -> Result<Follow> {
-    blocking(move || following(&path, || ops::create_branch(&path, &name, start.as_deref(), switch))).await
+    blocking(move || following(&path, || recorded(&path, Action::CreateBranch { name: name.clone(), switched: switch }, || ops::create_branch(&path, &name, start.as_deref(), switch)))).await
 }
 
 #[tauri::command(async)]
 fn delete_branch(path: String, name: String, force: bool) -> Result<()> {
-    ops::delete_branch(&path, &name, force)
+    recorded(&path, Action::DeleteBranch { name: name.clone() }, || ops::delete_branch(&path, &name, force))
 }
 
 #[tauri::command]
@@ -121,37 +146,38 @@ async fn delete_remote_branch(path: String, name: String) -> Result<()> {
 
 #[tauri::command(async)]
 fn rename_branch(path: String, old: String, new: String) -> Result<()> {
-    ops::rename_branch(&path, &old, &new)
+    recorded(&path, Action::RenameBranch { old: old.clone(), new: new.clone() }, || ops::rename_branch(&path, &old, &new))
 }
 
 #[tauri::command]
 async fn merge(path: String, target: String, no_ff: bool) -> Result<Follow> {
-    blocking(move || following(&path, || ops::merge(&path, &target, no_ff))).await
+    blocking(move || following(&path, || recorded(&path, Action::Merge { target: target.clone() }, || ops::merge(&path, &target, no_ff)))).await
 }
 
 #[tauri::command]
 async fn rebase(path: String, onto: String) -> Result<Follow> {
-    blocking(move || following(&path, || ops::rebase(&path, &onto))).await
+    blocking(move || following(&path, || recorded(&path, Action::Rebase { onto: onto.clone() }, || ops::rebase(&path, &onto)))).await
 }
 
 #[tauri::command]
 async fn cherry_pick(path: String, sha: String) -> Result<Follow> {
-    blocking(move || following(&path, || ops::cherry_pick(&path, &sha))).await
+    blocking(move || following(&path, || recorded(&path, Action::CherryPick { sha: sha.clone() }, || ops::cherry_pick(&path, &sha)))).await
 }
 
 #[tauri::command]
 async fn revert(path: String, sha: String) -> Result<Follow> {
-    blocking(move || following(&path, || ops::revert(&path, &sha))).await
+    blocking(move || following(&path, || recorded(&path, Action::Revert { sha: sha.clone() }, || ops::revert(&path, &sha)))).await
 }
 
 #[tauri::command]
 async fn reset(path: String, sha: String, mode: String) -> Result<Follow> {
     blocking(move || {
-        if mode != "hard" {
+        let reset = || recorded(&path, Action::Reset { mode: mode.clone(), sha: sha.clone() }, || ops::reset(&path, &sha, &mode));
+        if mode != "hard" && mode != "keep" {
             // Soft and mixed keep the working directory, submodules included.
-            return ops::reset(&path, &sha, &mode).map(|_| Follow::default());
+            return reset().map(|_| Follow::default());
         }
-        following(&path, || ops::reset(&path, &sha, &mode))
+        following(&path, reset)
     })
     .await
 }
@@ -166,14 +192,26 @@ fn resolve(path: String, file: String, side: String) -> Result<()> {
     ops::resolve(&path, &file, &side)
 }
 
+/// The versions of a conflicted file, joined where they don't clash.
+#[tauri::command]
+async fn conflict_load(path: String, file: String) -> Result<conflicts::ConflictFile> {
+    blocking(move || conflicts::load(&path, &file)).await
+}
+
+/// Write the resolved file and mark it as resolved, if it is still as it was read.
+#[tauri::command]
+async fn conflict_save(path: String, file: String, text: String, disk: String) -> Result<()> {
+    blocking(move || conflicts::save(&path, &file, &text, &disk)).await
+}
+
 #[tauri::command(async)]
 fn create_tag(path: String, name: String, sha: String, message: Option<String>) -> Result<()> {
-    ops::create_tag(&path, &name, &sha, message.as_deref())
+    recorded(&path, Action::CreateTag { name: name.clone() }, || ops::create_tag(&path, &name, &sha, message.as_deref()))
 }
 
 #[tauri::command(async)]
 fn delete_tag(path: String, name: String) -> Result<()> {
-    ops::delete_tag(&path, &name)
+    recorded(&path, Action::DeleteTag { name: name.clone() }, || ops::delete_tag(&path, &name))
 }
 
 #[tauri::command]
@@ -188,7 +226,7 @@ async fn fetch(path: String) -> Result<String> {
 
 #[tauri::command]
 async fn pull(path: String, mode: String) -> Result<Follow> {
-    blocking(move || following(&path, || ops::pull(&path, &mode))).await
+    blocking(move || following(&path, || recorded(&path, Action::Pull, || ops::pull(&path, &mode)))).await
 }
 
 #[tauri::command]
@@ -213,7 +251,8 @@ fn stash_save(path: String, message: Option<String>, include_untracked: bool) ->
 
 #[tauri::command(async)]
 fn stash_action(path: String, action: String, index: usize) -> Result<String> {
-    ops::stash_action(&path, &action, index)
+    let run = || ops::stash_action(&path, &action, index);
+    if action == "drop" { recorded(&path, Action::DropStash { index }, run) } else { run() }
 }
 
 #[tauri::command]
@@ -243,7 +282,7 @@ fn rebase_commits(path: String, base: String) -> Result<Vec<history::CommitBrief
 
 #[tauri::command]
 async fn interactive_rebase(path: String, base: String, steps: Vec<ops::RebaseStep>) -> Result<Follow> {
-    blocking(move || following(&path, || ops::interactive_rebase(&path, &base, &steps))).await
+    blocking(move || following(&path, || recorded(&path, Action::InteractiveRebase, || ops::interactive_rebase(&path, &base, &steps)))).await
 }
 
 #[tauri::command(async)]
@@ -281,6 +320,28 @@ fn submodule_remove(path: String, file: String, force: bool) -> Result<()> {
     submodules::remove(&path, &file, force)
 }
 
+/// The last action that can be undone, if any.
+#[tauri::command(async)]
+fn undo_last(path: String) -> Result<Option<undo::UndoInfo>> {
+    undo::last(&path)
+}
+
+#[tauri::command]
+async fn undo_run(path: String, id: u64) -> Result<Follow> {
+    blocking(move || following(&path, || undo::undo(&path, id))).await
+}
+
+/// Whether discarding these files could be undone.
+#[tauri::command(async)]
+fn can_restore(path: String, files: Vec<String>) -> Result<bool> {
+    undo::can_restore(&path, &files)
+}
+
+#[tauri::command]
+async fn reflog(path: String, limit: Option<usize>) -> Result<Vec<undo::ReflogEntry>> {
+    blocking(move || undo::reflog(&path, limit.unwrap_or(500))).await
+}
+
 /// A repository path given on the command line (`gitopen ~/code/project`), if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -289,65 +350,79 @@ fn initial_path() -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Every command, on any runtime: the app's, and the one without windows of `examples/bridge.rs`.
+#[doc(hidden)]
+pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![
+        repo_info,
+        commit_log,
+        commit_detail,
+        working_status,
+        file_diff,
+        file_sides,
+        stash_list,
+        head_message,
+        stage,
+        stage_all,
+        unstage,
+        unstage_all,
+        discard,
+        apply_lines,
+        commit,
+        checkout,
+        checkout_commit,
+        create_branch,
+        delete_branch,
+        delete_remote_branch,
+        rename_branch,
+        merge,
+        rebase,
+        cherry_pick,
+        revert,
+        reset,
+        sequence,
+        resolve,
+        conflict_load,
+        conflict_save,
+        create_tag,
+        delete_tag,
+        push_tag,
+        fetch,
+        pull,
+        push,
+        add_remote,
+        remove_remote,
+        stash_save,
+        stash_action,
+        clone_repo,
+        init_repo,
+        initial_path,
+        file_history,
+        blame,
+        rebase_commits,
+        interactive_rebase,
+        identity,
+        set_identity,
+        submodules,
+        submodule_add,
+        submodule_update,
+        submodule_latest,
+        submodule_remove,
+        undo_last,
+        undo_run,
+        can_restore,
+        reflog,
+    ])
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env::warm_up();
-    tauri::Builder::default()
+    with_commands(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            repo_info,
-            commit_log,
-            commit_detail,
-            working_status,
-            file_diff,
-            stash_list,
-            head_message,
-            stage,
-            stage_all,
-            unstage,
-            unstage_all,
-            discard,
-            apply_hunk,
-            commit,
-            checkout,
-            checkout_commit,
-            create_branch,
-            delete_branch,
-            delete_remote_branch,
-            rename_branch,
-            merge,
-            rebase,
-            cherry_pick,
-            revert,
-            reset,
-            sequence,
-            resolve,
-            create_tag,
-            delete_tag,
-            push_tag,
-            fetch,
-            pull,
-            push,
-            add_remote,
-            remove_remote,
-            stash_save,
-            stash_action,
-            clone_repo,
-            init_repo,
-            initial_path,
-            file_history,
-            blame,
-            rebase_commits,
-            interactive_rebase,
-            identity,
-            set_identity,
-            submodules,
-            submodule_add,
-            submodule_update,
-            submodule_latest,
-            submodule_remove,
-        ])
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

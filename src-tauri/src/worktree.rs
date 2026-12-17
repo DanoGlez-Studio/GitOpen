@@ -2,17 +2,19 @@
 
 use std::path::Path;
 
-use git2::{Delta, Diff, DiffOptions, Oid, Repository, Status, StatusOptions};
+use git2::{Delta, Diff, DiffOptions, FileMode, Oid, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::git::Result;
+use crate::error::{Error, Result};
+use crate::ops;
+use crate::patch;
 use crate::submodules::{self, SubmoduleChange, SubmoduleDiff};
 
-fn err(e: git2::Error) -> String {
-    e.message().to_string()
+pub fn err(e: git2::Error) -> Error {
+    e.into()
 }
 
-fn open(path: &str) -> Result<Repository> {
+pub fn open(path: &str) -> Result<Repository> {
     Repository::open(path).map_err(err)
 }
 
@@ -190,6 +192,21 @@ pub enum DiffSource {
     Commit,
 }
 
+/// How to compare them.
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiffOpts {
+    /// Unchanged lines around each change. A large number gives the whole file.
+    pub context: u32,
+    pub ignore_whitespace: bool,
+}
+
+impl Default for DiffOpts {
+    fn default() -> Self {
+        DiffOpts { context: 3, ignore_whitespace: false }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffLine {
@@ -204,6 +221,9 @@ pub struct DiffLine {
 #[serde(rename_all = "camelCase")]
 pub struct DiffHunk {
     pub header: String,
+    /// Changes when the hunk does. Applying it sends this back, so that nobody
+    /// stages or discards something other than what they saw.
+    pub fingerprint: String,
     pub lines: Vec<DiffLine>,
 }
 
@@ -222,6 +242,9 @@ pub struct FileDiff {
     pub binary: bool,
     /// Too big to show; the hunks are left out.
     pub too_large: bool,
+    /// Git filters the file on its way into the repository, so it can only be
+    /// staged, unstaged or discarded whole. Always false in a commit.
+    pub filtered: bool,
     pub hunks: Vec<DiffHunk>,
     pub additions: usize,
     pub deletions: usize,
@@ -229,63 +252,97 @@ pub struct FileDiff {
 
 const MAX_DIFF_LINES: usize = 20_000;
 
-fn build_diff<'r>(repo: &'r Repository, source: DiffSource, file: &str, commit: Option<&str>) -> Result<Diff<'r>> {
-    let mut opts = DiffOptions::new();
-    opts.pathspec(file).disable_pathspec_match(true).context_lines(3);
+/// Enough for the whole of any file worth reading, and far from overflowing
+/// libgit2's arithmetic, which doubles it in 32 bits on Windows.
+const MAX_CONTEXT: u32 = 1_000_000;
 
-    let mut diff = match source {
-        DiffSource::Unstaged => {
-            opts.include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true);
-            repo.diff_index_to_workdir(None, Some(&mut opts)).map_err(err)?
-        }
-        DiffSource::Staged => {
-            let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-            repo.diff_tree_to_index(head.as_ref(), None, Some(&mut opts)).map_err(err)?
-        }
-        DiffSource::Commit => {
-            let id = commit.ok_or("Falta el commit")?;
-            let commit = repo.find_commit(Oid::from_str(id).map_err(err)?).map_err(err)?;
-            let tree = commit.tree().map_err(err)?;
-            let parent = commit.parent(0).ok().and_then(|p| p.tree().ok());
-            // A rename has two paths: diff the whole commit and keep the match below.
-            let mut all = DiffOptions::new();
-            all.context_lines(3);
-            let mut d = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut all)).map_err(err)?;
-            d.find_similar(None).map_err(err)?;
-            return Ok(d);
-        }
-    };
-    let mut find = git2::DiffFindOptions::new();
-    find.renames(true);
-    diff.find_similar(Some(&mut find)).map_err(err)?;
-    Ok(diff)
+fn diff_options(opts: DiffOpts) -> DiffOptions {
+    let mut o = DiffOptions::new();
+    o.context_lines(opts.context.min(MAX_CONTEXT)).ignore_whitespace(opts.ignore_whitespace);
+    o
 }
 
-fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
-    diff.deltas().position(|d| {
-        let new = d.new_file().path().map(|p| p == Path::new(file)).unwrap_or(false);
-        let old = d.old_file().path().map(|p| p == Path::new(file)).unwrap_or(false);
-        new || old
-    })
+fn with_untracked(o: &mut DiffOptions) -> &mut DiffOptions {
+    o.include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true)
+}
+
+pub fn build_diff<'r>(
+    repo: &'r Repository,
+    source: DiffSource,
+    file: &str,
+    commit: Option<&str>,
+    opts: DiffOpts,
+) -> Result<Diff<'r>> {
+    if source == DiffSource::Commit {
+        let id = commit.ok_or("badCommit")?;
+        let commit = repo.find_commit(Oid::from_str(id).map_err(err)?).map_err(err)?;
+        let tree = commit.tree().map_err(err)?;
+        let parent = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        // A rename has two paths: diff the whole commit and find the file in it.
+        let mut d = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut diff_options(opts))).map_err(err)?;
+        d.find_similar(None).map_err(err)?;
+        return Ok(d);
+    }
+
+    let compare = |o: &mut DiffOptions| {
+        if source == DiffSource::Unstaged {
+            return repo.diff_index_to_workdir(None, Some(o)).map_err(err);
+        }
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        repo.diff_tree_to_index(head.as_ref(), None, Some(o)).map_err(err)
+    };
+    let mut one = diff_options(opts);
+    let diff = compare(with_untracked(&mut one).pathspec(file).disable_pathspec_match(true))?;
+
+    // On its own, a renamed file looks like a new one. Only then is it worth
+    // comparing everything, and only if some file is gone.
+    let new = diff.deltas().any(|d| matches!(d.status(), Delta::Added | Delta::Untracked));
+    if !new || !compare(&mut diff_options(opts))?.deltas().any(|d| d.status() == Delta::Deleted) {
+        return Ok(diff);
+    }
+    let mut all = compare(with_untracked(&mut diff_options(opts)))?;
+    // Same search as `working_status`, so both agree on what is a rename.
+    let mut find = git2::DiffFindOptions::new();
+    find.renames(true).for_untracked(true);
+    all.find_similar(Some(&mut find)).map_err(err)?;
+    Ok(all)
+}
+
+/// The paths of a change: two if it is a rename.
+pub fn delta_paths(delta: &git2::DiffDelta) -> Vec<String> {
+    let mut paths: Vec<String> =
+        [delta.old_file(), delta.new_file()].iter().filter_map(|f| f.path()).map(|p| p.to_string_lossy().into_owned()).collect();
+    paths.dedup();
+    paths
+}
+
+pub fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
+    let file = Some(Path::new(file));
+    // A commit may rename a file and create another with its old name.
+    let new = diff.deltas().position(|d| d.new_file().path() == file);
+    new.or_else(|| diff.deltas().position(|d| d.old_file().path() == file))
+}
+
+fn in_conflict(repo: &Repository, file: &str) -> bool {
+    repo.status_file(Path::new(file)).is_ok_and(|s| s.contains(Status::CONFLICTED))
 }
 
 /// The working copy of a conflicted file, with the conflict sections marked.
 fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
-    let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
+    let workdir = repo.workdir().ok_or("noWorkdir")?;
     let gone = gone_side(repo, file);
     let full = workdir.join(file);
     if gone.is_some() && !full.exists() {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, ..Default::default() });
     }
-    let bytes = std::fs::read(full).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(full).map_err(Error::from)?;
     if bytes.contains(&0) {
         return Ok(FileDiff { path: file.into(), conflict: true, gone, binary: true, ..Default::default() });
     }
     let text = String::from_utf8_lossy(&bytes);
-    let (mut lines, mut side, mut conflicts) = (Vec::new(), ' ', 0);
+    let (mut lines, mut side) = (Vec::new(), ' ');
     for (i, line) in text.lines().enumerate() {
         let kind = if line.starts_with("<<<<<<<") {
-            conflicts += 1;
             side = '<';
             '='
         } else if line.starts_with("|||||||") {
@@ -304,31 +361,25 @@ fn conflict_view(repo: &Repository, file: &str) -> Result<FileDiff> {
         lines.push(DiffLine { kind: kind.to_string(), old_no: None, new_no: n, text: line.to_string() });
     }
     let too_large = lines.len() > MAX_DIFF_LINES;
-    let header = match conflicts {
-        // Nothing to compare: one side deleted the file and the other changed it.
-        0 if gone.is_some() => "Contenido actual del archivo".to_string(),
-        1 => "1 conflicto".to_string(),
-        n => format!("{n} conflictos"),
-    };
     Ok(FileDiff {
         path: file.into(),
         conflict: true,
         gone,
         too_large,
-        hunks: if too_large { vec![] } else { vec![DiffHunk { header, lines }] },
+        hunks: if too_large { vec![] } else { vec![DiffHunk { header: String::new(), fingerprint: patch::hash(&bytes)?, lines }] },
         ..Default::default()
     })
 }
 
-pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str>) -> Result<FileDiff> {
+pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str>, opts: DiffOpts) -> Result<FileDiff> {
     let repo = open(path)?;
     if source != DiffSource::Commit && submodules::in_conflict(&repo, file) {
         return Err(submodules::CONFLICT_HELP.into());
     }
-    if source != DiffSource::Commit && repo.status_file(Path::new(file)).map(|s| s.contains(Status::CONFLICTED)).unwrap_or(false) {
+    if source != DiffSource::Commit && in_conflict(&repo, file) {
         return conflict_view(&repo, file);
     }
-    let diff = build_diff(&repo, source, file, commit)?;
+    let diff = build_diff(&repo, source, file, commit, opts)?;
     let Some(i) = delta_index(&diff, file) else {
         return Ok(FileDiff { path: file.into(), ..Default::default() });
     };
@@ -341,7 +392,7 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
         .then(|| delta.old_file().path().map(|p| p.to_string_lossy().into_owned()))
         .flatten();
 
-    let Some(mut patch) = git2::Patch::from_diff(&diff, i).map_err(err)? else {
+    let Some(patch) = git2::Patch::from_diff(&diff, i).map_err(err)? else {
         return Ok(FileDiff { path: file.into(), old_path, binary: true, ..Default::default() });
     };
     let binary = patch.delta().flags().is_binary();
@@ -351,56 +402,101 @@ pub fn file_diff(path: &str, source: DiffSource, file: &str, commit: Option<&str
     let mut hunks = Vec::new();
     if !binary && !too_large {
         for h in 0..patch.num_hunks() {
-            let (hunk, n) = patch.hunk(h).map_err(err)?;
-            let header = String::from_utf8_lossy(hunk.header()).trim_end().to_string();
-            let mut lines = Vec::with_capacity(n);
-            for l in 0..n {
-                let line = patch.line_in_hunk(h, l).map_err(err)?;
-                let kind = match line.origin() {
-                    '+' | '>' => "+",
-                    '-' | '<' => "-",
-                    '=' => "\\",
-                    _ => " ",
-                };
-                let mut text = String::from_utf8_lossy(line.content()).into_owned();
-                if text.ends_with('\n') {
-                    text.pop();
-                    if text.ends_with('\r') {
-                        text.pop();
+            let hunk = patch::read_hunk(&patch, h)?;
+            let lines = hunk
+                .lines
+                .iter()
+                .map(|l| {
+                    let text = l.content.strip_suffix(b"\n").map(|t| t.strip_suffix(b"\r").unwrap_or(t)).unwrap_or(l.content);
+                    DiffLine {
+                        kind: (l.kind as char).to_string(),
+                        old_no: l.old_no,
+                        new_no: l.new_no,
+                        text: String::from_utf8_lossy(text).into_owned(),
                     }
-                }
-                lines.push(DiffLine { kind: kind.into(), old_no: line.old_lineno(), new_no: line.new_lineno(), text });
-            }
-            hunks.push(DiffHunk { header, lines });
+                })
+                .collect();
+            hunks.push(DiffHunk { header: hunk.header.clone(), fingerprint: hunk.fingerprint()?, lines });
         }
     }
-    let _ = &mut patch;
-    Ok(FileDiff { path: file.into(), old_path, binary, too_large, hunks, additions, deletions, ..Default::default() })
+    // If this fails the diff is still worth showing: applying part of it asks again.
+    let filtered = source != DiffSource::Commit && !hunks.is_empty() && ops::filtered(path, &delta_paths(&delta)).unwrap_or(false);
+    Ok(FileDiff { path: file.into(), old_path, binary, too_large, filtered, hunks, additions, deletions, ..Default::default() })
 }
 
-/// The patch for one hunk of a file, ready for `git apply`.
-pub fn hunk_patch(path: &str, source: DiffSource, file: &str, hunk: usize) -> Result<String> {
-    let repo = open(path)?;
-    let diff = build_diff(&repo, source, file, None)?;
-    let i = delta_index(&diff, file).ok_or("El archivo ya no tiene cambios")?;
-    let mut patch = git2::Patch::from_diff(&diff, i).map_err(err)?.ok_or("Archivo binario")?;
-    let buf = patch.to_buf().map_err(err)?;
-    let text = String::from_utf8_lossy(&buf);
+/// The full text of the two versions a diff compares, to give its lines the
+/// context a hunk lacks. A side is `None` when it doesn't exist or can't be
+/// shown as text: binary, not UTF-8 or larger than `MAX_SIDE_BYTES`.
+#[derive(Serialize, Default)]
+pub struct FileSides {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
 
-    // Split the patch into its file header and its hunks.
-    let mut header = String::new();
-    let mut hunks: Vec<String> = Vec::new();
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("@@") {
-            hunks.push(String::new());
-        }
-        match hunks.last_mut() {
-            Some(h) => h.push_str(line),
-            None => header.push_str(line),
+const MAX_SIDE_BYTES: u32 = 2 * 1024 * 1024;
+
+fn side_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() > MAX_SIDE_BYTES as usize || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn blob_text(repo: &Repository, id: Oid) -> Option<String> {
+    let blob = repo.find_blob(id).ok()?;
+    if blob.size() > MAX_SIDE_BYTES as usize { None } else { side_text(blob.content().to_vec()) }
+}
+
+/// A file on disk as the diff sees it: after the filters git runs to store it,
+/// such as the one for line endings. libgit2 only shows that through a diff, so
+/// this reads the new side of one that spans the whole file.
+fn worktree_text(repo: &Repository, file: &str, indexed: &Option<String>) -> Result<Option<String>> {
+    let on_disk = repo.workdir().and_then(|w| std::fs::symlink_metadata(w.join(file)).ok());
+    if on_disk.is_none_or(|m| m.len() > MAX_SIDE_BYTES as u64) {
+        return Ok(None);
+    }
+    let mut o = DiffOptions::new();
+    with_untracked(&mut o).pathspec(file).disable_pathspec_match(true).force_text(true).context_lines(MAX_SIDE_BYTES);
+    let diff = repo.diff_index_to_workdir(None, Some(&mut o)).map_err(err)?;
+    let patch = match delta_index(&diff, file) {
+        Some(i) => git2::Patch::from_diff(&diff, i).map_err(err)?,
+        None => None,
+    };
+    let Some(patch) = patch.filter(|p| p.num_hunks() > 0) else {
+        let new = diff.deltas().any(|d| d.status() == Delta::Untracked);
+        return Ok(if new { Some(String::new()) } else { indexed.clone() });
+    };
+    let mut bytes = Vec::new();
+    for h in 0..patch.num_hunks() {
+        for line in patch::read_hunk(&patch, h)?.lines.iter().filter(|l| matches!(l.kind, b' ' | b'+')) {
+            bytes.extend_from_slice(line.content);
         }
     }
-    let chosen = hunks.get(hunk).ok_or("Ese bloque ya no existe; recarga el diff")?;
-    Ok(format!("{header}{chosen}"))
+    Ok(side_text(bytes))
+}
+
+pub fn file_sides(path: &str, source: DiffSource, file: &str, commit: Option<&str>) -> Result<FileSides> {
+    let repo = open(path)?;
+    if source != DiffSource::Commit && in_conflict(&repo, file) {
+        // `conflict_view` shows the file on disk as it is.
+        let disk = repo.workdir().and_then(|w| std::fs::read(w.join(file)).ok());
+        return Ok(FileSides { old: None, new: disk.and_then(side_text) });
+    }
+    let diff = build_diff(&repo, source, file, commit, DiffOpts::default())?;
+    let Some(delta) = delta_index(&diff, file).and_then(|i| diff.get_delta(i)) else {
+        return Ok(FileSides::default());
+    };
+    let repository = |f: git2::DiffFile| matches!(f.mode(), FileMode::Commit | FileMode::Tree);
+    if repository(delta.old_file()) || repository(delta.new_file()) {
+        return Ok(FileSides::default());
+    }
+    let old = blob_text(&repo, delta.old_file().id());
+    let new = match source {
+        _ if delta.status() == Delta::Deleted => None,
+        DiffSource::Unstaged => worktree_text(&repo, file, &old)?,
+        _ => blob_text(&repo, delta.new_file().id()),
+    };
+    Ok(FileSides { old, new })
 }
 
 #[derive(Serialize)]

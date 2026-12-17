@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { t, tx } from "../i18n";
 import { pickDirectory } from "../pick";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, splitError, useStored } from "./ui";
@@ -29,7 +30,7 @@ export function CloneDialog({ onClose, onCloned }: Props) {
   const dest = parent && name ? `${parent.replace(/[\\/]+$/, "")}${sep}${name}` : "";
 
   const choose = async () => {
-    const dir = await pickDirectory("Carpeta donde clonar");
+    const dir = await pickDirectory(t("app.cloneWhere"));
     if (dir) setParent(dir);
   };
 
@@ -61,42 +62,42 @@ export function CloneDialog({ onClose, onCloned }: Props) {
   const { note, detail } = error ? splitError(error) : { note: null, detail: null };
 
   return (
-    <Modal title="Clonar un repositorio" onClose={() => !cloning && onClose()} width={520}>
+    <Modal title={t("app.cloneTitle")} onClose={() => !cloning && onClose()} width={520}>
       <form onSubmit={clone}>
         <div className="modal-body">
-          <FieldRow label="URL del repositorio">
+          <FieldRow label={t("app.repoUrl")}>
             <input
               className="mono"
               data-autofocus=""
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://github.com/usuario/repo.git"
+              placeholder={t("app.urlExample")}
               disabled={cloning}
               spellCheck={false}
             />
           </FieldRow>
           {/* Not a <label>: it would pass on to the field the clicks on the button. */}
           <div className="field">
-            <span className="field-label">Carpeta de destino</span>
+            <span className="field-label">{t("app.destination")}</span>
             <div className="input-row">
-              <input className="mono" readOnly value={parent} placeholder="Elige una carpeta" aria-label="Carpeta de destino" onClick={choose} disabled={cloning} />
-              <Button onClick={choose} disabled={cloning}>Elegir…</Button>
+              <input className="mono" readOnly value={parent} placeholder={t("app.chooseFolder")} aria-label={t("app.destination")} onClick={choose} disabled={cloning} />
+              <Button onClick={choose} disabled={cloning}>{t("app.choose")}</Button>
             </div>
-            {dest && <span className="hint">Se clonará en <span className="mono">{dest}</span></span>}
+            {dest && <span className="hint">{tx("app.cloneInto", { folder: <span className="mono">{dest}</span> })}</span>}
           </div>
-          <Checkbox checked={submodules} onChange={setSubmodules} disabled={cloning}>Descargar también los submódulos</Checkbox>
+          <Checkbox checked={submodules} onChange={setSubmodules} disabled={cloning}>{t("app.cloneSubmodules")}</Checkbox>
           {cloning && (
             <div className="clone-progress" role="status">
               <div className="progress" />
-              <span className="hint">{step === "submodules" ? "Descargando submódulos…" : "Clonando… Puede tardar si el repositorio es grande."}</span>
+              <span className="hint">{step === "submodules" ? t("app.downloadingSubmodules") : t("app.cloningLong")}</span>
             </div>
           )}
           {detail && <pre className="error-block" role="alert">{detail}</pre>}
           {note && (detail ? <span className="hint">{note}</span> : <div className="notice bad" role="alert"><Icon name="triangle-alert" size={14} /><span>{note}</span></div>)}
         </div>
         <div className="modal-actions">
-          <Button onClick={onClose} disabled={cloning}>Cancelar</Button>
-          <Button type="submit" variant="primary" disabled={!dest} loading={cloning}>{cloning ? "Clonando…" : "Clonar"}</Button>
+          <Button onClick={onClose} disabled={cloning}>{t("app.cancel")}</Button>
+          <Button type="submit" variant="primary" disabled={!dest} loading={cloning}>{cloning ? t("app.cloning") : t("app.clone")}</Button>
         </div>
       </form>
     </Modal>

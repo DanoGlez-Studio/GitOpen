@@ -1,8 +1,10 @@
 name: Release
 
-# Push a tag such as v0.2.0 to build GitOpen for macOS, Windows and Linux and
-# attach the installers to a draft release. Publish the draft from GitHub once
-# every platform is there. The tag must match "version" in tauri.conf.json.
+# Push a tag such as v0.8.0 to build GitOpen for Windows and Linux and attach the
+# installers to a draft release. The tag must match the version in the code.
+#
+# The Mac app is built, signed and notarized on the maintainer's computer, where
+# the certificate is: scripts/release-macos.sh adds it to the same draft.
 
 on:
   push:
@@ -13,22 +15,25 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/check-versions.mjs ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
   build:
     name: Build (${{ matrix.name }})
+    needs: check
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: macOS
-            os: macos-latest
-            args: --target universal-apple-darwin
           - name: Windows
             os: windows-latest
-            args: ""
           # The oldest supported Ubuntu, so the AppImage and .deb run on older distributions too.
           - name: Linux
             os: ubuntu-22.04
-            args: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -46,66 +51,52 @@ jobs:
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Both Mac architectures, for one universal app.
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
       - run: pnpm install --frozen-lockfile
 
-      # With the Apple secrets set, the Mac app is signed with the Developer ID
-      # certificate and notarized, so it opens without warnings. Without them it
-      # keeps an ad-hoc signature and the release still builds.
-      - name: Use the Apple signing secrets, if set
-        if: runner.os == 'macOS'
-        env:
-          CERT: ${{ secrets.APPLE_CERTIFICATE }}
-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          API_KEY: ${{ secrets.APPLE_API_KEY }}
-          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          if [ -z "$CERT" ] || [ -z "$IDENTITY" ]; then
-            echo "::warning::No Apple certificate in the repository secrets: the Mac app gets an ad-hoc signature and is not notarized."
-            exit 0
-          fi
-          keychain_password="$(openssl rand -hex 24)"
-          echo "::add-mask::$keychain_password"
-          {
-            echo "APPLE_CERTIFICATE=$CERT"
-            echo "APPLE_CERTIFICATE_PASSWORD=$CERT_PASSWORD"
-            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
-            echo "KEYCHAIN_PASSWORD=$keychain_password"
-          } >> "$GITHUB_ENV"
-          if [ -n "$API_KEY_P8" ] && [ -n "$API_KEY" ] && [ -n "$API_ISSUER" ]; then
-            key_path="$RUNNER_TEMP/AuthKey_$API_KEY.p8"
-            printf '%s\n' "$API_KEY_P8" > "$key_path"
-            {
-              echo "APPLE_API_ISSUER=$API_ISSUER"
-              echo "APPLE_API_KEY=$API_KEY"
-              echo "APPLE_API_KEY_PATH=$key_path"
-            } >> "$GITHUB_ENV"
-          else
-            echo "::warning::No App Store Connect API key in the repository secrets: the Mac app is signed but not notarized."
-          fi
-
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the updates, so installed apps accept them (scripts/new-updater-key.sh).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseName: GitOpen ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseBody: |
             Download the installer for your system below.
 
-            - **macOS 11 or later** (Apple silicon and Intel): `GitOpen_*_universal.dmg`. If macOS says it can't verify the developer, right-click GitOpen in Applications and choose Open.
+            - **macOS 11 or later** (Apple silicon and Intel): `GitOpen_*_universal.dmg`.
             - **Windows**: `GitOpen_*_x64-setup.exe` or `GitOpen_*_x64_en-US.msi`. Windows SmartScreen may warn that the publisher is unknown: choose More info, then Run anyway.
             - **Linux**: `GitOpen_*_amd64.AppImage` (any distribution), `.deb` (Debian, Ubuntu) or `.rpm` (Fedora, openSUSE).
 
             GitOpen uses the `git` installed on your computer, so install Git first if you don't have it.
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: --config src-tauri/tauri.release.conf.json
+
+  verify:
+    name: Check the files
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every installer has its update signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        if: github.ref_type == 'tag'
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort | tee files.txt
+          for pattern in 'x64-setup\.exe' 'x64_en-US\.msi' 'amd64\.AppImage' 'amd64\.deb' 'x86_64\.rpm'; do
+            grep -qE "$pattern\$" files.txt && grep -qE "$pattern\.sig\$" files.txt || { echo "::error::Missing $pattern or its signature"; exit 1; }
+          done
+          gh release download "$TAG" -p latest.json
+          jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("windows-x86_64") and has("linux-x86_64")) and all(.platforms[]; .signature != "" and (.url | test("/download/" + "v" + $v + "/")))' latest.json
+          # Signed with the key that installed apps trust, not just signed.
+          mkdir files && gh release download "$TAG" -D files
+          node scripts/verify-updates.mjs files
