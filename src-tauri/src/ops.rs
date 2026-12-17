@@ -102,7 +102,7 @@ pub fn git(dir: &str, args: &[&str]) -> Result<String> {
     finish(out)
 }
 
-fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String> {
+pub(crate) fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String> {
     let mut child = git_command(dir)
         .args(args)
         .stdin(Stdio::piped())
@@ -350,6 +350,7 @@ pub fn reset(dir: &str, sha: &str, mode: &str) -> Result<()> {
     let flag = match mode {
         "soft" => "--soft",
         "hard" => "--hard",
+        "keep" => "--keep",
         _ => "--mixed",
     };
     git(dir, &["reset", "-q", flag, sha]).map(drop)

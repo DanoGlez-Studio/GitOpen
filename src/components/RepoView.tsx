@@ -1,7 +1,9 @@
 import { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, WorkingStatus } from "../api";
+import { api, BranchInfo, commitWebUrl, CommitLog, CommitRow, PullMode, RefLabel, RepoInfo, StashEntry, StatusEntry, SubmoduleFollow, SubmoduleInfo, UndoInfo, WorkingStatus } from "../api";
+import { undoLabel } from "../undo";
 import { isReading, readRepo } from "../readRepo";
+import { ActivityView } from "./ActivityView";
 import { CommitGraph, WIP } from "./CommitGraph";
 import { repoNameFromUrl } from "./CloneDialog";
 import { CommitPanel, PanelSkeleton } from "./CommitPanel";
@@ -53,6 +55,10 @@ interface RepoRead {
   log: CommitLog;
 }
 
+// Toasts outlive the view that showed them, since each tab mounts its own: they
+// find the one on screen by its repository.
+const undoFromToast = new Map<string, (id: number) => void>();
+
 interface Props {
   path: string;
   /** `lane`: graph lane of the current commit, for the color of the tab. */
@@ -73,6 +79,8 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
   const [diff, setDiff] = useState<DiffTarget | null>(null);
   const [fileView, setFileView] = useState<{ file: string; tab: FileTab } | null>(null);
+  const [activity, setActivity] = useState(false);
+  const [undoInfo, setUndoInfo] = useState<UndoInfo | null>(null);
   const [rebaseBase, setRebaseBase] = useState<{ sha: string; label: string } | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -98,7 +106,18 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     };
   }, []);
 
+  /** Read what can be undone now, and say if it is something new. */
+  const lastUndo = useRef(0);
+  const readUndo = useCallback(async () => {
+    const info = await api.undoLast(path).catch(() => null);
+    if (mounted.current) setUndoInfo(info);
+    const isNew = !!info && info.id > lastUndo.current;
+    if (isNew) lastUndo.current = info.id;
+    return isNew ? info : null;
+  }, [path]);
+
   const load = useCallback(async (fresh = true) => {
+    readUndo();
     try {
       const [i, l, s, st, subs] = await readRepo(path, fresh);
       // The tab was closed while reading: don't bring it back.
@@ -118,7 +137,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       if (mounted.current) setError(String(e));
       return false;
     }
-  }, [path]);
+  }, [path, readUndo]);
 
   useEffect(() => {
     load(false);
@@ -220,13 +239,22 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     [ui],
   );
 
+  const undoAction = (undo: UndoInfo | null) =>
+    undo
+      ? [{
+          label: "Deshacer",
+          onClick: () => (undoFromToast.get(path) ?? (() => ui.toast("Vuelve a la pestaña del repositorio para deshacerlo")))(undo.id),
+        }]
+      : undefined;
+
   /** Run a Git action: busy state, a toast on failure (or success), then reload. */
   const run = useCallback(
     async (fn: () => Promise<unknown>, success?: string, { label = "Trabajando…", failure = "No se ha podido completar" }: RunOptions = {}) => {
       setBusy(label);
       try {
         const result = await fn();
-        if (success) ui.toast(success, "success");
+        const undo = await readUndo();
+        if (success) ui.toast(success, "success", { actions: undoAction(undo) });
         if (isFollow(result)) noteSubmodules(result);
         return true;
       } catch (e) {
@@ -237,8 +265,30 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         await load();
       }
     },
-    [ui, load, noteSubmodules],
+    [ui, load, noteSubmodules, readUndo],
   );
+
+  const undo = async (info: UndoInfo) => {
+    if (
+      info.pushed &&
+      !(await ui.confirm({
+        title: `¿${undoLabel(info)}?`,
+        message: "Esos commits ya están en el remoto, y allí seguirán. Tu rama quedará por detrás, y para quitarlos también del remoto haría falta un push forzado.",
+        confirm: "Deshacer aquí",
+      }))
+    )
+      return;
+    const done = await run(() => api.undoRun(path, info.id), undefined, { label: "Deshaciendo…", failure: "No se ha podido deshacer" });
+    if (done) ui.toast(`${undoLabel(info).replace("Deshacer", "Deshecho:")}`, "success");
+  };
+  useEffect(() => {
+    undoFromToast.set(path, (id) => {
+      if (busyRef.current) ui.toast("Espera a que termine lo que está en marcha");
+      else if (undoInfo?.id !== id) ui.toast("Ya has hecho otra cosa después: usa el botón Deshacer de la barra");
+      else undo(undoInfo);
+    });
+    return () => void undoFromToast.delete(path);
+  });
 
   const head = info?.localBranches.find((b) => b.isHead) ?? null;
   const headName = info?.head ?? "HEAD";
@@ -264,8 +314,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     setBusy(`Trayendo cambios de ${head?.upstream ?? remoteName}…`);
     try {
       const follow = await api.pull(path, mode);
+      const undo = await readUndo();
       const news = await loadNews(before);
-      ui.toast("Pull hecho", "success", { text: news ? `${news.text}.` : undefined });
+      ui.toast("Pull hecho", "success", { text: news ? `${news.text}.` : undefined, actions: undoAction(undo) });
       if (isFollow(follow)) noteSubmodules(follow);
     } catch (e) {
       ui.toast("No se ha podido hacer pull", "error", errorToast(e));
@@ -376,10 +427,16 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
         searchRef.current?.focus();
         searchRef.current?.select();
       }
+      // In a text field it undoes text, and a dialog on top has to be answered first.
+      const typing = e.target instanceof HTMLElement && e.target.closest("input:not([type=checkbox]), textarea, [contenteditable]");
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !typing && !document.querySelector(".overlay:not(.ghost)")) {
+        e.preventDefault();
+        if (undoInfo && !busy) undo(undoInfo);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  });
 
   // --- Actions -------------------------------------------------------------
   const newBranch = async (start: string | null, startLabel: string) => {
@@ -432,6 +489,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     const subs = entries.filter((e) => e.submodule);
     const loose = submodules.filter((s) => s.looseCommits > 0 && subs.some((e) => e.path === s.path));
     const [only] = entries;
+    const back = await api.canRestore(path, entries.map((e) => e.path)).catch(() => false);
     const ok = await ui.confirm({
       title: entries.length === 1 ? "¿Descartar los cambios?" : `¿Descartar los cambios de ${entries.length} archivos?`,
       message: (
@@ -447,7 +505,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
           {loose.map((s) => (
             <span key={s.path}><strong>{s.path} tiene {plural(s.looseCommits, "commit", "commits")} sin rama</strong>: crea una rama dentro si quieres conservarlos. </span>
           ))}
-          No se puede deshacer.
+          {back ? "Podrás deshacerlo mientras no cierres GitOpen." : <strong>No se puede deshacer.</strong>}
         </>
       ),
       confirm: "Descartar",
@@ -555,13 +613,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
     if (!ok) return;
     try {
       await api.deleteBranch(path, b.name, false);
-      ui.toast(`Rama ${b.name} eliminada`, "success");
+      ui.toast(`Rama ${b.name} eliminada`, "success", { actions: undoAction(await readUndo()) });
     } catch (e) {
       const msg = String(e);
       if (/not fully merged|no está fusionad/i.test(msg)) {
         const force = await ui.confirm({
           title: "La rama tiene commits sin fusionar",
-          message: `Si eliminas ${b.name}, sus commits que no están en otra rama se perderán.`,
+          message: `${b.name} tiene commits que no están en ninguna otra rama. Podrás deshacerlo, y encontrarlos en Actividad si has estado en ella.`,
           confirm: "Eliminar igualmente",
           danger: true,
         });
@@ -740,6 +798,7 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
 
   const openFileView = (file: string, tab: FileTab) => {
     setDiff(null);
+    setActivity(false);
     setFileView({ file, tab });
   };
 
@@ -809,6 +868,13 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
       onNewBranch={() => newBranch(null, headName)}
       onStash={stash}
       onPop={() => run(() => api.stashAction(path, "pop", 0), "Stash aplicado")}
+      undo={undoInfo}
+      onUndo={() => undoInfo && undo(undoInfo)}
+      onActivity={() => {
+        setDiff(null);
+        setFileView(null);
+        setActivity(true);
+      }}
       onRefresh={() => run(async () => {}, undefined, { label: "Actualizando…" })}
       searchRef={searchRef}
       query={query}
@@ -923,8 +989,9 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               onClose={() => setDiff(null)}
               onApply={async (picks, action, lines) => {
                 const what = lines === null ? "este bloque" : lines === 1 ? "esta línea" : `estas ${lines} líneas`;
-                if (action === "discard" && !(await ui.confirm({ title: `¿Descartar ${what}?`, message: "Esos cambios se perderán. No se puede deshacer.", confirm: "Descartar", danger: true }))) return;
-                run(() => api.applyLines(path, diff.file, picks, action));
+                const discarding = action === "discard";
+                if (discarding && !(await ui.confirm({ title: `¿Descartar ${what}?`, message: (await api.canRestore(path, [diff.file]).catch(() => false)) ? "Podrás deshacerlo mientras no cierres GitOpen." : <strong>No se puede deshacer.</strong>, confirm: "Descartar", danger: true }))) return;
+                run(() => api.applyLines(path, diff.file, picks, action), discarding ? "Cambios descartados" : undefined);
               }}
               onFileView={(tab) => openFileView(diff.file, tab)}
               onReveal={() => revealFile(diff.file)}
@@ -951,6 +1018,25 @@ export function RepoView({ path, onLoaded, onOpenRepo }: Props) {
               onPickCommit={(id) => {
                 setFileView(null);
                 pick(id);
+              }}
+            />
+          ) : activity ? (
+            <ActivityView
+              repo={info.path}
+              version={version}
+              onClose={() => setActivity(false)}
+              onPick={(id) => {
+                setActivity(false);
+                pick(id);
+              }}
+              onBranchHere={(e) => newBranch(e.id, e.shortId)}
+              onReturn={async (e) => {
+                const ok = await ui.confirm({
+                  title: `¿Volver a ${e.shortId}?`,
+                  message: <>{headName} apuntará a <code>{e.summary}</code>. Tus cambios sin confirmar se conservan; si chocan, no se toca nada. Podrás deshacerlo.</>,
+                  confirm: "Volver a este punto",
+                });
+                if (ok) run(() => api.reset(path, e.id, "keep"), `${headName} vuelve a ${e.shortId}`);
               }}
             />
           ) : empty && wipFiles === 0 ? (

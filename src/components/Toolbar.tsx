@@ -1,5 +1,6 @@
 import { RefObject, useEffect, useRef } from "react";
-import { BranchInfo, PullMode } from "../api";
+import { BranchInfo, PullMode, UndoInfo } from "../api";
+import { undoLabel } from "../undo";
 import { Icon, IconName } from "./icons";
 import { below, IconButton, shortcut, Spinner, useUI } from "./ui";
 
@@ -57,6 +58,10 @@ interface Props {
   onNewBranch: () => void;
   onStash: () => void;
   onPop: () => void;
+  /** The last action that can be undone. */
+  undo: UndoInfo | null;
+  onUndo: () => void;
+  onActivity: () => void;
   onRefresh: () => void;
   searchRef: RefObject<HTMLInputElement | null>;
   query: string;
@@ -134,6 +139,19 @@ export function Toolbar(p: Props) {
         <Tool icon="git-branch" label="Rama" title="Nueva rama desde HEAD" disabled={off || p.unborn} onClick={p.onNewBranch} />
         <Tool icon="archive" label="Stash" title="Guardar los cambios en un stash" disabled={off || p.changes === 0} onClick={p.onStash} />
         <Tool icon="archive-restore" label="Pop" title="Aplicar y borrar el último stash" disabled={off || p.stashes === 0} onClick={p.onPop} />
+        <div className="split">
+          <Tool icon="undo-2" label="Deshacer" title={p.undo ? `${undoLabel(p.undo)} (${shortcut("Z")})` : "No hay nada que deshacer"} disabled={off || !p.undo} onClick={p.onUndo} />
+          <Caret
+            label="Deshacer y actividad"
+            disabled={!p.ready}
+            onClick={(e) =>
+              ui.menu(below(e.currentTarget), [
+                { label: p.undo ? undoLabel(p.undo) : "Nada que deshacer", icon: "undo-2", disabled: off || !p.undo, onClick: p.onUndo },
+                { label: "Ver toda la actividad", icon: "list", onClick: p.onActivity },
+              ])
+            }
+          />
+        </div>
       </div>
       <span className={p.busy ? "tool-busy on" : "tool-busy"} role="status">
         {p.busy && <Spinner />}

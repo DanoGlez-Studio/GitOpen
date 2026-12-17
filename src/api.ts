@@ -253,6 +253,32 @@ export interface RebaseStep {
   message?: string | null;
 }
 
+/** An action that can be undone. */
+export interface UndoInfo {
+  id: number;
+  kind:
+    | "commit" | "amend" | "merge" | "rebase" | "cherryPick" | "revert" | "pull" | "reset" | "checkout" | "createBranch"
+    | "renameBranch" | "deleteBranch" | "moveBranch" | "deleteTag" | "createTag" | "dropStash" | "discard";
+  /** A branch, tag, short SHA, stash message or file; for several files, how many. */
+  subject: string | null;
+  /** The commits it made are already in the branch's remote, where undoing changes nothing. */
+  pushed: boolean;
+}
+
+/** One of the places HEAD has been. */
+export interface ReflogEntry {
+  index: number;
+  id: string;
+  shortId: string;
+  previous: string | null;
+  /** Git's name for what moved it: "commit (amend)", "rebase (finish)", "checkout"… */
+  action: string;
+  message: string;
+  time: number;
+  /** Null if the commit no longer exists. */
+  summary: string | null;
+}
+
 export interface Identity {
   name: string | null;
   email: string | null;
@@ -262,7 +288,8 @@ export interface Identity {
 
 export type HunkAction = "stage" | "unstage" | "discard";
 export type PullMode = "ff" | "merge" | "rebase";
-export type ResetMode = "soft" | "mixed" | "hard";
+/** "keep" moves the branch and the files, but stops if local changes are in the way. */
+export type ResetMode = "soft" | "mixed" | "hard" | "keep";
 
 let running = 0;
 let idle: (() => void)[] = [];
@@ -346,6 +373,12 @@ export const api = {
     call("stash_save", { path, message, includeUntracked }),
   stashAction: (path: string, action: "apply" | "pop" | "drop", index: number) =>
     call<string>("stash_action", { path, action, index }),
+
+  undoLast: (path: string) => call<UndoInfo | null>("undo_last", { path }),
+  undoRun: (path: string, id: number) => call<SubmoduleFollow>("undo_run", { path, id }),
+  /** Whether discarding these files could be undone afterwards. */
+  canRestore: (path: string, files: string[]) => call<boolean>("can_restore", { path, files }),
+  reflog: (path: string, limit?: number) => call<ReflogEntry[]>("reflog", { path, limit }),
 
   submodules: (path: string) => call<SubmoduleInfo[]>("submodules", { path }),
   submoduleAdd: (path: string, url: string, dest: string, branch: string | null) =>

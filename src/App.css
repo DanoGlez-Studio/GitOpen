@@ -509,6 +509,16 @@ kbd { margin-right: 4px; padding: 1px 5px; border: 1px solid var(--line); border
 .d-body .picked .ln-no, .d-body .picked .ln-sign { background: var(--acc); color: var(--acctx); opacity: 1; }
 .d-body:focus-visible { outline: none; }
 .d-body:focus-visible .at { outline: var(--focus); outline-offset: -2px; }
+.activity { margin: 0; padding: 4px 0; list-style: none; }
+.activity li { position: relative; min-height: 46px; display: flex; align-items: center; gap: 12px; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+.activity .pill { min-width: 76px; justify-content: center; }
+.activity-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; border-radius: 4px; }
+.activity-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-text:hover:not(:disabled) > span:first-child { text-decoration: underline; }
+.activity-time { flex: none; width: 96px; text-align: right; }
+.activity-actions { flex: none; display: flex; gap: 6px; }
+.activity li > .activity-actions:has(.btn) { position: absolute; right: 12px; padding-left: 24px; background: linear-gradient(90deg, transparent, var(--bg) 20px); opacity: 0; }
+.activity li:hover > .activity-actions, .activity li:focus-within > .activity-actions { opacity: 1 !important; }
 .tok { color: var(--dark); }
 [data-theme="light"] .tok { color: var(--light); }
 .ln-add .strong { border-radius: 3px; background: var(--okstrong); }
