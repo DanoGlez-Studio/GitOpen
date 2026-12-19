@@ -115,6 +115,7 @@ export const repo: Same<typeof spanish> = {
   branchDeleted: "分支 {name} 已删除",
   unmergedTitle: "此分支有未合并的提交",
   unmergedText: "{name} 包含不在任何其他分支中的提交。此操作可以撤销；如果曾切换到该分支，也可以在“活动”中找到这些提交。",
+  unmergedFinal: "{name} 包含不在任何其他分支中的提交。此操作无法撤销，但如果曾切换到该分支，可以在“活动”中找到这些提交。",
   deleteAnyway: "仍然删除",
   branchNotDeleted: "无法删除 {name}",
   checkoutRemote: "检出为本地分支",
@@ -218,6 +219,7 @@ export const repo: Same<typeof spanish> = {
   conflictResolved: "冲突已解决",
   returnAsk: "回到 {sha}？",
   returnText: "{branch} 将指向 {commit}。未提交的变更会保留；如果它们妨碍操作，则不会做任何改动。此操作可以撤销。",
+  returnFinal: "{branch} 将指向 {commit}。未提交的变更会保留；如果它们妨碍操作，则不会做任何改动。此操作无法撤销。",
   return: "回到此处",
   returned: "{branch} 已回到 {sha}",
   noCommits: "还没有提交",
@@ -233,5 +235,7 @@ export const repo: Same<typeof spanish> = {
   pushAndCreate: "推送并创建",
   createWithout: "不包含它们，直接创建",
   notPushed: "未推送",
+  broken: { other: "有 {n} 个分支或标签无法显示" },
+  brokenText: "引用本身或其提交缺失或已损坏：{names}",
   mergeReady: "没有冲突：提交即可完成合并。",
 };

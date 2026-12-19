@@ -22,6 +22,7 @@ use git2::{AttrCheckFlags, AttrValue, Delta, DiffDelta, DiffFindOptions, FileMod
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::commits;
 use crate::error::{Error, Result};
 use crate::ops::{finish, git, git_command, git_stdin, no_git};
 use crate::worktree::{DiffSource, err, open};
@@ -724,13 +725,13 @@ pub fn can_unstash(dir: &str, stash: &str) -> Result<()> {
         return Ok(());
     }
     let repo = open(dir)?;
-    let stash = repo.revparse_single(stash).and_then(|o| o.peel_to_commit()).map_err(err)?;
-    let has = |from: Option<Tree>, to: &git2::Commit| -> Result<bool> {
-        let diff = repo.diff_tree_to_tree(from.as_ref(), Some(&to.tree().map_err(err)?), None).map_err(err)?;
+    let stash = commits::read(&repo, commits::find(&repo, stash)?)?;
+    let has = |from: Option<Tree>, to: &commits::Commit| -> Result<bool> {
+        let diff = repo.diff_tree_to_tree(from.as_ref(), Some(&to.tree(&repo)?), None).map_err(err)?;
         Ok(diff.deltas().any(|d| in_delta(&repo, &d)))
     };
-    let base = stash.parent(0).and_then(|b| b.tree()).ok();
-    if has(base, &stash)? || stash.parent(2).is_ok_and(|untracked| has(None, &untracked).unwrap_or(true)) { Err(MISSING.into()) } else { Ok(()) }
+    let untracked = stash.parents().get(2).map(|id| commits::read(&repo, *id)).transpose()?;
+    if has(stash.parent_tree(&repo)?, &stash)? || untracked.is_some_and(|untracked| has(None, &untracked).unwrap_or(true)) { Err(MISSING.into()) } else { Ok(()) }
 }
 
 /// What git, its hooks or a server say about LFS.
@@ -929,9 +930,9 @@ pub struct LargeFiles {
 /// files that will be staged with it.
 pub fn large_files(dir: &str, loose: &[String]) -> Result<LargeFiles> {
     let repo = open(dir)?;
-    let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let head = commits::head_tree(&repo)?;
     // What a merge brings is already in the history.
-    let merged: Option<Tree> = repo.revparse_single("MERGE_HEAD").and_then(|o| o.peel_to_tree()).ok();
+    let merged: Option<Tree> = commits::find(&repo, "MERGE_HEAD").and_then(|id| commits::read(&repo, id)?.tree(&repo)).ok();
     let mut diff = repo.diff_tree_to_index(head.as_ref(), None, None).map_err(err)?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true).exact_match_only(true))).map_err(err)?;
     let odb = repo.odb().map_err(err)?;

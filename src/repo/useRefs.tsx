@@ -63,9 +63,10 @@ export function useRefs(repo: Repo, view: View, nav: Navigation, remotes: Remote
       ui.toast(t("repo.branchDeleted", { name: b.name }), "success", { actions: undoAction(await readUndo()) });
     } catch (e) {
       if (e instanceof CommandError && e.code === "branchNotMerged") {
+        const back = await api.canUndo(path, { kind: "deleteBranch", name: b.name }).catch(() => false);
         const force = await ui.confirm({
           title: t("repo.unmergedTitle"),
-          message: t("repo.unmergedText", { name: b.name }),
+          message: t(back ? "repo.unmergedText" : "repo.unmergedFinal", { name: b.name }),
           confirm: t("repo.deleteAnyway"),
           danger: true,
         });

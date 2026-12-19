@@ -28,5 +28,10 @@ describe("repoNameFromUrl", () => {
 
 it("fullDate survives a date out of any calendar", () => {
   expect(fullDate(9999999999999999)).toBe("—");
+  expect(relativeTime(9999999999999999)).toBe("—");
   expect(fullDate(0)).toMatch(/19(70|69)/);
+});
+
+it("a date that can't be read isn't made up", () => {
+  expect([fullDate(null), relativeTime(null)]).toEqual(["—", "—"]);
 });

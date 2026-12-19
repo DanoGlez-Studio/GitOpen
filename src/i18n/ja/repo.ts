@@ -115,6 +115,7 @@ export const repo: Same<typeof spanish> = {
   branchDeleted: "ブランチ {name} を削除しました",
   unmergedTitle: "ブランチに未マージのコミットがあります",
   unmergedText: "{name} には、ほかのどのブランチにもないコミットがあります。この操作は元に戻せます。また、そのブランチにいたことがあれば、アクティビティでコミットを見つけられます。",
+  unmergedFinal: "{name} には、ほかのどのブランチにもないコミットがあります。この操作は元に戻せません。ただし、そのブランチにいたことがあれば、アクティビティでコミットを見つけられます。",
   deleteAnyway: "このまま削除",
   branchNotDeleted: "{name} を削除できませんでした",
   checkoutRemote: "ローカルブランチとしてチェックアウト",
@@ -218,6 +219,7 @@ export const repo: Same<typeof spanish> = {
   conflictResolved: "競合を解決しました",
   returnAsk: "{sha} に戻りますか？",
   returnText: "{branch} は {commit} を指すようになります。未コミットの変更は保持されます。変更が妨げになる場合は、何も変更しません。この操作は元に戻せます。",
+  returnFinal: "{branch} は {commit} を指すようになります。未コミットの変更は保持されます。変更が妨げになる場合は、何も変更しません。この操作は元に戻せません。",
   return: "この時点に戻る",
   returned: "{branch} を {sha} に戻しました",
   noCommits: "コミットはまだありません",
@@ -233,5 +235,7 @@ export const repo: Same<typeof spanish> = {
   pushAndCreate: "プッシュして作成",
   createWithout: "含めずに作成",
   notPushed: "未プッシュ",
+  broken: { other: "表示できないブランチまたはタグが {n} 個あります" },
+  brokenText: "参照そのもの、またはそのコミットが見つからないか、壊れています: {names}",
   mergeReady: "競合はありません。コミットするとマージが完了します。",
 };

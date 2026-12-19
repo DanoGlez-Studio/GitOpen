@@ -27,6 +27,7 @@ export const drag: Same<typeof es> = {
   moveAsk: "{branch} を {sha} に移動しますか？",
   moveLeaves: { other: "{n} 件のコミットが {branch} から外れます。" },
   moveNowhere: { other: "ほかのどのブランチにもタグにもないコミットは {n} 件です。この操作は元に戻せます。コミットはアクティビティでも見つけられます。" },
+  moveNowhereFinal: { other: "ほかのどのブランチにもタグにもないコミットは {n} 件です。この操作は元に戻せません。ただし、そのブランチにいたことがあれば、アクティビティでコミットを見つけられます。" },
   moveCurrent: "ファイルは {sha} の内容になります。未コミットの変更は保持されます。重なる場合は何も変更しません。",
   switchedBack: "完了できなかったため、変更を保持したまま {branch} に戻りました",
   stayed: "元のブランチに戻れなかったため、まだ {branch} にいます",

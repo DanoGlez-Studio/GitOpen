@@ -1,5 +1,5 @@
 import { CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CommitRow, GraphRow, PullRequest, RefLabel, fullDate, relativeTime } from "../api";
+import { CommitRow, GraphRow, PullRequest, RefLabel, fullDate, relativeTime, UNKNOWN } from "../api";
 import { isCombo } from "../commands/keys";
 import { dragClass, Dragging } from "../drag";
 import { commitOf, History } from "../history";
@@ -230,9 +230,9 @@ const Row = memo(function Row({ c, top, total, graphWidth, maxRefs, selected, ma
         {rest.length > 0 && <span className="ref ref-more" title={rest.map((r) => r.name).join("\n")}>+{rest.length}</span>}
         <span className="commit-summary">{c.summary}</span>
       </div>
-      <span className="commit-author col-author" title={c.email}>
+      <span className="commit-author col-author" title={c.email || UNKNOWN}>
         <Avatar name={c.author} email={c.email} size={18} />
-        <span>{c.author}</span>
+        <span>{c.author || UNKNOWN}</span>
       </span>
       <span className="commit-time col-time" title={fullDate(c.time)}>{relativeTime(c.time)}</span>
       <span className="commit-sha col-sha">{c.shortId}</span>

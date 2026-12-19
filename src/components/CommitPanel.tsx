@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, CommitDetail, FileChange, fullDate } from "../api";
+import { api, CommitDetail, FileChange, fullDate, UNKNOWN } from "../api";
 import { t } from "../i18n";
 import { FileList } from "./FileList";
 import { Avatar, CopyButton, ErrorState, IconButton, SkeletonLines } from "./ui";
@@ -72,11 +72,11 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
 
         <dl className="meta">
           <dt>{t("panels.author")}</dt>
-          <dd className="meta-person" title={`${detail.author} <${detail.email}>`}>
+          <dd className="meta-person" title={`${detail.author || UNKNOWN} <${detail.email || UNKNOWN}>`}>
             <Avatar name={detail.author} email={detail.email} size={22} />
             <span>
-              <span className="selectable">{detail.author}</span>
-              <span className="muted small selectable">{detail.email}</span>
+              <span className="selectable">{detail.author || UNKNOWN}</span>
+              <span className="muted small selectable">{detail.email || UNKNOWN}</span>
               <span className="muted small">{fullDate(detail.authorTime)}</span>
             </span>
           </dd>
@@ -84,7 +84,7 @@ export function CommitPanel({ repo, id, onPick, activeFile, onOpenFile, onMenu, 
             <>
               <dt>{t("panels.committer")}</dt>
               <dd>
-                {detail.committer}
+                {detail.committer || UNKNOWN}
                 <div className="muted small">{fullDate(detail.commitTime)}</div>
               </dd>
             </>

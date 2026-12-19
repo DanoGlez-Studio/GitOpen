@@ -826,7 +826,7 @@ export function Avatar({ name, email, size = 20 }: { name: string; email: string
   return (
     <span
       className="avatar"
-      title={`${name} <${email}>`}
+      title={`${name || "—"} <${email || "—"}>`}
       style={{ width: size, height: size, fontSize: size * 0.43, background: AVATAR_COLORS[hash(email || name) % AVATAR_COLORS.length] }}
     >
       {initials}

@@ -1,0 +1,16 @@
+name: An idea
+description: Something GitOpen could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do?
+      description: The situation you are in, and how you do it today. In English or Spanish.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How would you like it to work?
+      description: If another program does it well, say which one.

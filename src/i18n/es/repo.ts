@@ -112,6 +112,7 @@ export const repo = {
   branchDeleted: "Rama {name} eliminada",
   unmergedTitle: "La rama tiene commits sin fusionar",
   unmergedText: "{name} tiene commits que no están en ninguna otra rama. Podrás deshacerlo, y encontrarlos en Actividad si has estado en ella.",
+  unmergedFinal: "{name} tiene commits que no están en ninguna otra rama. No podrás deshacerlo, pero sí encontrarlos en Actividad si has estado en ella.",
   deleteAnyway: "Eliminar igualmente",
   branchNotDeleted: "No se ha podido eliminar {name}",
   checkoutRemote: "Traer como rama local (checkout)",
@@ -215,6 +216,7 @@ export const repo = {
   conflictResolved: "Conflicto resuelto",
   returnAsk: "¿Volver a {sha}?",
   returnText: "{branch} apuntará a {commit}. Tus cambios sin confirmar se conservan; si chocan, no se toca nada. Podrás deshacerlo.",
+  returnFinal: "{branch} apuntará a {commit}. Tus cambios sin confirmar se conservan; si chocan, no se toca nada. No podrás deshacerlo.",
   return: "Volver a este punto",
   returned: "{branch} vuelve a {sha}",
   noCommits: "Todavía no hay commits",
@@ -230,5 +232,7 @@ export const repo = {
   pushAndCreate: "Subir y crear",
   createWithout: "Crear sin subirlos",
   notPushed: "sin subir",
+  broken: { one: "Hay {n} rama o etiqueta que no se puede mostrar", other: "Hay {n} ramas o etiquetas que no se pueden mostrar" },
+  brokenText: "Falta o está dañada la propia referencia, o su commit: {names}",
   mergeReady: "Sin conflictos: haz commit para terminar el merge.",
 } as const;

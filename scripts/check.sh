@@ -8,5 +8,5 @@ pnpm install --frozen-lockfile
 pnpm check-versions
 pnpm build
 pnpm test
-cd src-tauri
-cargo test --all-targets
+(cd src-tauri && cargo test --all-targets)
+pnpm e2e

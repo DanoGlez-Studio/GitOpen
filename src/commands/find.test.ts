@@ -13,7 +13,7 @@ const branch = (name: string, isHead = false): BranchInfo => ({ name, target: "a
 const commit = (i: number, summary: string): CommitRow => ({ id: i.toString(16).padStart(40, "0"), shortId: i.toString(16).padStart(7, "0"), summary, author: "Ada", email: "", time: 0, parents: [], refs: [], graph: { column: 0, color: 0, segments: [] } });
 const offer = (change: { local?: string[]; remote?: string[]; tags?: string[]; commits?: CommitRow[] }): Offer => ({
   info: { localBranches: (change.local ?? []).map((b) => branch(b)), remoteBranches: (change.remote ?? []).map((b) => branch(b)), tags: change.tags ?? [], common: "/r/.git" } as unknown as RepoInfo,
-  log: { commits: change.commits ?? [], total: 0, refs: "", filter: { only: [], hidden: [] }, index: new Map() },
+  log: { commits: change.commits ?? [], total: 0, broken: [], refs: "", filter: { only: [], hidden: [] }, index: new Map() },
   status: { state: "clean", staged: [{ path: "src/new.ts", status: "added" }], unstaged: [{ path: "src/App.tsx", status: "modified" }], conflicted: [] } as unknown as Offer["status"],
   trees: [],
   pulls: [],

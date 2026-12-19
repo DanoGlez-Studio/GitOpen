@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, CommitBrief, CommitList, Comparison, FileChange, RepoInfo, relativeTime } from "../api";
+import { api, CommitBrief, CommitList, Comparison, FileChange, RepoInfo, relativeTime, UNKNOWN } from "../api";
 import { branchRef, CompareTarget, refName, tagRef, tip } from "../compare";
 import { isComposing } from "../commands/keys";
 import { t, tx } from "../i18n";
@@ -77,7 +77,7 @@ function Commits({ commits: { list, truncated }, name, other, onPick }: { commit
           <Avatar name={c.author} email={c.email} size={26} />
           <span className="fh-main">
             <span className="fh-summary">{c.summary}</span>
-            <span className="fh-meta">{c.author} · {relativeTime(c.time)}</span>
+            <span className="fh-meta">{c.author || UNKNOWN} · {relativeTime(c.time)}</span>
           </span>
           <span className="mono muted">{c.shortId}</span>
         </button>

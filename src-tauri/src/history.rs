@@ -7,6 +7,7 @@ use std::path::Path;
 use git2::{Oid, Repository, Sort};
 use serde::Serialize;
 
+use crate::commits::{self, Commit, Hidden};
 use crate::error::{Error, Result};
 
 fn err(e: git2::Error) -> Error {
@@ -25,28 +26,28 @@ pub struct CommitBrief {
     pub summary: String,
     pub author: String,
     pub email: String,
-    pub time: i64,
+    /// None if the commit has no date that can be read.
+    pub time: Option<i64>,
 }
 
-pub fn brief(c: &git2::Commit) -> CommitBrief {
+pub fn brief(c: &Commit) -> CommitBrief {
     let id = c.id().to_string();
     let a = c.author();
     CommitBrief {
         short_id: id[..7].to_string(),
         id,
-        summary: c.summary().ok().flatten().unwrap_or("").to_string(),
-        author: a.name().unwrap_or("").to_string(),
-        email: a.email().unwrap_or("").to_string(),
-        time: c.time().seconds(),
+        summary: c.summary(),
+        author: a.name,
+        email: a.email,
+        time: c.time(),
     }
 }
 
 /// Commits reachable from HEAD that changed `file`, newest first.
 pub fn file_history(path: &str, file: &str, limit: usize) -> Result<Vec<CommitBrief>> {
     let repo = open(path)?;
-    let mut walk = repo.revwalk().map_err(err)?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME).map_err(err)?;
-    walk.push_head().map_err(err)?;
+    let head = commits::head(&repo)?.ok_or("fileNotInHead")?.id();
+    let walk = commits::walk(&repo, &[head], Hidden::default(), Sort::TOPOLOGICAL | Sort::TIME, usize::MAX)?;
 
     let target = Path::new(file);
     let mut out = Vec::new();
@@ -54,9 +55,9 @@ pub fn file_history(path: &str, file: &str, limit: usize) -> Result<Vec<CommitBr
         if out.len() >= limit {
             break;
         }
-        let commit = repo.find_commit(oid.map_err(err)?).map_err(err)?;
-        let tree = commit.tree().map_err(err)?;
-        let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        let commit = commits::read(&repo, oid)?;
+        let tree = commit.tree(&repo)?;
+        let parent_tree = commit.parent_tree(&repo)?;
 
         // Cheap check first: did the entry for this path change?
         let here = tree.get_path(target).ok().map(|e| e.id());
@@ -65,10 +66,11 @@ pub fn file_history(path: &str, file: &str, limit: usize) -> Result<Vec<CommitBr
             continue;
         }
         // For merges, only count the change if it differs from every parent.
-        if commit.parent_count() > 1 {
-            let same_as_a_parent = commit
-                .parents()
-                .any(|p| p.tree().ok().and_then(|t| t.get_path(target).ok()).map(|e| e.id()) == here);
+        let parents = commit.parents();
+        if parents.len() > 1 {
+            let same_as_a_parent = parents
+                .iter()
+                .any(|p| commits::read(&repo, *p).and_then(|p| p.tree(&repo)).ok().and_then(|t| t.get_path(target).ok()).map(|e| e.id()) == here);
             if same_as_a_parent {
                 continue;
             }
@@ -90,10 +92,8 @@ pub struct BlameHunk {
 /// Who last changed each line of `file` as of HEAD.
 pub fn blame(path: &str, file: &str) -> Result<Vec<BlameHunk>> {
     let repo = open(path)?;
-    let head = repo.head().map_err(err)?.peel_to_commit().map_err(err)?;
-    let entry = head
-        .tree()
-        .map_err(err)?
+    let tree = commits::head_tree(&repo)?.ok_or("fileNotInHead")?;
+    let entry = tree
         .get_path(Path::new(file))
         .map_err(|_| "fileNotInHead")?;
     let blob = repo.find_blob(entry.id()).map_err(err)?;
@@ -106,40 +106,56 @@ pub fn blame(path: &str, file: &str) -> Result<Vec<BlameHunk>> {
     let text = String::from_utf8_lossy(blob.content()).into_owned();
     let lines: Vec<&str> = text.lines().collect();
 
-    let blame = repo.blame_file(Path::new(file), None).map_err(err)?;
+    let blame: Vec<(Oid, usize, usize)> = match repo.blame_file(Path::new(file), None) {
+        // Where an old version isn't downloaded, libgit2 blames whoever came after it.
+        Ok(blame) if !commits::is_partial(&repo) => blame.iter().map(|h| (h.final_commit_id(), h.final_start_line(), h.lines_in_hunk())).collect(),
+        // Some commit in its history can't be read: git can.
+        _ => blame_by_git(&repo, file)?,
+    };
     let mut cache: HashMap<Oid, CommitBrief> = HashMap::new();
     let mut out = Vec::new();
-    for h in blame.iter() {
-        let id = h.final_commit_id();
+    for (id, start, count) in blame {
         let commit = match cache.get(&id) {
             Some(c) => c.clone(),
             None => {
-                let c = brief(&repo.find_commit(id).map_err(err)?);
+                let c = brief(&commits::read(&repo, id)?);
                 cache.insert(id, c.clone());
                 c
             }
         };
-        let start = h.final_start_line();
-        let end = (start - 1 + h.lines_in_hunk()).min(lines.len());
+        let end = (start - 1 + count).min(lines.len());
         let slice = lines.get(start - 1..end).unwrap_or(&[]).iter().map(|s| s.to_string()).collect();
         out.push(BlameHunk { commit, start, lines: slice });
     }
     Ok(out)
 }
 
+/// Who has each group of lines, the first of them and how many there are.
+fn blame_by_git(repo: &Repository, file: &str) -> Result<Vec<(Oid, usize, usize)>> {
+    let args = ["-c", "blame.ignoreRevsFile=", "blame", "--incremental", "--no-textconv", "HEAD", "--", file];
+    let out = commits::run(repo, &args, "")?;
+    // "<commit> <line there> <line here> <how many>", and then what it knows of that commit.
+    let group = |line: &str| {
+        let words: Vec<&str> = line.split(' ').collect();
+        let [id, _, start, count] = words[..] else { return None };
+        Some((Oid::from_str(id).ok().filter(|_| id.len() >= 40)?, start.parse().ok()?, count.parse().ok()?))
+    };
+    let mut groups: Vec<_> = out.lines().filter_map(group).collect();
+    groups.sort_by_key(|(_, start, _)| *start);
+    Ok(groups)
+}
+
 /// Commits from `base` (exclusive) to HEAD, oldest first, for an interactive rebase.
 pub fn rebase_commits(path: &str, base: &str) -> Result<Vec<CommitBrief>> {
     let repo = open(path)?;
-    let base = repo.revparse_single(base).map_err(err)?.peel_to_commit().map_err(err)?;
-    let mut walk = repo.revwalk().map_err(err)?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::REVERSE).map_err(err)?;
-    walk.push_head().map_err(err)?;
-    walk.hide(base.id()).map_err(err)?;
+    let base = commits::find(&repo, base)?;
+    let head = commits::head(&repo)?.ok_or("rebaseNothing")?.id();
+    let walk = commits::walk(&repo, &[head], Hidden { commits: &[base], ..Default::default() }, Sort::TOPOLOGICAL | Sort::REVERSE, usize::MAX)?;
 
     let mut out = Vec::new();
     for oid in walk {
-        let commit = repo.find_commit(oid.map_err(err)?).map_err(err)?;
-        if commit.parent_count() > 1 {
+        let commit = commits::read(&repo, oid)?;
+        if commit.parents().len() > 1 {
             return Err("rebaseOverMerges".into());
         }
         out.push(brief(&commit));

@@ -160,7 +160,7 @@ export function useRepoData({ path, view, onLoaded, onOpenRepo }: Props) {
     for (let id = queue.pop(); id; id = queue.pop()) {
       const c = commitOf(after.log, id);
       // Older than anything read before: it was beyond the limit of the history, not new.
-      if (!c || known.has(id) || found.has(id) || c.time < oldest) continue;
+      if (!c || known.has(id) || found.has(id) || (c.time !== null && c.time < oldest)) continue;
       found.add(id);
       queue.push(...c.parents);
     }

@@ -6,11 +6,13 @@
 //! rows as reading everything at once.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use git2::{ObjectType, Oid, Repository, Sort};
+use git2::{ErrorCode, ObjectType, Oid, Reference, Repository, Sort};
 use serde::{Deserialize, Serialize};
 
+use crate::commits::{self, Hidden};
 use crate::error::Result;
 use crate::git::open;
 use crate::graph::{GraphBuilder, GraphRow};
@@ -35,8 +37,8 @@ pub struct CommitRow {
     pub summary: String,
     pub author: String,
     pub email: String,
-    /// Seconds since the Unix epoch.
-    pub time: i64,
+    /// Seconds since the Unix epoch. Null if the commit has no date that can be read.
+    pub time: Option<i64>,
     pub parents: Vec<String>,
     pub refs: Vec<RefLabel>,
     pub graph: GraphRow,
@@ -48,6 +50,9 @@ pub struct CommitLog {
     pub commits: Vec<CommitRow>,
     /// How many commits there are, loaded or not.
     pub total: usize,
+    /// The branches and tags that can't be shown, by their full name: what they point
+    /// to is missing or damaged.
+    pub broken: Vec<String>,
     /// `refs_state` when the order was worked out: the next pages need it.
     pub refs: String,
 }
@@ -76,28 +81,61 @@ struct Refs {
     branch: Option<String>,
     /// Branches, remote branches and tags, by name: their order decides the one of the graph.
     list: Vec<Ref>,
+    broken: Vec<String>,
+}
+
+/// The branches and tags that libgit2 skips because their file can't be read, such as one
+/// that a power cut left empty. They don't go in the state of the references: when one
+/// breaks or is fixed, it goes or comes there.
+fn unreadable(repo: &Repository, refs: &Refs) -> Vec<String> {
+    let mut files = Vec::new();
+    for folder in ["refs/heads", "refs/remotes", "refs/tags"] {
+        ref_files(&repo.commondir().join(folder), folder, &mut files);
+    }
+    let known: HashSet<&str> = refs.list.iter().map(|r| r.name.as_str()).collect();
+    // One that isn't there was deleted meanwhile.
+    files.retain(|name| !known.contains(name.as_str()) && Reference::is_valid_name(name) && repo.find_reference(name).is_err_and(|e| e.code() != ErrorCode::NotFound));
+    files
+}
+
+/// The names of the references that have a file of their own in a folder.
+fn ref_files(folder: &Path, name: &str, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = format!("{name}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            ref_files(&entry.path(), &name, out);
+        } else {
+            out.push(name);
+        }
+    }
 }
 
 fn read_refs(repo: &mut Repository) -> Result<Refs> {
     let mut seen = Vec::new();
-    let mut list = Vec::new();
+    let (mut list, mut broken) = (Vec::new(), Vec::new());
     for r in repo.references()?.flatten() {
         let Ok(name) = r.name().map(str::to_string) else { continue };
         let target = r.target().map(|t| t.to_string()).or_else(|| r.symbolic_target().ok().flatten().map(str::to_string));
         seen.push(format!("{name} {}", target.unwrap_or_default()));
         if r.is_branch() || r.is_remote() || r.is_tag() {
             // Annotated tags point at a tag object: what counts is the commit behind it.
-            if let Ok(commit) = r.peel_to_commit() {
-                list.push(Ref { name, commit: commit.id() });
+            match commits::of_ref(repo, &r) {
+                Ok(Some(commit)) => list.push(Ref { name, commit }),
+                Ok(None) => {}
+                Err(_) => broken.push(name),
             }
         }
     }
     seen.sort();
     list.sort_by(|a, b| a.name.cmp(&b.name));
+    broken.sort();
+    // With the object back, the references are the same but the history isn't.
+    seen.extend(broken.iter().map(|name| format!("broken {name}")));
 
-    let head = repo.head().ok();
+    let head = commits::head_ref(repo)?;
     let branch = head.as_ref().filter(|h| h.is_branch()).and_then(|h| h.name().ok().map(str::to_string));
-    let head = head.and_then(|h| h.peel_to_commit().ok()).map(|c| c.id());
+    // Without it there is nothing to compare the files with, and it would look like a new repository.
+    let head = head.map(|h| commits::of_ref(repo, &h)).transpose()?.flatten();
     let unborn = repo.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(str::to_string));
     seen.push(format!("HEAD {head:?} {unborn:?}"));
     // The branches that other worktrees are on can't be used here.
@@ -114,7 +152,7 @@ fn read_refs(repo: &mut Repository) -> Result<Refs> {
         bytes.push(0);
         bytes.extend(std::fs::read(file).unwrap_or_default());
     }
-    Ok(Refs { state: Oid::hash_object(ObjectType::Blob, &bytes)?.to_string(), head, branch, list })
+    Ok(Refs { state: Oid::hash_object(ObjectType::Blob, &bytes)?.to_string(), head, branch, list, broken })
 }
 
 /// A fingerprint of everything the history, the branches and the stashes depend
@@ -171,16 +209,8 @@ fn tips(repo: &Repository, refs: &Refs, filter: &RefFilter) -> Result<Vec<Oid>> 
     // A tag on a hidden branch must not bring it back.
     let mut only_hidden = HashSet::new();
     if !hidden.is_empty() {
-        let mut walk = repo.revwalk()?;
-        for r in &hidden {
-            walk.push(r.commit)?;
-        }
-        for tip in &tips {
-            walk.hide(*tip)?;
-        }
-        for id in walk {
-            only_hidden.insert(id?);
-        }
+        let hidden: Vec<Oid> = hidden.iter().map(|r| r.commit).collect();
+        only_hidden.extend(commits::walk(repo, &hidden, Hidden { commits: &tips, ..Default::default() }, Sort::NONE, usize::MAX)?);
     }
     tips.extend(shown.iter().filter(|r| is_tag(r) && !only_hidden.contains(&r.commit)).map(|r| r.commit));
     Ok(tips)
@@ -189,6 +219,7 @@ fn tips(repo: &Repository, refs: &Refs, filter: &RefFilter) -> Result<Vec<Oid>> 
 /// The walk through a repository's history, and how far its graph is laid out.
 struct Walk {
     refs: String,
+    broken: Vec<String>,
     filter: RefFilter,
     /// Every commit, children before parents.
     order: Vec<Oid>,
@@ -200,13 +231,9 @@ struct Walk {
 
 impl Walk {
     fn start(repo: &Repository, refs: Refs, filter: &RefFilter) -> Result<Self> {
-        let mut walk = repo.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-        for tip in tips(repo, &refs, filter)? {
-            walk.push(tip)?;
-        }
-        let order = walk.collect::<std::result::Result<_, _>>()?;
-        Ok(Self { labels: labels(&refs, filter), refs: refs.state, filter: filter.clone(), order, graph: GraphBuilder::new(), done: 0 })
+        let broken = [&refs.broken[..], &unreadable(repo, &refs)].concat();
+        let order = commits::walk(repo, &tips(repo, &refs, filter)?, Hidden::default(), Sort::TOPOLOGICAL | Sort::TIME, usize::MAX)?;
+        Ok(Self { labels: labels(&refs, filter), refs: refs.state, broken, filter: filter.clone(), order, graph: GraphBuilder::new(), done: 0 })
     }
 
     fn page(&mut self, repo: &Repository, from: usize, count: usize) -> Result<Vec<CommitRow>> {
@@ -216,22 +243,22 @@ impl Walk {
             (self.graph, self.done) = (GraphBuilder::new(), 0);
         }
         for &oid in &self.order[self.done..from] {
-            self.graph.push(oid, &repo.find_commit(oid)?.parent_ids().collect::<Vec<_>>());
+            self.graph.push(oid, &commits::read(repo, oid)?.parents());
             self.done += 1;
         }
         let to = from.saturating_add(count).min(self.order.len());
         let mut rows = Vec::with_capacity(to - from);
         for &oid in &self.order[from..to] {
-            let commit = repo.find_commit(oid)?;
-            let parents: Vec<Oid> = commit.parent_ids().collect();
+            let commit = commits::read(repo, oid)?;
+            let parents = commit.parents();
             let author = commit.author();
             let id = oid.to_string();
             rows.push(CommitRow {
                 short_id: id[..7].to_string(),
-                summary: commit.summary().ok().flatten().unwrap_or("").to_string(),
-                author: author.name().unwrap_or("").to_string(),
-                email: author.email().unwrap_or("").to_string(),
-                time: commit.time().seconds(),
+                summary: commit.summary(),
+                author: author.name,
+                email: author.email,
+                time: commit.time(),
                 parents: parents.iter().map(Oid::to_string).collect(),
                 refs: self.labels.get(&oid).cloned().unwrap_or_default(),
                 graph: self.graph.push(oid, &parents),
@@ -287,7 +314,7 @@ fn with_walk<T>(path: &str, filter: &RefFilter, expected: Option<&str>, work: im
 /// answer is `historyChanged` and the interface has to start again.
 pub fn commit_log(path: &str, filter: &RefFilter, refs: Option<&str>, from: usize, count: usize) -> Result<CommitLog> {
     with_walk(path, filter, refs, |repo, walk| {
-        Ok(CommitLog { commits: walk.page(repo, from, count)?, total: walk.order.len(), refs: walk.refs.clone() })
+        Ok(CommitLog { commits: walk.page(repo, from, count)?, total: walk.order.len(), broken: walk.broken.clone(), refs: walk.refs.clone() })
     })
 }
 
@@ -304,7 +331,7 @@ pub fn commit_places(path: &str, filter: &RefFilter, refs: &str, targets: &[Stri
         Ok(targets
             .iter()
             .map(|target| {
-                let id = repo.revparse_single(target).and_then(|o| o.peel_to_commit()).ok()?.id();
+                let id = commits::find(repo, target).ok()?;
                 Some(Place { id: id.to_string(), index: walk.order.iter().position(|o| *o == id) })
             })
             .collect())
@@ -496,7 +523,7 @@ mod tests {
         ops::stage_all(&d).unwrap();
         commit(&d, "c1", false).unwrap();
         let tree = git(&d, &["rev-parse", "main^{tree}"]).unwrap();
-        for (i, (committer, time)) in [("Ada <ada@example.com>", 0), ("Ada <ada@example.com> 9999999999999999 +0000", 9999999999999999)].iter().enumerate() {
+        for (i, (committer, time)) in [("Ada <ada@example.com>", None), ("Ada <ada@example.com> 9999999999999999 +0000", Some(9999999999999999))].iter().enumerate() {
             let parent = git(&d, &["rev-parse", "main"]).unwrap();
             let text = format!("tree {tree}\nparent {parent}\nauthor {committer}\ncommitter {committer}\n\nbroken {i}\n");
             let id = git_stdin(&d, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], text.as_bytes()).unwrap();

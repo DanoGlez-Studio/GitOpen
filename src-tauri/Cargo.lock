@@ -1271,11 +1271,12 @@ dependencies = [
 
 [[package]]
 name = "gitopen"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.23.1",
  "git2",
  "libc",
+ "libgit2-sys",
  "serde",
  "serde_json",
  "sha2",

@@ -1,4 +1,4 @@
-import { CommitBrief, relativeTime, SubmoduleDiff } from "../api";
+import { CommitBrief, relativeTime, SubmoduleDiff, UNKNOWN } from "../api";
 import { t, tx } from "../i18n";
 import { Button, Pill } from "./ui";
 
@@ -12,7 +12,7 @@ function Commits({ title, list }: { title: string; list: CommitBrief[] }) {
           <li key={c.id} title={c.summary}>
             <code className="mono selectable">{c.shortId}</code>
             <span className="sub-commit-summary selectable">{c.summary}</span>
-            <span className="muted small">{c.author} · {relativeTime(c.time)}</span>
+            <span className="muted small">{c.author || UNKNOWN} · {relativeTime(c.time)}</span>
           </li>
         ))}
       </ul>

@@ -115,6 +115,7 @@ export const repo: Same<typeof spanish> = {
   branchDeleted: "Branch {name} excluído",
   unmergedTitle: "O branch tem commits sem merge",
   unmergedText: "{name} tem commits que não estão em nenhum outro branch. Você pode desfazer isso e encontrá-los em Atividade se já tiver estado nesse branch.",
+  unmergedFinal: "{name} tem commits que não estão em nenhum outro branch. Você não pode desfazer isso, mas pode encontrá-los em Atividade se já tiver estado nesse branch.",
   deleteAnyway: "Excluir mesmo assim",
   branchNotDeleted: "Não foi possível excluir {name}",
   checkoutRemote: "Fazer checkout como branch local",
@@ -218,6 +219,7 @@ export const repo: Same<typeof spanish> = {
   conflictResolved: "Conflito resolvido",
   returnAsk: "Voltar para {sha}?",
   returnText: "{branch} apontará para {commit}. Suas alterações sem commit são mantidas; se atrapalharem, nada será alterado. Você pode desfazer isso.",
+  returnFinal: "{branch} apontará para {commit}. Suas alterações sem commit são mantidas; se atrapalharem, nada será alterado. Você não pode desfazer isso.",
   return: "Voltar a este ponto",
   returned: "{branch} voltou para {sha}",
   noCommits: "Ainda não há commits",
@@ -233,5 +235,7 @@ export const repo: Same<typeof spanish> = {
   pushAndCreate: "Fazer push e criar",
   createWithout: "Criar sem eles",
   notPushed: "sem push",
+  broken: { one: "{n} branch ou tag não pode ser mostrada", other: "{n} branches ou tags não podem ser mostradas" },
+  brokenText: "A própria referência ou o commit dela está faltando ou danificado: {names}",
   mergeReady: "Sem conflitos: faça commit para concluir o merge.",
 };

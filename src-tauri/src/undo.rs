@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use git2::{Delta, Diff, DiffOptions, FileMode, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Repository, RepositoryState};
-use serde::Serialize;
+use git2::{Delta, Diff, DiffOptions, FileMode, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Repository, RepositoryState, Sort};
+use serde::{Deserialize, Serialize};
 
+use crate::commits::{self, Commit, Hidden};
 use crate::error::{Error, Result};
 use crate::ops::{self, git, git_stdin};
 use crate::trees;
@@ -229,7 +230,10 @@ pub fn unrecorded<T>(dir: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
 fn before(dir: &str, action: &Action) -> Result<(State, Watched)> {
     let files = files_at_risk(dir, action)?;
     let watched = match action {
-        Action::Pull | Action::CheckoutPull { .. } | Action::InteractiveRebase | Action::CreateBranch { switched: true, .. } => watch(dir)?,
+        Action::Pull | Action::CheckoutPull { .. } | Action::InteractiveRebase | Action::CreateBranch { switched: true, .. } => {
+            not_replaced(&open(dir)?)?;
+            watch(dir)?
+        }
         _ => Watched::default(),
     };
     Ok((read(dir, action, files)?, watched))
@@ -297,7 +301,7 @@ fn is_pushed(dir: &str, entry: &Entry) -> Option<bool> {
     let repo = open(dir).ok()?;
     let branch = repo.find_branch(entry.after.head.branch.as_deref()?, git2::BranchType::Local).ok()?;
     let (remote, tip) = (branch.upstream().ok()?.get().target()?, entry.after.head.tip?);
-    Some(remote == tip || repo.graph_descendant_of(remote, tip).ok()?)
+    Some(remote == tip || commits::descends(&repo, remote, tip).ok()?)
 }
 
 /// Undo the last action, if it is still `id` and nothing has changed since.
@@ -588,10 +592,29 @@ pub fn can_restore(dir: &str, files: &[String]) -> Result<bool> {
     Ok(discarded(dir, files).and_then(|paths| look_at(&root(&repo), paths)).is_ok())
 }
 
-/// The files the action is going to overwrite or delete, with a copy of them
-/// kept in the repository.
-fn files_at_risk(dir: &str, action: &Action) -> Result<Vec<(String, File)>> {
-    let paths = match action {
+/// What the interface asks about before doing it, to promise only what is true.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Planned {
+    DeleteBranch { name: String },
+    MoveBranch { name: String, to: String },
+    Reset { mode: String, sha: String },
+}
+
+/// Whether it can be undone once it is done, as far as can be known now.
+pub fn can_undo(dir: &str, planned: Planned) -> Result<bool> {
+    let action = match planned {
+        Planned::DeleteBranch { name } => Action::DeleteBranch { name },
+        Planned::MoveBranch { name, to } => Action::MoveBranch { name, to },
+        Planned::Reset { mode, sha } => Action::Reset { mode, sha },
+    };
+    let files = paths_at_risk(dir, &action).and_then(|paths| look_at(&root(&open(dir)?), paths));
+    Ok(files.and_then(|files| read(dir, &action, files)).is_ok())
+}
+
+/// The files the action is going to overwrite or delete.
+fn paths_at_risk(dir: &str, action: &Action) -> Result<Vec<String>> {
+    Ok(match action {
         Action::Discard { files } => discarded(dir, files)?,
         Action::DiscardLines { file } => {
             not_in_conflict(&open(dir)?, file)?;
@@ -602,7 +625,12 @@ fn files_at_risk(dir: &str, action: &Action) -> Result<Vec<(String, File)>> {
             let repo = open(dir)?;
             loose_obstacles(&repo, incoming(&repo, action)?)?
         }
-    };
+    })
+}
+
+/// Those files, with a copy of them kept in the repository.
+fn files_at_risk(dir: &str, action: &Action) -> Result<Vec<(String, File)>> {
+    let paths = paths_at_risk(dir, action)?;
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -753,10 +781,11 @@ fn not_in_conflict(repo: &Repository, file: &str) -> Result<()> {
 /// ignored ones in the place of a file of `sha`.
 fn overwritten(dir: &str, sha: &str) -> Result<Vec<String>> {
     let repo = open(dir)?;
+    not_replaced(&repo)?;
     let root = root(&repo);
     let index = repo.index().map_err(err)?;
-    let head = repo.head().ok().map(|h| h.peel_to_tree()).transpose().map_err(err)?;
-    let target = repo.revparse_single(sha).and_then(|o| o.peel_to_tree()).map_err(err)?;
+    let head = commits::head_tree(&repo)?;
+    let target = commits::read(&repo, commits::find(&repo, sha)?)?.tree(&repo)?;
 
     let mut out = BTreeSet::new();
     let mut opts = DiffOptions::new();
@@ -778,11 +807,17 @@ fn overwritten(dir: &str, sha: &str) -> Result<Vec<String>> {
     Ok(out.into_iter().collect())
 }
 
+/// With `git replace`, git writes the files of other objects than the ones read here: there
+/// is no telling which are at risk.
+fn not_replaced(repo: &Repository) -> Result<()> {
+    if repo.references_glob("refs/replace/*").map_err(err)?.next().is_some() { Err(NOT_RECORDED.into()) } else { Ok(()) }
+}
+
 /// The files git may write for an action whose commits are known beforehand.
 fn incoming(repo: &Repository, action: &Action) -> Result<BTreeSet<String>> {
-    let commit = |rev: &str| repo.revparse_single(rev).and_then(|o| o.peel_to_commit()).map(|c| c.id()).map_err(err);
+    let commit = |rev: &str| commits::find(repo, rev);
     let head = repo.head().ok().and_then(|h| h.target());
-    let parent = |id: Oid| repo.find_commit(id).map(|c| c.parent_id(0).ok()).map_err(err);
+    let parent = |id: Oid| commits::read(repo, id).map(|c| c.parents().first().copied());
     match action {
         Action::Checkout { to } => {
             // A remote branch is checked out as the local one, if it already exists.
@@ -805,7 +840,7 @@ fn incoming(repo: &Repository, action: &Action) -> Result<BTreeSet<String>> {
             // Only what is new in the other branch: it may also have old files that
             // this one took out of git long ago, such as dependencies.
             let target = commit(target)?;
-            let base = head.and_then(|head| repo.merge_base(head, target).ok());
+            let base = head.map(|head| commits::merge_base(repo, head, target)).transpose()?.flatten();
             changed_paths(repo, base, Some(target))
         }
         Action::CherryPick { sha } | Action::Revert { sha } => {
@@ -817,10 +852,8 @@ fn incoming(repo: &Repository, action: &Action) -> Result<BTreeSet<String>> {
             let mut out = changed_paths(repo, head, Some(onto))?;
             // Then each commit is applied again, and one may bring a file that a
             // later one takes away.
-            let mut own = repo.revwalk().map_err(err)?;
-            own.push_head().and_then(|_| own.hide(onto)).map_err(err)?;
+            let own = commits::walk(repo, head.as_slice(), Hidden { commits: &[onto], ..Default::default() }, Sort::NONE, usize::MAX)?;
             for id in own {
-                let id = id.map_err(err)?;
                 out.extend(changed_paths(repo, parent(id)?, Some(id))?);
             }
             Ok(out)
@@ -833,7 +866,8 @@ fn changed_paths(repo: &Repository, from: Option<Oid>, to: Option<Oid>) -> Resul
     if from == to {
         return Ok(BTreeSet::new());
     }
-    let tree = |id: Option<Oid>| id.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose().map_err(err);
+    not_replaced(repo)?;
+    let tree = |id: Option<Oid>| id.map(|id| commits::read(repo, id)?.tree(repo)).transpose();
     let diff = repo.diff_tree_to_tree(tree(from)?.as_ref(), tree(to)?.as_ref(), None).map_err(err)?;
     Ok(paths_in(&diff, |_| true)?.into_iter().collect())
 }
@@ -999,7 +1033,7 @@ fn go_back(dir: &str, entry: &mut Entry) -> Result<()> {
         }
         Action::RenameBranch { old, new } => git(dir, &["branch", "-m", &new, &old]).map(drop),
         Action::DeleteBranch { name } => {
-            let tip = entry.before.branches[&name].to_string();
+            let tip = ops::start_at(&entry.before.branches[&name].to_string());
             git(dir, &["branch", "--no-track", &name, &tip])?;
             set_config(dir, &name, &entry.before, &entry.after).inspect_err(|_| drop(git(dir, &["branch", "-D", &name])))
         }
@@ -1009,7 +1043,7 @@ fn go_back(dir: &str, entry: &mut Entry) -> Result<()> {
                 put_back(&repo, &root, &entry.before.files)?;
             } else {
                 // Unlike update-ref, this refuses if another worktree is on the branch.
-                git(dir, &["branch", "-f", "--no-track", &name, &entry.before.branches[&name].to_string()])?;
+                git(dir, &["branch", "-f", "--no-track", &name, &ops::start_at(&entry.before.branches[&name].to_string())])?;
             }
             set_config(dir, &name, &entry.before, &entry.after)
         }
@@ -1122,7 +1156,7 @@ fn local_changes(e: Error) -> Error {
 /// Going back may bring files that aren't there now. Git protects an untracked
 /// one in their place, but not if it is ignored.
 fn nothing_in_the_way(repo: &Repository, before: &State, now: &State) -> Result<()> {
-    let tree = |tip: Option<Oid>| tip.map(|id| repo.find_commit(id).and_then(|c| c.tree())).transpose().map_err(err);
+    let tree = |tip: Option<Oid>| tip.map(|id| commits::read(repo, id)?.tree(repo)).transpose();
     let (from, to) = (tree(now.head.tip)?, tree(before.head.tip)?);
     let diff = repo.diff_tree_to_tree(from.as_ref(), to.as_ref(), None).map_err(err)?;
     for path in paths_in(&diff, |status| status == Delta::Added)? {
@@ -1310,7 +1344,7 @@ pub fn reflog(dir: &str, limit: usize) -> Result<Vec<ReflogEntry>> {
         let id = entry.id_new().to_string();
         let text = String::from_utf8_lossy(entry.message_bytes().unwrap_or_default()).into_owned();
         let (action, message) = text.split_once(": ").unwrap_or((&text, ""));
-        let commit = repo.find_commit(entry.id_new()).ok();
+        let commit = commits::read(&repo, entry.id_new()).ok();
         ReflogEntry {
             index,
             short_id: short(&id),
@@ -1319,7 +1353,10 @@ pub fn reflog(dir: &str, limit: usize) -> Result<Vec<ReflogEntry>> {
             action: action.to_string(),
             message: message.trim_end().to_string(),
             time: entry.committer().when().seconds(),
-            summary: commit.map(|c| String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned()),
+            summary: commit.map(|c| match c {
+                Commit::Whole(c) | Commit::Last(c) => String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned(),
+                broken => broken.summary(),
+            }),
         }
     });
     Ok(entries.collect())

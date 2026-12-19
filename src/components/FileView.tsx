@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, BlameHunk, CommitBrief, relativeTime } from "../api";
+import { api, BlameHunk, CommitBrief, relativeTime, UNKNOWN } from "../api";
 import { isComposing } from "../commands/keys";
 import { t } from "../i18n";
 import { Avatar, EmptyState, ErrorState, IconButton, moveFocus, Segmented, SkeletonLines } from "./ui";
@@ -41,7 +41,7 @@ function History({ commits, onOpen, onPick }: { commits: CommitBrief[]; onOpen: 
           <Avatar name={c.author} email={c.email} size={26} />
           <span className="fh-main">
             <span className="fh-summary">{c.summary}</span>
-            <span className="fh-meta">{c.author} · {relativeTime(c.time)}</span>
+            <span className="fh-meta">{c.author || UNKNOWN} · {relativeTime(c.time)}</span>
           </span>
           <button
             className="link mono"
@@ -69,7 +69,7 @@ function Blame({ hunks, onPick }: { hunks: BlameHunk[]; onPick: (id: string) => 
               <tr key={`${hi}-${i}`} className={`${i === 0 ? "bl-first" : ""}${hi % 2 ? " bl-alt" : ""}`}>
                 <td className="bl-who">
                   {i === 0 && (
-                    <button className="bl-commit" onClick={() => onPick(h.commit.id)} title={`${h.commit.summary}\n${h.commit.author} · ${h.commit.shortId}`}>
+                    <button className="bl-commit" onClick={() => onPick(h.commit.id)} title={`${h.commit.summary}\n${h.commit.author || UNKNOWN} · ${h.commit.shortId}`}>
                       <Avatar name={h.commit.author} email={h.commit.email} size={16} />
                       <span className="bl-summary">{h.commit.summary}</span>
                       <span className="bl-time">{relativeTime(h.commit.time)}</span>

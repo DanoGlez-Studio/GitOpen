@@ -69,7 +69,8 @@ export interface CommitRow {
   summary: string;
   author: string;
   email: string;
-  time: number;
+  /** Null if the commit has no date that can be read. */
+  time: number | null;
   parents: string[];
   refs: RefLabel[];
   graph: GraphRow;
@@ -80,6 +81,8 @@ export interface CommitLog {
   commits: CommitRow[];
   /** How many commits there are, loaded or not. */
   total: number;
+  /** Full names of the branches and tags that can't be shown: their commit is missing or damaged. */
+  broken: string[];
   /** State of the references the pages belong to. The next ones have to ask for the same. */
   refs: string;
 }
@@ -130,9 +133,10 @@ export interface CommitDetail {
   message: string;
   author: string;
   email: string;
-  authorTime: number;
+  /** Null if the commit has no date that can be read. */
+  authorTime: number | null;
   committer: string;
-  commitTime: number;
+  commitTime: number | null;
   parents: string[];
   files: FileChange[];
 }
@@ -385,7 +389,8 @@ export interface StashFile extends FileChange {
 export interface StashDetail {
   id: string;
   message: string;
-  time: number;
+  /** Null if the commit has no date that can be read. */
+  time: number | null;
   /** The commit it was made on. */
   base: string | null;
   files: StashFile[];
@@ -488,7 +493,8 @@ export interface CommitBrief {
   summary: string;
   author: string;
   email: string;
-  time: number;
+  /** Null if the commit has no date that can be read. */
+  time: number | null;
 }
 
 /** What a merge or a rebase would do. See `src-tauri/src/preview.rs`. */
@@ -537,6 +543,12 @@ export interface UndoInfo {
 }
 
 /** One of the places HEAD has been. */
+/** What is about to be done, to know if it could be undone. */
+export type Planned =
+  | { kind: "deleteBranch"; name: string }
+  | { kind: "moveBranch"; name: string; to: string }
+  | { kind: "reset"; mode: "keep"; sha: string };
+
 export interface ReflogEntry {
   index: number;
   id: string;
@@ -772,6 +784,8 @@ export const api = {
   undoRun: (path: string, id: number) => call<SubmoduleFollow>("undo_run", { path, id }),
   /** Whether discarding these files could be undone afterwards. */
   canRestore: (path: string, files: string[]) => call<boolean>("can_restore", { path, files }),
+  /** Whether something could be undone once it is done. */
+  canUndo: (path: string, planned: Planned) => call<boolean>("can_undo", { path, planned }),
   reflog: (path: string, limit?: number) => call<ReflogEntry[]>("reflog", { path, limit }),
 
   submodules: (path: string) => call<SubmoduleInfo[]>("submodules", { path }),
@@ -837,7 +851,17 @@ function dates() {
   return formats;
 }
 
-export function relativeTime(seconds: number): string {
+/** What a badly written commit doesn't say. */
+export const UNKNOWN = "—";
+
+const dateOf = (seconds: number | null) => {
+  const date = new Date(seconds === null ? NaN : seconds * 1000);
+  // A broken commit can also have one that no calendar reaches, and formatting it would fail.
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+export function relativeTime(seconds: number | null): string {
+  if (seconds === null || !dateOf(seconds)) return UNKNOWN;
   const diff = seconds - Date.now() / 1000;
   const abs = Math.abs(diff);
   const units: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -854,8 +878,7 @@ export function relativeTime(seconds: number): string {
   return t("app.now");
 }
 
-export function fullDate(seconds: number): string {
-  const date = new Date(seconds * 1000);
-  // A broken commit can have one that no calendar reaches, and formatting it would fail.
-  return Number.isNaN(date.getTime()) ? "—" : dates().date.format(date);
+export function fullDate(seconds: number | null): string {
+  const date = dateOf(seconds);
+  return date ? dates().date.format(date) : UNKNOWN;
 }

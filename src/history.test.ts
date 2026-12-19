@@ -23,7 +23,7 @@ async function answer(cmd: string, args: Record<string, unknown>): Promise<unkno
   switch (cmd) {
     case "commit_log": {
       if (repo.fail && from > 0) throw { code: "", detail: repo.fail };
-      const page = { commits: Array.from({ length: Math.max(0, Math.min(PAGE, repo.total - from)) }, (_, i) => row(from + i)), total: repo.total, refs: repo.refs };
+      const page = { commits: Array.from({ length: Math.max(0, Math.min(PAGE, repo.total - from)) }, (_, i) => row(from + i)), total: repo.total, broken: [], refs: repo.refs };
       await Promise.resolve();
       if (from > 0) {
         during?.();

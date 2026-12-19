@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
+use crate::commits;
 use crate::error::{Error, Result};
 use crate::lfs;
 use crate::patch;
@@ -110,6 +111,10 @@ pub(crate) fn explain(msg: &str) -> Error {
         "worktreeStillListed"
     } else if has(&["working trees containing submodules"]) {
         "worktreeHasSubmodules"
+    } else if has(&["timestamp too large", "invalid date format", "malformed author", "lacks author header", "unable to parse commit author", "malformed ident"]) {
+        "commitMalformed"
+    } else if has(&["bad object head", "bad object refs/", "failed to traverse", "unable to read tree", "unable to read sha1", "is corrupt"]) {
+        commits::DAMAGED
     } else {
         ""
     };
@@ -289,7 +294,7 @@ pub fn restore_file(dir: &str, commit: &str, file: &str) -> Result<()> {
         return Err(in_the_way(found));
     }
     lfs::can_write(dir, &[file.to_string()])?;
-    lfs::skipping(|| git_on(dir, &["restore", "--worktree", &format!("--source={commit}")], &[file.to_string()]))
+    lfs::skipping(|| git_on(dir, &["restore", "--worktree", &format!("--source={commit}^{{commit}}")], &[file.to_string()]))
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -410,7 +415,10 @@ pub fn checkout(dir: &str, branch: &str, remote: bool) -> Result<()> {
 }
 
 pub fn checkout_commit(dir: &str, sha: &str) -> Result<()> {
-    switch(dir, &["--detach", sha], None)
+    // For git, a branch with that name goes first, even if it is a whole SHA. Only then,
+    // because what it is given here is what the history of HEAD will say.
+    let taken = worktree::open(dir)?.find_reference(&format!("refs/heads/{sha}")).is_ok();
+    switch(dir, &["--detach", &if taken { format!("{sha}^{{commit}}") } else { sha.to_string() }], None)
 }
 
 /// `git switch`, to a branch or to a commit on its own. When the only thing that fails is
@@ -446,6 +454,13 @@ pub(crate) fn follows_another(dir: &str, name: &str, start: &str) -> bool {
     whole.strip_prefix("refs/remotes/").is_some_and(|from| !git(dir, &["remote"]).is_ok_and(|all| all.lines().any(|r| from == format!("{r}/{name}"))))
 }
 
+/// Where a new branch starts, as git has to be told. A whole SHA is that commit, and not a
+/// branch that has been given the same name, which would go first.
+pub(crate) fn start_at(start: &str) -> String {
+    let whole = git2::Oid::from_str(start).is_ok_and(|id| id.to_string() == start.to_lowercase());
+    if whole { format!("{start}^{{commit}}") } else { start.to_string() }
+}
+
 pub fn create_branch(dir: &str, name: &str, start: Option<&str>, switch: bool) -> Result<()> {
     check_ref_name(name)?;
     let start = start.unwrap_or("HEAD");
@@ -453,7 +468,8 @@ pub fn create_branch(dir: &str, name: &str, start: Option<&str>, switch: bool) -
     if follows_another(dir, name, start) {
         args.push("--no-track");
     }
-    args.push(start);
+    let start = start_at(start);
+    args.push(&start);
     if switch { self::switch(dir, &args, Some(name)) } else { git(dir, &args).map(drop) }
 }
 
@@ -489,7 +505,7 @@ pub fn move_branch(dir: &str, name: &str, from: &str, to: &str) -> Result<()> {
     if current {
         return reset(dir, &to, "keep");
     }
-    git(dir, &["branch", "-f", "--no-track", name, &to]).map(drop)
+    git(dir, &["branch", "-f", "--no-track", name, &start_at(&to)]).map(drop)
 }
 
 /// The shortest name that can only be this branch, as git writes it in the message of
@@ -956,7 +972,7 @@ fn lease_of(dir: &str, branch: &str, remote: &str, target: &str) -> Result<Strin
     if !there.is_empty() {
         let repo = git2::Repository::open(dir)?;
         let reflog = repo.reflog(&format!("refs/heads/{branch}"))?;
-        let seen = |there| reflog.iter().any(|e| e.id_new() == there || repo.graph_descendant_of(e.id_new(), there).unwrap_or(false));
+        let seen = |there| reflog.iter().any(|e| e.id_new() == there || commits::descends(&repo, e.id_new(), there).unwrap_or(false));
         if !git2::Oid::from_str(there).is_ok_and(seen) {
             return Err("pushRejected".into());
         }
