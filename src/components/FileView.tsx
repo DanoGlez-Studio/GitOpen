@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, BlameHunk, CommitBrief, relativeTime } from "../api";
+import { isComposing } from "../commands/keys";
 import { t } from "../i18n";
-import { Avatar, EmptyState, ErrorState, IconButton, Segmented, SkeletonLines } from "./ui";
+import { Avatar, EmptyState, ErrorState, IconButton, moveFocus, Segmented, SkeletonLines } from "./ui";
 
 export type FileTab = "history" | "blame";
 
@@ -21,7 +22,7 @@ interface Props {
 function History({ commits, onOpen, onPick }: { commits: CommitBrief[]; onOpen: (c: CommitBrief) => void; onPick: (id: string) => void }) {
   if (commits.length === 0) return <EmptyState title={t("diff.noHistory")}>{t("diff.noHistoryHint")}</EmptyState>;
   return (
-    <div className="fh-list">
+    <div className="fh-list" onKeyDown={(e) => moveFocus(e, ".fh-row")}>
       <div className="fh-count">{t("diff.fileCommits", { n: commits.length })}</div>
       {commits.map((c) => (
         <div
@@ -103,7 +104,7 @@ export function FileView({ repo, file, tab, version, onTab, onClose, onOpenCommi
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !isComposing(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

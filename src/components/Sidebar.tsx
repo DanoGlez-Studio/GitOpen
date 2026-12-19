@@ -1,11 +1,13 @@
 import { CSSProperties, ReactNode, useState } from "react";
 import { BranchInfo, RepoInfo, StashEntry, SubmoduleInfo, Worktree } from "../api";
 import { STATE_TEXT } from "../conflict";
+import { dragClass, Dragging } from "../drag";
 import { number, t } from "../i18n";
 import { laneColor } from "../lanes";
 import { stashName } from "../stash";
+import { isCombo } from "../commands/keys";
 import { Icon } from "./icons";
-import { IconButton, Pill, Skeleton, useStored } from "./ui";
+import { IconButton, moveFocus, Pill, Skeleton, useStored } from "./ui";
 import { folderOf, WorktreeActions } from "./Worktrees";
 
 interface SectionProps {
@@ -97,7 +99,7 @@ function WorktreeItem({ w, changes, actions, onPick }: { w: Worktree; changes: n
       aria-current={w.current || undefined}
       onClick={() => w.head && onPick(w.head)}
       onDoubleClick={() => actions.open(w)}
-      onKeyDown={(e) => e.key === "Enter" && actions.open(w)}
+      onKeyDown={(e) => e.key === "Enter" && !isCombo(e) && actions.open(w)}
       onContextMenu={(e) => actions.menu(e, w)}
       title={title.filter(Boolean).join("\n")}
     >
@@ -136,8 +138,12 @@ interface Props {
   onSubmoduleMenu: (e: React.MouseEvent, s: SubmoduleInfo) => void;
   onAddSubmodule: () => void;
   worktrees: WorktreeActions;
+  /** While something is dragged: branches can be dragged from here and dropped here. */
+  drag: Dragging | null;
   /** The section of pull requests, given what the filter lets through. */
   pulls: (match: (text: string) => boolean) => ReactNode;
+  /** The section of Git LFS, likewise. */
+  lfs: (match: (text: string) => boolean) => ReactNode;
 }
 
 export function Sidebar(p: Props) {
@@ -161,7 +167,7 @@ export function Sidebar(p: Props) {
   const head = info.localBranches.find((b) => b.isHead);
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label={t("commands.sidebar")}>
       <div className="repo-head">
         <div className="repo-name" title={info.path}>{info.name}</div>
         <div className="repo-branch">
@@ -185,12 +191,13 @@ export function Sidebar(p: Props) {
         <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("panels.filter")} aria-label={t("panels.filter")} spellCheck={false} />
       </div>
 
-      <div className="side-scroll">
+      <div className="side-scroll" data-autoscroll="" onKeyDown={(e) => moveFocus(e, ".side-title, .side-item")}>
         <Section id="local" title={t("panels.localBranches")} count={locals.length}>
           {locals.map((b) => (
             <button
               key={b.name}
-              className={`side-item${b.isHead ? " current" : ""}${p.inGraph(b.name, false) ? "" : " off"}`}
+              data-ref={`refs/heads/${b.name}`}
+              className={`side-item${b.isHead ? " current" : ""}${p.inGraph(b.name, false) ? "" : " off"}${dragClass(p.drag, { kind: "branch", ref: `refs/heads/${b.name}` })}`}
               aria-current={b.isHead || undefined}
               onClick={() => p.onPick(b.target)}
               onDoubleClick={() => !b.isHead && p.onCheckout(b.name, false)}
@@ -213,7 +220,8 @@ export function Sidebar(p: Props) {
               {branches.map((b) => (
                 <button
                   key={b.name}
-                  className={p.inGraph(b.name, true) ? "side-item nested" : "side-item nested off"}
+                  data-ref={`refs/remotes/${b.name}`}
+                  className={`side-item nested${p.inGraph(b.name, true) ? "" : " off"}${dragClass(p.drag, { kind: "branch", ref: `refs/remotes/${b.name}` })}`}
                   onClick={() => p.onPick(b.target)}
                   onDoubleClick={() => p.onCheckout(b.name, true)}
                   onContextMenu={(e) => p.onBranchMenu(e, b, true)}
@@ -247,7 +255,7 @@ export function Sidebar(p: Props) {
               key={s.path}
               className="side-item"
               onDoubleClick={() => p.onSubmoduleOpen(s)}
-              onKeyDown={(e) => e.key === "Enter" && p.onSubmoduleOpen(s)}
+              onKeyDown={(e) => e.key === "Enter" && !isCombo(e) && p.onSubmoduleOpen(s)}
               onContextMenu={(e) => p.onSubmoduleMenu(e, s)}
               title={submoduleTitle(s)}
             >
@@ -263,6 +271,8 @@ export function Sidebar(p: Props) {
           {worktrees.map((w) => <WorktreeItem key={w.id} w={w} changes={w.current ? info.changedFiles : w.changes ?? 0} actions={p.worktrees} onPick={p.onPick} />)}
           {worktrees.length === 0 && <div className="side-empty">{f && trees.length > 1 ? t("panels.noMatches") : t("worktrees.none")}</div>}
         </Section>
+
+        {p.lfs(match)}
 
         <Section id="tags" title={t("panels.tags")} count={tags.length}>
           {tags.map((tag) => (

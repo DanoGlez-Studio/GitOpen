@@ -105,6 +105,8 @@ const PHASES: Record<string, Key> = {
   "Updating files": "sync.updating",
   "Checking out files": "sync.updating",
   "Filtering content": "sync.filtering",
+  "Downloading LFS objects": "sync.lfsDownloading",
+  "Uploading LFS objects": "sync.lfsUploading",
 };
 
 /** "Receiving objects: 45%", with git's own name for a phase this doesn't know. Null with nothing to say. */

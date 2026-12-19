@@ -1,7 +1,7 @@
 // What the interface works out about pull requests, apart from how it shows them.
 
 import type { BranchInfo, PullRequest, RepoInfo } from "./api";
-import { Hosts, remotePage, RequestPage, Service } from "./forge";
+import { Hosts, remotePage, RequestPage, requestFor, Service } from "./forge";
 
 export type PullFilter = "all" | "mine" | "review";
 
@@ -88,6 +88,27 @@ export function pullsByBranch(pulls: PullRequest[], info: RepoInfo, host: string
     if (pull) out.set(`local:${b.name}`, pull);
   }
   return out;
+}
+
+/** The remote of a branch's name, such as "origin" for "origin/team/fix": the longest that fits. */
+const remoteIn = (remotes: string[], name: string) => remotes.filter((r) => name.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+
+/**
+ * A pull request of `b` into another branch, local or remote: the page, and why it can't
+ * be made from here if it can't. Null if the branch can't be proposed at all.
+ */
+export function requestInto(info: RepoInfo, b: BranchInfo, into: { name: string; remote: boolean }, hosts: Hosts): { page: RequestPage | null; why: "notPushed" | "notThere" | "same" | null } | null {
+  // Without a web page, there is nowhere to propose it.
+  const base = b.link ? null : requestFor(info, b.name, b.upstream, hosts, "");
+  if (!base) return null;
+  const local = into.remote ? null : info.localBranches.find((x) => x.name === into.name);
+  const full = into.remote ? into.name : local?.upstream ?? null;
+  const remote = full ? remoteIn(info.remotes, full) : undefined;
+  const there = remote ? remotePage(info.remoteUrls[info.remotes.indexOf(remote)], hosts) : null;
+  if (!full || !remote || !there || there.host !== base.to.host || !same(there.repo, base.to.repo)) return { page: null, why: "notThere" };
+  const target = full.slice(remote.length + 1);
+  if (base.from.repo === base.to.repo && base.branch === target) return { page: null, why: "same" };
+  return { page: requestFor(info, b.name, b.upstream, hosts, target), why: !b.upstream && !b.isHead ? "notPushed" : null };
 }
 
 /** The branches a request could go into, as far as it is known here. */

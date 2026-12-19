@@ -17,7 +17,7 @@ fn open(path: &str) -> Result<Repository> {
     Repository::open(path).map_err(err)
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitBrief {
     pub id: String,
@@ -97,6 +97,9 @@ pub fn blame(path: &str, file: &str) -> Result<Vec<BlameHunk>> {
         .get_path(Path::new(file))
         .map_err(|_| "fileNotInHead")?;
     let blob = repo.find_blob(entry.id()).map_err(err)?;
+    if crate::lfs::pointer(blob.content()).is_some() {
+        return Err("lfsNoLines".into());
+    }
     if blob.is_binary() {
         return Err("binaryFile".into());
     }

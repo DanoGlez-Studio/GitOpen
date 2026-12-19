@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, fullDate, ReflogEntry, relativeTime } from "../api";
+import { isComposing } from "../commands/keys";
 import { t } from "../i18n";
 import { reflogAction } from "../undo";
-import { Button, EmptyState, ErrorState, IconButton, Pill, SkeletonLines } from "./ui";
+import { Button, EmptyState, ErrorState, IconButton, moveFocus, Pill, SkeletonLines } from "./ui";
 
 interface Props {
   repo: string;
@@ -31,7 +32,7 @@ export function ActivityView({ repo, version, onClose, onPick, onBranchHere, onR
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !isComposing(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -52,7 +53,7 @@ export function ActivityView({ repo, version, onClose, onPick, onBranchHere, onR
         ) : entries.length === 0 ? (
           <EmptyState title={t("diff.noActivity")}>{t("diff.noActivityHint")}</EmptyState>
         ) : (
-          <ul className="activity">
+          <ul className="activity" onKeyDown={(e) => moveFocus(e, ".activity-text")}>
             {entries.map((e, i) => (
               <li key={e.index}>
                 <Pill>{reflogAction(e)}</Pill>

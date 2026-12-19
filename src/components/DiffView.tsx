@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ConflictSide, DiffSource, FileDiff, FileSides, FileVersions, HunkAction, ImageSides, LinePick, RepoState } from "../api";
 import { conflictChoices, goneText, sideNames } from "../conflict";
+import { isComposing } from "../commands/keys";
 import { t } from "../i18n";
 import { mayBeImage } from "../image";
 import { NONE, Picked, toPicks } from "../diff/picks";
@@ -8,6 +9,7 @@ import { SubmoduleDiffView } from "./SubmoduleDiffView";
 import { Icon } from "./icons";
 import { DiffBody, DiffNav } from "./DiffBody";
 import { ImageDiff } from "./ImageDiff";
+import { LfsNote, lfsMissing } from "./Lfs";
 import { below, Button, EmptyState, ErrorState, IconButton, Segmented, SkeletonLines, useStored, useUI } from "./ui";
 
 export interface DiffTarget extends FileVersions {
@@ -87,6 +89,7 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A dialog or a menu on top takes its own Escape.
+      if (isComposing(e)) return;
       if (e.key === "Escape" && picked.size) setChoice({ of: "", lines: NONE });
       else if (e.key === "Escape") onClose();
       if (e.key === "F7") {
@@ -127,7 +130,7 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
           <strong>{target.file.slice(slash + 1)}</strong>
           {diff?.oldPath && <span className="muted"> {t("diff.renamedFrom", { path: diff.oldPath })}</span>}
         </span>
-        {diff && !submodule && !diff.conflict && !shown && (
+        {diff && !submodule && !diff.conflict && !shown && !(diff.lfs && diff.hunks.length === 0) && (
           <>
             <span className="add">+{diff.additions}</span>
             <span className="del">−{diff.deletions}</span>
@@ -171,6 +174,7 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
         )}
       </div>
 
+      {diff?.lfs && <LfsNote versions={diff.lfs} names={diff.conflict ? { old: names.ours, new: names.theirs } : { old: t("inspect.before"), new: t("inspect.after") }} />}
       {diff?.filtered && text && editable && (
         <div className="diff-note">
           <Icon name="info" size={14} />
@@ -212,8 +216,9 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
         {shown?.sides && <ImageDiff key={key} images={shown.sides} />}
         {diff?.binary && !shown && !waiting && message(t("diff.binary"), t("diff.binaryHint"))}
         {diff?.tooLarge && !shown && !waiting && message(t("diff.tooLarge"), t("diff.tooLargeHint", { n: diff.additions + diff.deletions }))}
+        {diff?.lfs && !diff.conflict && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && !shown && !waiting && (lfsMissing(diff.lfs) ? message(t("lfs.notDownloaded"), t("lfs.notDownloadedHint")) : message(t("lfs.noPreview"), t("lfs.noPreviewHint")))}
         {submodule && <SubmoduleDiffView diff={submodule} onOpen={onOpenSubmodule} />}
-        {diff && !shown && !waiting && !submodule && !diff.gone && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (ignoreWhitespace ? (
+        {diff && !shown && !waiting && !submodule && !diff.gone && !diff.lfs && !diff.binary && !diff.tooLarge && diff.hunks.length === 0 && (ignoreWhitespace ? (
           <EmptyState title={t("diff.onlyWhitespace")} action={<Button onClick={() => setIgnoreWhitespace(false)}>{t("diff.showWhitespace")}</Button>} />
         ) : (
           message(t("diff.noContentChange"), t("diff.noContentChangeHint"))

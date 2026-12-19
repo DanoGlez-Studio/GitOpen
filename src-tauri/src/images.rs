@@ -8,6 +8,7 @@ use git2::{Delta, DiffFile, FileMode, Repository};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::lfs;
 use crate::worktree::{DiffOpts, DiffSource, build_diff, delta_index, err, in_conflict, open};
 
 const MAX_MB: u64 = 20;
@@ -27,17 +28,19 @@ pub struct ImageVersion {
     pub size: u64,
     /// In base64.
     pub data: String,
+    /// It is in Git LFS and its content hasn't been downloaded.
+    pub missing: bool,
 }
 
 impl ImageVersion {
     fn other(size: u64) -> Self {
-        ImageVersion { mime: None, size, data: String::new() }
+        ImageVersion { mime: None, size, data: String::new(), missing: false }
     }
 
     fn new(bytes: &[u8]) -> Self {
         let mime = sniff(bytes);
         let data = mime.map(|_| STANDARD.encode(bytes)).unwrap_or_default();
-        ImageVersion { mime, size: bytes.len() as u64, data }
+        ImageVersion { mime, size: bytes.len() as u64, data, missing: false }
     }
 }
 
@@ -105,7 +108,21 @@ fn in_repository(repo: &Repository, file: &DiffFile) -> Result<ImageVersion> {
     if size as u64 > MAX_MB * 1024 * 1024 {
         return too_big(file.path().unwrap_or(Path::new("")), size as u64);
     }
-    Ok(ImageVersion::new(repo.find_blob(file.id()).map_err(err)?.content()))
+    let blob = repo.find_blob(file.id()).map_err(err)?;
+    let version = match lfs::pointer(blob.content()) {
+        Some(pointer) => behind(repo, file.path(), &pointer)?,
+        None => ImageVersion::new(blob.content()),
+    };
+    Ok(version)
+}
+
+/// The image that a pointer stands for.
+fn behind(repo: &Repository, file: Option<&Path>, pointer: &lfs::Pointer) -> Result<ImageVersion> {
+    let Some(content) = lfs::content(repo, pointer) else { return Ok(ImageVersion { missing: true, ..ImageVersion::other(pointer.size) }) };
+    if pointer.size > MAX_MB * 1024 * 1024 {
+        return too_big(file.unwrap_or(Path::new("")), pointer.size);
+    }
+    Ok(ImageVersion::new(&std::fs::read(content)?))
 }
 
 /// The file as it is on disk: what a filter such as Git LFS stores is not the image.
@@ -120,7 +137,11 @@ fn on_disk(repo: &Repository, file: &DiffFile) -> Result<Option<ImageVersion>> {
     if meta.len() > MAX_MB * 1024 * 1024 {
         return too_big(path, meta.len()).map(Some);
     }
-    Ok(Some(ImageVersion::new(&std::fs::read(full).map_err(Error::from)?)))
+    let bytes = std::fs::read(full).map_err(Error::from)?;
+    Ok(Some(match lfs::pointer(&bytes) {
+        Some(pointer) => behind(repo, Some(path), &pointer)?,
+        None => ImageVersion::new(&bytes),
+    }))
 }
 
 pub fn sides(path: &str, source: DiffSource, file: &str, commit: Option<&str>, base: Option<&str>) -> Result<ImageSides> {

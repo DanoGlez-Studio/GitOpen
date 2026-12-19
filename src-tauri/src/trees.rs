@@ -5,7 +5,7 @@
 //! own in `worktrees/`, so also the ones whose folder is gone show up. Writing is
 //! always `git worktree`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
+use crate::lfs;
 use crate::ops::{self, git};
 use crate::submodules::{self, Follow, State};
 use crate::undo;
@@ -251,6 +252,7 @@ pub fn create(dir: &str, folder: &str, source: &Source) -> Result<Created> {
     check_free(folder, true)?;
     let repo = worktree::open(dir)?;
     let exists = |name: &str| repo.find_reference(&format!("refs/heads/{name}")).is_ok();
+    submodules::take_notes();
     let mut new_branch = None;
     let mut args = vec!["worktree", "add"];
     let start = match source {
@@ -285,22 +287,26 @@ pub fn create(dir: &str, folder: &str, source: &Source) -> Result<Created> {
         }
     };
     args.extend(["--", folder, start]);
-    if let Err(e) = git(dir, &args) {
-        // Git creates the branch first. It refuses to delete it if the worktree is there
-        // after all, as when the one that fails is a hook.
-        if let Some(name) = new_branch.filter(|n| exists(n)) {
-            let _ = git(dir, &["branch", "-D", name]);
+    let made = || read_all(&repo).map(|all| all.into_iter().find(|t| real(Path::new(&t.path)) == real(Path::new(folder)) && !t.missing));
+    if let Err(e) = lfs::moving(dir, || git(dir, &args)) {
+        // It is there: what failed is a hook, which runs last.
+        if made()?.is_none() {
+            // Git creates the branch first.
+            if let Some(name) = new_branch.filter(|n| exists(n)) {
+                let _ = git(dir, &["branch", "-D", name]);
+            }
+            return Err(e);
         }
-        return Err(e);
+        ops::hook_failed(&e);
     }
 
-    let made = real(Path::new(folder));
-    let tree = read_all(&repo)?.into_iter().find(|t| real(Path::new(&t.path)) == made).ok_or(GONE)?;
+    let tree = made()?.ok_or(GONE)?;
     // Another one with the same name may have left its history.
     undo::forget(&tree.id);
     let missing = submodules::list(&tree.path).unwrap_or_default().into_iter().filter(|s| s.state == State::Missing);
     let warnings = missing.map(|s| Error::new("submoduleMissing").with("path", s.path)).collect();
-    Ok(Created { path: tree.path, follow: Follow { updated: Vec::new(), warnings } })
+    let follow = Follow { warnings, notes: submodules::take_notes(), lfs: lfs::left(&tree.path, &HashSet::new()), ..Follow::default() };
+    Ok(Created { path: tree.path, follow })
 }
 
 // --- Changing the ones there are -------------------------------------------------

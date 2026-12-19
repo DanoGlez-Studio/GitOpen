@@ -14,23 +14,28 @@ export function repoNameFromUrl(url: string): string {
   return clean.split(/[\\/:]/).filter(Boolean).pop() ?? "";
 }
 
+export interface CloneFailure {
+  what: "lfs" | "submodules";
+  error: string;
+}
+
 interface Props {
   onClose: () => void;
-  /** `submoduleError`: the repository is cloned, but its submodules could not be downloaded. */
-  onCloned: (path: string, submoduleError?: string) => void;
+  /** The repository is cloned; `failed`, what couldn't be downloaded with it. */
+  onCloned: (path: string, failed: CloneFailure[]) => void;
 }
 
 export function CloneDialog({ onClose, onCloned }: Props) {
   const [url, setUrl] = useState("");
   const [parent, setParent] = useStored<string>("gitopen.cloneParent", "");
   const [submodules, setSubmodules] = useStored("gitopen.cloneSubmodules", true);
-  const [step, setStep] = useState<"clone" | "submodules" | null>(null);
+  const [step, setStep] = useState<"clone" | "lfs" | "submodules" | null>(null);
   const cloning = step !== null;
   const [error, setError] = useState<string | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const operation = useOperation(CLONE);
   const progress = operation?.progress ?? null;
-  const stepLabel = step === "submodules" ? t("app.downloadingSubmodules") : t("app.cloningLong");
+  const stepLabel = step === "submodules" ? t("app.downloadingSubmodules") : step === "lfs" ? t("lfs.downloading") : t("app.cloningLong");
 
   const name = repoNameFromUrl(url);
   const sep = parent.includes("\\") ? "\\" : "/";
@@ -57,16 +62,27 @@ export function CloneDialog({ onClose, onCloned }: Props) {
       notifyAway(t("sync.cloneFailed"), name);
       return;
     }
-    // A separate step: if a submodule fails, the repository is still there to open.
+    // Separate steps: if one fails, the repository is still there to open.
+    const failed: CloneFailure[] = [];
+    const lfs = await api.lfsStatus(path, []).catch(() => null);
+    if (lfs?.pending && !lfs.skips && (lfs.setup === "ready" || lfs.setup === "noHook")) {
+      setStep("lfs");
+      try {
+        await follow(CLONE, t("lfs.downloading"), (task) => api.lfsDownload(path, task));
+      } catch (err) {
+        // Cancelled, the sidebar offers it again.
+        if (!isCancelled(err)) failed.push({ what: "lfs", error: String(err) });
+      }
+    }
     if (submodules) {
       setStep("submodules");
       try {
         await follow(CLONE, t("app.downloadingSubmodules"), (task) => api.submoduleUpdate(path, [], task));
       } catch (err) {
-        return onCloned(path, String(err));
+        failed.push({ what: "submodules", error: String(err) });
       }
     }
-    onCloned(path);
+    onCloned(path, failed);
   };
 
   const { note, detail } = error ? splitError(error) : { note: null, detail: null };

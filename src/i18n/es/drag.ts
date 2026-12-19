@@ -1,0 +1,50 @@
+// Dragging in the graph, and what dropping does.
+export const drag = {
+  // Why it can't be dropped there
+  itself: "Suéltala en otro sitio",
+  sameCommit: "{from} y {into} están en el mismo commit",
+  gone: "Esa rama ya no existe",
+  midOperation: "Termina o aborta antes la operación en curso",
+  usedElsewhere: "{branch} está en uso en el worktree {folder}",
+  notPushed: "{branch} no está subida: cambia a ella para subirla",
+  notThere: "{branch} no está en el servidor de las pull requests",
+  requestSame: "En el servidor es la misma rama",
+  remoteOnRemote: "Con dos ramas remotas no se puede hacer nada aquí",
+  moveRemote: "Solo se pueden mover las ramas locales",
+  onlyCurrent: "Un commit se suelta en la rama actual, {branch}",
+  noBranch: "HEAD está separado: no hay rama actual",
+  alreadyIn: "{branch} ya tiene este commit",
+  pickMerge: "Es un merge: no se puede hacer cherry-pick de él",
+
+  switchDirty: "Tienes cambios sin confirmar: haz commit o guárdalos en un stash antes de cambiar a {branch}",
+
+  // What it would do
+  dropOn: "Soltar en {branch}",
+  switchFirst: "Antes cambia a {branch}",
+  requestInto: "Crear PR de {from} a {into}…",
+  mergeRequestInto: "Crear merge request de {from} a {into}…",
+  moveTo: "Mover {branch} a {sha}",
+  moveAsk: "¿Mover {branch} a {sha}?",
+  moveLeaves: { one: "{branch} dejará fuera {n} commit.", other: "{branch} dejará fuera {n} commits." },
+  moveNowhere: { one: "{n} no está en ninguna otra rama ni etiqueta. Podrás deshacerlo, y encontrarlo en Actividad.", other: "{n} no están en ninguna otra rama ni etiqueta. Podrás deshacerlo, y encontrarlos en Actividad." },
+  moveCurrent: "Tus archivos pasan a ser los de {sha}. Los cambios sin confirmar se conservan; si chocan, no se toca nada.",
+  switchedBack: "Has vuelto a {branch}, con tus cambios, porque no se ha podido terminar",
+  stayed: "Sigues en {branch}: no se ha podido volver",
+  move: "Mover",
+  moving: "Moviendo la rama…",
+  moved: "{branch} movida a {sha}",
+
+  // Preview
+  looking: "Mirando qué pasaría…",
+  brings: { one: "Trae {n} commit", other: "Trae {n} commits" },
+  reapplies: { one: "Vuelve a aplicar {n} commit", other: "Vuelve a aplicar {n} commits" },
+  noConflicts: "Sin conflictos",
+  conflictsIn: { one: "Conflicto en {n} archivo", other: "Conflictos en {n} archivos" },
+  stopsAt: "Se parará en el commit {step}: {summary}",
+  unknown: "No se sabe si habrá conflictos",
+  upToDate: "Ya está al día: no hay nada que traer",
+  unrelated: "No tienen historia en común: Git no las une",
+  forward: "{branch} avanza hasta {onto}: no hay commits que volver a aplicar",
+  gains: { one: "Gana {n} commit", other: "Gana {n} commits" },
+  leaves: { one: "Deja fuera {n} commit", other: "Deja fuera {n} commits" },
+} as const;
