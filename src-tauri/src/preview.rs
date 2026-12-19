@@ -380,7 +380,9 @@ mod tests {
         let mut folders = vec![root.to_path_buf()];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap().flatten() {
-                let (path, meta) = (entry.path(), entry.metadata().unwrap());
+                let path = entry.path();
+                // Not the entry's own: on Windows its dates are late, until someone opens the file.
+                let meta = std::fs::symlink_metadata(&path).unwrap();
                 if meta.is_dir() {
                     folders.push(path.clone());
                     out.insert(path, (meta.modified().unwrap(), Vec::new()));
@@ -423,7 +425,9 @@ mod tests {
         assert_eq!(rebase(&d, "clash", "main").unwrap().outcome, Outcome::Conflicts);
         assert_eq!(rebase(&d, "feature", "main").unwrap().outcome, Outcome::Clean);
         movement(&d, "main", "feature").unwrap();
-        assert!(photo(Path::new(&d)) == before, "the preview has changed the repository");
+        let after = photo(Path::new(&d));
+        let changed: Vec<&PathBuf> = before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).collect();
+        assert!(changed.is_empty(), "the preview has changed {changed:?}");
 
         // And git agrees.
         git(&d, &["checkout", "-q", "base.txt"]).unwrap();
