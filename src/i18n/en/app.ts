@@ -63,6 +63,7 @@ export const app: Same<typeof spanish> = {
   ffOnly: "Fast-forward only",
   autoFetch: "Automatic fetch",
   never: "Never",
+  minutes: "{n} min",
   autoFetchHint: "Brings changes from the remotes in the background while the window is open.",
   identity: "Git identity",
   identityNoRepo: "Open a repository to see the name on your commits.",

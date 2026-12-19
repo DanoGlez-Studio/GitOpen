@@ -1,0 +1,71 @@
+import type { Same } from "..";
+import type { inspect as spanish } from "../es/inspect";
+
+// Lists of files, images, what a stash holds, and comparisons.
+export const inspect: Same<typeof spanish> = {
+  // Lists of files
+  asTree: "按文件夹显示",
+  files: "已变更的文件",
+  stageFolder: "暂存整个文件夹",
+  unstageFolder: "取消暂存整个文件夹",
+  discardFolder: "丢弃文件夹中的变更",
+  discardFolderMenu: "丢弃文件夹中的变更…",
+
+  // Images
+  before: "变更前",
+  after: "变更后",
+  added: "新增",
+  deleted: "已删除",
+  dimensions: "{width} × {height} px",
+  bytes: { other: "{n} 字节" },
+  kilobytes: "{size} KB",
+  megabytes: "{size} MB",
+  notAnImage: "此版本不是图片",
+  imageBroken: "无法显示此图片：文件已损坏或格式不受支持",
+  imageError: "无法显示图片",
+  imageMode: "图片对比方式",
+  sideBySide: "并排",
+  overlaid: "叠加",
+  divider: "变更前后的分隔线",
+  svgMode: "SVG 显示方式",
+  asImage: "图片",
+  asText: "文本",
+
+  // Stashes
+  stash: "储藏",
+  stashError: "无法读取储藏",
+  branch: "分支",
+  date: "日期",
+  madeOn: "基于提交",
+  noBranch: "无分支（分离头指针）",
+  stashEmpty: "此储藏中没有文件。",
+  restore: "恢复此文件",
+  restoreDeleted: "删除此文件，与储藏一致",
+  overwriteAsk: "替换你的文件版本？",
+  overwriteText: "{path} 有未提交的变更，将被储藏中的版本替换。",
+  overwrite: "替换",
+  restored: "{name} 已恢复",
+  restoredDeleted: "{name} 已删除，与储藏一致",
+
+  // Comparisons
+  compare: "比较",
+  compareWith: "与 {name} 比较",
+  compareClick: "或按住 {key} 点击另一个",
+  from: "从",
+  to: "到",
+  swap: "交换两侧",
+  compareMode: "比较内容",
+  contribution: "此分支带来的变更",
+  direct: "直接差异",
+  contributionHint: "{to} 自 {base} 处与 {from} 分叉以来的变更。",
+  directHint: "从 {from} 到 {to} 的全部差异，以两者的当前状态为准。",
+  noAncestor: "{from} 和 {to} 没有共同的提交，因此只能显示直接差异。",
+  compareError: "无法比较",
+  commitsOnlyIn: { other: "{n} 个提交仅在 {name} 中" },
+  firstCommitsOnlyIn: "仅在 {name} 中的最近 {n} 个提交",
+  noCommitsOnlyIn: "{name} 的提交全部都在 {other} 中",
+  sameTitle: "没有差异",
+  sameText: "{from} 和 {to} 指向同一个提交。",
+  nothingNew: "{to} 的内容已全部包含在 {from} 中。可以尝试交换两侧。",
+  sameFiles: "文件完全相同。",
+};

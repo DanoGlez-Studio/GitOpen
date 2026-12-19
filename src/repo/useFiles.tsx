@@ -2,7 +2,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, StashEntry, StashFile, StatusEntry } from "../api";
 import { actionOf, menuItem } from "../commands/registry";
 import type { MenuEntry } from "../components/ui";
-import { t, tx } from "../i18n";
+import { gap, t, tx } from "../i18n";
 import type { Navigation } from "./useNavigation";
 import { errorToast, Repo } from "./useRepoData";
 
@@ -41,11 +41,11 @@ export function useFiles(repo: Repo, { openFileView }: Navigation) {
           ) : (
             tx("repo.discardOne", { path: <code>{only.path}</code> })
           )}
-          {entries.length > 1 && subs.length > 0 && <> {t("repo.discardSubmodules")}</>}
+          {entries.length > 1 && subs.length > 0 && <>{gap()}{t("repo.discardSubmodules")}</>}
           {loose.map((s) => (
             <span key={s.path}> <strong>{t("repo.looseCommits", { n: s.looseCommits, path: s.path })}</strong></span>
           ))}
-          {" "}
+          {gap()}
           {back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}
         </>
       ),
@@ -62,7 +62,7 @@ export function useFiles(repo: Repo, { openFileView }: Navigation) {
       const back = await api.canRestore(path, [f.path]).catch(() => false);
       const ok = await ui.confirm({
         title: t("inspect.overwriteAsk"),
-        message: <>{tx("inspect.overwriteText", { path: <code>{f.path}</code> })} {back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}</>,
+        message: <>{tx("inspect.overwriteText", { path: <code>{f.path}</code> })}{gap()}{back ? t("repo.canUndo") : <strong>{t("repo.cannotUndo")}</strong>}</>,
         confirm: t("inspect.overwrite"),
         danger: true,
       });

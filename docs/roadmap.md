@@ -30,7 +30,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.15.0 | Arrastrar ramas en el grafo | Medio | Hecha |
 | 0.16.0 | Worktrees | Medio | Hecha, sale en la 0.13.0 |
 | 0.17.0 | Git LFS | Medio | Hecha, sale en la 0.15.0 |
-| 0.18.0 | Chino, portugués y japonés | Medio | Pendiente |
+| 0.18.0 | Chino, portugués y japonés | Medio | Hecha |
 | 1.0.0 | Estabilizar | Medio | Pendiente |
 
 Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube el último número: `0.4.1`.

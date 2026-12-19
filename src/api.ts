@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { CommandError, Failure } from "./errors";
 import type { RemotePage } from "./forge";
-import { language, t } from "./i18n";
+import { locale, t } from "./i18n";
 
 export interface BranchInfo {
   name: string;
@@ -830,7 +830,7 @@ export const api = {
 
 let formats: { lang: string; relative: Intl.RelativeTimeFormat; date: Intl.DateTimeFormat } | null = null;
 function dates() {
-  const lang = language();
+  const lang = locale();
   if (formats?.lang !== lang) {
     formats = { lang, relative: new Intl.RelativeTimeFormat(lang, { numeric: "auto" }), date: new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }) };
   }

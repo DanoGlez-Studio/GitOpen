@@ -300,7 +300,7 @@ fn compare(dir: &str, algorithm: &str, old: Oid, new: Oid) -> Result<Vec<Change>
             "--",
         ],
     )?;
-    parse_diff(&diff).ok_or_else(|| "git diff".into())
+    parse_diff(&diff).ok_or_else(|| Error::new("gitFailed").detail("git diff"))
 }
 
 fn parse_diff(diff: &[u8]) -> Option<Vec<Change>> {
@@ -464,7 +464,7 @@ fn merge_blobs(dir: &str, algorithm: &str, base: Option<Lines>, ours: Lines, the
 /// The whole path of the file, if nothing in it leads out of the repository:
 /// the folders and the file must not be symbolic links.
 fn locate(repo: &Repository, file: &str) -> Result<PathBuf> {
-    let mut path = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?.to_path_buf();
+    let mut path = repo.workdir().ok_or("noWorkdir")?.to_path_buf();
     for part in Path::new(file).components() {
         let Component::Normal(part) = part else { return Err("conflictNotText".into()) };
         path.push(part);
@@ -714,7 +714,7 @@ pub fn has_resolved(dir: &str) -> Result<bool> {
         return Ok(true);
     };
     let index = repo.index().map_err(err)?;
-    let workdir = repo.workdir().ok_or("Repositorio sin directorio de trabajo")?;
+    let workdir = repo.workdir().ok_or("noWorkdir")?;
     let mut paths: Vec<PathBuf> = Vec::new();
     for conflict in index.conflicts().map_err(err)? {
         let conflict = conflict.map_err(err)?;

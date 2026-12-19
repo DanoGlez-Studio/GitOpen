@@ -8,6 +8,8 @@
     localStorage.setItem("gitopen.tabs", JSON.stringify(tabs));
     localStorage.setItem("gitopen.active", JSON.stringify(tabs[0].path));
   }
+  // `?lang=ja`, also one not ready yet, or `?lang=pseudo`: longer texts, to find those that are cut.
+  if (q.has("lang")) localStorage.setItem("gitopen.language", q.get("lang"));
   if (q.has("theme")) localStorage.setItem("gitopen.theme", JSON.stringify(q.get("theme")));
 
   // `?platform=Win32` to see it as in another system.

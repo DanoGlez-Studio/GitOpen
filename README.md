@@ -48,12 +48,11 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Settings**: light, dark or system theme, default pull mode, background fetch, notifications, keyboard shortcuts, and your Git name and email per repository or globally.
 - **Errors you can act on**: common Git failures (diverged branches, missing credentials, changes in the way, rejected pushes) come with a plain explanation before Git's own message.
 
-The interface is in English and Spanish. It follows the language of your system, and you can change it in Settings.
+The interface is in English, Spanish, Simplified Chinese, Brazilian Portuguese and Japanese. It follows the language of your system, and you can change it in Settings.
 
 ### Coming next
 
 - Choosing a side when a submodule is in conflict, and pushing it together with its repository.
-- More languages: Simplified Chinese, Brazilian Portuguese and Japanese.
 
 ## How it is built
 
@@ -101,7 +100,7 @@ To use the interface in a normal browser, with its developer tools and real repo
 pnpm vite --config e2e/vite.config.ts
 ```
 
-Add `&platform=Win32` to see the shortcuts of Windows, or `&bridge=<port>` if the first one listens on another port.
+Add `&platform=Win32` to see the shortcuts of Windows, or `&bridge=<port>` if the first one listens on another port. `&lang=ja` changes the language, also to one that isn't ready yet, and `&lang=pseudo` shows longer texts, to find those that don't fit.
 
 ### Releasing
 

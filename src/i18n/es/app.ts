@@ -60,6 +60,7 @@ export const app = {
   ffOnly: "Solo fast-forward",
   autoFetch: "Fetch automático",
   never: "Nunca",
+  minutes: "{n} min",
   autoFetchHint: "Trae los cambios de los remotos en segundo plano mientras la ventana está abierta.",
   identity: "Identidad de Git",
   identityNoRepo: "Abre un repositorio para ver con qué nombre firmas tus commits.",
