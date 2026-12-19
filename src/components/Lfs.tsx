@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, LargeFiles, LfsPattern, LfsStatus, LfsVersion, LfsVersions, StatusEntry, SubmoduleFollow, Task } from "../api";
-import { Key, t, tx } from "../i18n";
+import { Key, gap, t, tx, listed } from "../i18n";
 import { fileSize } from "../image";
 import { follow, isCancelled } from "../operations";
 import { isPattern, patternFor, REFUSED } from "../lfs";
@@ -18,7 +18,7 @@ const OUTSIDE = ".git/info/attributes";
 /** Say which hooks of the repository's own git-lfs couldn't add itself to. */
 export function noteHooks(ui: ReturnType<typeof useUI>, hooks: string[]) {
   if (hooks.length === 0) return;
-  ui.toast(t("lfs.hooksLeft"), "warn", { text: t("lfs.hooksLeftText", { hooks: hooks.join(", "), example: `git lfs ${hooks[0]} "$@"` }), stays: true });
+  ui.toast(t("lfs.hooksLeft"), "warn", { text: t("lfs.hooksLeftText", { hooks: listed(hooks), example: `git lfs ${hooks[0]} "$@"` }), stays: true });
 }
 
 /**
@@ -32,7 +32,7 @@ export async function noteLeft(ui: ReturnType<typeof useUI>, path: string, left:
   } catch (e) {
     if (isCancelled(e)) return ui.toast(t("lfs.left", { n: left.files }), "info", { text: t("lfs.leftLater") });
     const { note, detail } = splitError(String(e));
-    ui.toast(t("lfs.left", { n: left.files }), "warn", { text: [note, t("lfs.leftLater")].filter(Boolean).join(" "), detail: detail ?? undefined });
+    ui.toast(t("lfs.left", { n: left.files }), "warn", { text: [note, t("lfs.leftLater")].filter(Boolean).join(gap()), detail: detail ?? undefined });
   }
 }
 

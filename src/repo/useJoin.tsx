@@ -3,7 +3,7 @@ import { api, SubmoduleFollow } from "../api";
 import { branchRef, refName } from "../compare";
 import { Choice, Drop, dropOf, Facts, Thing } from "../drag";
 import { commitOf } from "../history";
-import { t, tx } from "../i18n";
+import { gap, t, tx } from "../i18n";
 import { requestInto } from "../pulls";
 import { MergeNote, MoveNote, RebaseNote } from "../components/JoinNote";
 import type { MenuItem, MenuPoint } from "../components/ui";
@@ -62,7 +62,7 @@ export function useJoin(repo: Repo, remote: Remote, worktrees: WorktreeActions) 
         title: t("drag.moveAsk", { branch: c.branch, sha }),
         message: (
           <>
-            {loss && loss.leftOut > 0 && <p>{t("drag.moveLeaves", { n: loss.leftOut, branch: c.branch })} {loss.nowhere > 0 && t("drag.moveNowhere", { n: loss.nowhere })}</p>}
+            {loss && loss.leftOut > 0 && <p>{t("drag.moveLeaves", { n: loss.leftOut, branch: c.branch })}{gap()}{loss.nowhere > 0 && t("drag.moveNowhere", { n: loss.nowhere })}</p>}
             {c.current && <p>{t("drag.moveCurrent", { sha })}</p>}
           </>
         ),

@@ -1,5 +1,6 @@
 // Worktrees: what to call them, and reading them.
 
+import { listed } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { api, BranchInfo, RepoInfo, Worktree } from "./api";
 
@@ -60,7 +61,7 @@ export const localName = (remote: string) => remote.split("/").slice(1).join("/"
 
 /** The first few of a list, for a sentence: "a, b", and how many are left out of the `total`. */
 export const firstFew = (names: string[], max = 4, total = names.length): { names: string; rest: number } =>
-  total <= max + 1 ? { names: names.join(", "), rest: 0 } : { names: names.slice(0, max).join(", "), rest: total - max };
+  total <= max + 1 ? { names: listed(names), rest: 0 } : { names: listed(names.slice(0, max)), rest: total - max };
 
 // --- Tabs --------------------------------------------------------------------
 

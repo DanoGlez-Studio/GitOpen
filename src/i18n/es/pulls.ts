@@ -98,7 +98,7 @@ export const pulls = {
   hintMerge: "Conserva sus commits y los une con uno de merge.",
   hintSquash: "Junta todos sus commits en uno solo.",
   hintRebase: "Vuelve a aplicar sus commits encima de {target}, sin commit de merge.",
-  hintFf: "Mueve {target} hasta su último commit, sin commit de merge.",
+  hintFf: "Adelanta {target} hasta el último commit de la rama que entra, sin commit de merge.",
   doMerge: "Hacer merge",
   doSquash: "Hacer merge con squash",
   doRebase: "Hacer merge con rebase",

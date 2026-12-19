@@ -1,7 +1,7 @@
 import { api, SubmoduleInfo } from "../api";
 import { repoNameFromUrl } from "../components/CloneDialog";
 import { WIP } from "../components/CommitGraph";
-import { t, tx } from "../i18n";
+import { gap, t, tx } from "../i18n";
 import type { Files } from "./useFiles";
 import type { Repo } from "./useRepoData";
 import type { View } from "./useView";
@@ -50,8 +50,8 @@ export function useSubmodules(repo: Repo, view: View, { revealFile }: Files, onO
       message: (
         <>
           {tx("repo.removeSubmoduleText", { file: <code>.gitmodules</code> })}
-          {s.dirty && <strong> {t("repo.removeSubmoduleDirty")}</strong>}
-          {s.looseCommits > 0 && <strong> {t("repo.removeSubmoduleLoose", { n: s.looseCommits })}</strong>}
+          {s.dirty && <strong>{gap()}{t("repo.removeSubmoduleDirty")}</strong>}
+          {s.looseCommits > 0 && <strong>{gap()}{t("repo.removeSubmoduleLoose", { n: s.looseCommits })}</strong>}
         </>
       ),
       confirm: t("repo.remove"),

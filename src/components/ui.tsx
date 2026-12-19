@@ -417,10 +417,12 @@ export function Checkbox({ checked, onChange, disabled, children }: { checked: b
 export function Segmented<T extends string | number>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   const group = useRef<HTMLDivElement>(null);
   const [thumb, setThumb] = useState<CSSProperties | null>(null);
+  // The options are as wide as their texts, which change with the language.
+  const texts = options.map(([, text]) => text).join("\n");
   useLayoutEffect(() => {
     const el = group.current?.querySelector<HTMLElement>("[aria-checked=true]");
     setThumb(el ? { width: el.offsetWidth, transform: `translateX(${el.offsetLeft}px)` } : null);
-  }, [value, options.length]);
+  }, [value, texts]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];

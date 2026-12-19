@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
 import { checkForUpdate, currentVersion, useUpdate } from "../updates";
-import { languageChoice, LangChoice, setLanguage, t } from "../i18n";
+import { LangChoice, setLanguage, t, useLanguageChoice } from "../i18n";
+import { languages } from "../i18n/languages";
 import { remotePage, Service } from "../forge";
 import { HOSTS } from "../hosts";
 import { NOTIFICATIONS } from "../notify";
@@ -141,6 +142,7 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
   const [notify, setNotify] = useStored<boolean>(...NOTIFICATIONS);
+  const chosen = useLanguageChoice();
 
   return (
     <Modal title={t("app.settings")} onClose={onClose} width={520}>
@@ -151,15 +153,21 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
         </section>
         <section className="settings-section">
           <h4>{t("app.language")}</h4>
-          <Segmented<LangChoice> label={t("app.language")} value={languageChoice()} onChange={setLanguage} options={[["system", t("app.system")], ["es", "Español"], ["en", "English"]]} />
+          <span className="select wide">
+            <select aria-label={t("app.language")} value={chosen} onChange={(e) => setLanguage(e.target.value as LangChoice)}>
+              <option value="system">{t("app.system")}</option>
+              {languages.filter((l) => l.ready || l.code === chosen).map((l) => <option key={l.code} value={l.code} lang={l.code}>{l.name}</option>)}
+            </select>
+            <Icon name="chevron-down" size={12} />
+          </span>
         </section>
         <section className="settings-section">
           <h4>{t("app.defaultPull")}</h4>
-          <Segmented label={t("app.defaultPull")} value={pullMode} onChange={setPullMode} options={[["ff", t("app.ffOnly")], ["merge", "Merge"], ["rebase", "Rebase"]]} />
+          <Segmented label={t("app.defaultPull")} value={pullMode} onChange={setPullMode} options={[["ff", t("app.ffOnly")], ["merge", t("panels.pullMerge")], ["rebase", t("panels.pullRebase")]]} />
         </section>
         <section className="settings-section">
           <h4>{t("app.autoFetch")}</h4>
-          <Segmented label={t("app.autoFetch")} value={autoFetch} onChange={setAutoFetch} options={[[0, t("app.never")], [5, "5 min"], [10, "10 min"], [30, "30 min"]]} />
+          <Segmented label={t("app.autoFetch")} value={autoFetch} onChange={setAutoFetch} options={[[0, t("app.never")], ...[5, 10, 30].map((n): [number, string] => [n, t("app.minutes", { n })])]} />
           <span className="hint">{t("app.autoFetchHint")}</span>
         </section>
         <section className="settings-section">

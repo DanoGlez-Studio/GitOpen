@@ -1,0 +1,71 @@
+import type { Same } from "..";
+import type { inspect as spanish } from "../es/inspect";
+
+// Lists of files, images, what a stash holds, and comparisons.
+export const inspect: Same<typeof spanish> = {
+  // Lists of files
+  asTree: "Mostrar em pastas",
+  files: "Arquivos alterados",
+  stageFolder: "Preparar a pasta inteira",
+  unstageFolder: "Remover a pasta inteira do stage",
+  discardFolder: "Descartar as alterações da pasta",
+  discardFolderMenu: "Descartar as alterações da pasta…",
+
+  // Images
+  before: "Antes",
+  after: "Depois",
+  added: "Nova",
+  deleted: "Excluída",
+  dimensions: "{width} × {height} px",
+  bytes: { one: "{n} byte", other: "{n} bytes" },
+  kilobytes: "{size} KB",
+  megabytes: "{size} MB",
+  notAnImage: "Esta versão não é uma imagem",
+  imageBroken: "Esta imagem não pode ser exibida: está danificada ou seu formato não é compatível",
+  imageError: "Não é possível exibir a imagem",
+  imageMode: "Como comparar as imagens",
+  sideBySide: "Lado a lado",
+  overlaid: "Sobrepostas",
+  divider: "Divisor entre antes e depois",
+  svgMode: "Mostrar o SVG como",
+  asImage: "Imagem",
+  asText: "Texto",
+
+  // Stashes
+  stash: "Stash",
+  stashError: "Não foi possível ler o stash",
+  branch: "Branch",
+  date: "Data",
+  madeOn: "Criado sobre",
+  noBranch: "Sem branch (HEAD desanexado)",
+  stashEmpty: "Este stash não tem arquivos.",
+  restore: "Restaurar este arquivo",
+  restoreDeleted: "Excluir este arquivo, como no stash",
+  overwriteAsk: "Substituir a sua versão do arquivo?",
+  overwriteText: "{path} tem alterações sem commit. A versão do stash vai substituí-lo.",
+  overwrite: "Substituir",
+  restored: "{name} restaurado",
+  restoredDeleted: "{name} excluído, como no stash",
+
+  // Comparisons
+  compare: "Comparar",
+  compareWith: "Comparar com {name}",
+  compareClick: "ou {key}+clique em outro",
+  from: "De",
+  to: "Para",
+  swap: "Inverter os lados",
+  compareMode: "O que comparar",
+  contribution: "O que este branch traz",
+  direct: "Diferença direta",
+  contributionHint: "O que {to} alterou desde que se separou de {from}, em {base}.",
+  directHint: "Tudo o que muda de {from} para {to}, como estão agora.",
+  noAncestor: "{from} e {to} não têm nenhum commit em comum, então só é possível mostrar a diferença direta.",
+  compareError: "Não foi possível comparar",
+  commitsOnlyIn: { one: "{n} commit somente em {name}", other: "{n} commits somente em {name}" },
+  firstCommitsOnlyIn: "Os {n} commits mais recentes somente em {name}",
+  noCommitsOnlyIn: "{name} não tem commits que não estejam em {other}",
+  sameTitle: "Sem diferenças",
+  sameText: "{from} e {to} apontam para o mesmo commit.",
+  nothingNew: "{to} não traz nada que já não esteja em {from}. Tente inverter os lados.",
+  sameFiles: "Os arquivos são iguais.",
+};

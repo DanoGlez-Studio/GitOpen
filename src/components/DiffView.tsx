@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ConflictSide, DiffSource, FileDiff, FileSides, FileVersions, HunkAction, ImageSides, LinePick, RepoState } from "../api";
 import { conflictChoices, goneText, sideNames } from "../conflict";
 import { isComposing } from "../commands/keys";
-import { t } from "../i18n";
+import { number, t } from "../i18n";
 import { mayBeImage } from "../image";
 import { NONE, Picked, toPicks } from "../diff/picks";
 import { SubmoduleDiffView } from "./SubmoduleDiffView";
@@ -132,8 +132,8 @@ export function DiffView({ repo, target, state, version, onClose, onApply, onFil
         </span>
         {diff && !submodule && !diff.conflict && !shown && !(diff.lfs && diff.hunks.length === 0) && (
           <>
-            <span className="add">+{diff.additions}</span>
-            <span className="del">−{diff.deletions}</span>
+            <span className="add">+{number(diff.additions)}</span>
+            <span className="del">−{number(diff.deletions)}</span>
           </>
         )}
         <span className="spacer" />

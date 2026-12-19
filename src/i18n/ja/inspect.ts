@@ -1,0 +1,71 @@
+import type { Same } from "..";
+import type { inspect as spanish } from "../es/inspect";
+
+// Lists of files, images, what a stash holds, and comparisons.
+export const inspect: Same<typeof spanish> = {
+  // Lists of files
+  asTree: "フォルダーごとに表示",
+  files: "変更したファイル",
+  stageFolder: "フォルダー全体をステージ",
+  unstageFolder: "フォルダー全体をステージ解除",
+  discardFolder: "フォルダー内の変更を破棄",
+  discardFolderMenu: "フォルダー内の変更を破棄…",
+
+  // Images
+  before: "変更前",
+  after: "変更後",
+  added: "新規",
+  deleted: "削除",
+  dimensions: "{width} × {height} px",
+  bytes: { other: "{n} バイト" },
+  kilobytes: "{size} KB",
+  megabytes: "{size} MB",
+  notAnImage: "このバージョンは画像ではありません",
+  imageBroken: "この画像は、破損しているか、対応していない形式のため、表示できません",
+  imageError: "画像を表示できません",
+  imageMode: "画像の比較方法",
+  sideBySide: "左右に並べる",
+  overlaid: "重ねる",
+  divider: "変更前と変更後の境界線",
+  svgMode: "SVG の表示方法",
+  asImage: "画像",
+  asText: "テキスト",
+
+  // Stashes
+  stash: "スタッシュ",
+  stashError: "スタッシュを読み込めませんでした",
+  branch: "ブランチ",
+  date: "日時",
+  madeOn: "元のコミット",
+  noBranch: "ブランチなし (detached HEAD)",
+  stashEmpty: "このスタッシュにはファイルがありません。",
+  restore: "このファイルを復元",
+  restoreDeleted: "スタッシュに合わせてこのファイルを削除",
+  overwriteAsk: "今のファイルを置き換えますか？",
+  overwriteText: "{path} には未コミットの変更があります。スタッシュのバージョンで置き換えられます。",
+  overwrite: "置き換える",
+  restored: "{name} を復元しました",
+  restoredDeleted: "スタッシュに合わせて {name} を削除しました",
+
+  // Comparisons
+  compare: "比較",
+  compareWith: "{name} と比較",
+  compareClick: "または別のコミットを {key}+クリック",
+  from: "比較元",
+  to: "比較先",
+  swap: "比較元と比較先を入れ替え",
+  compareMode: "比較する内容",
+  contribution: "ブランチでの変更",
+  direct: "直接の差分",
+  contributionHint: "{base} で {from} から分岐した後に、{to} で行われた変更です。",
+  directHint: "現在の {from} から {to} までの、すべての違いです。",
+  noAncestor: "{from} と {to} には共通のコミットがないため、直接の差分だけを表示できます。",
+  compareError: "比較できませんでした",
+  commitsOnlyIn: { other: "{name} だけにある {n} 件のコミット" },
+  firstCommitsOnlyIn: "{name} だけにある最新の {n} 件のコミット",
+  noCommitsOnlyIn: "{name} には、{other} にないコミットはありません",
+  sameTitle: "違いはありません",
+  sameText: "{from} と {to} は同じコミットを指しています。",
+  nothingNew: "{to} には、{from} にない変更はありません。比較元と比較先を入れ替えてみてください。",
+  sameFiles: "ファイルは同じです。",
+};
