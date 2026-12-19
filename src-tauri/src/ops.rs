@@ -136,8 +136,13 @@ pub(crate) fn git_stdin(dir: &str, args: &[&str], input: &[u8]) -> Result<String
         .stdin(Stdio::piped())
         .spawn()
         .map_err(no_git)?;
-    child.stdin.take().unwrap().write_all(input).map_err(Error::from)?;
-    finish(child.wait_with_output().map_err(Error::from)?)
+    let written = child.stdin.take().unwrap().write_all(input);
+    // If git ended without reading it all, what it says is the reason, not the broken pipe.
+    let out = finish(child.wait_with_output().map_err(Error::from)?)?;
+    match written {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(out),
+    }
 }
 
 /// Run git on some files. Their names are taken literally: "[id].tsx" is a common
@@ -1093,6 +1098,14 @@ pub(crate) mod tests {
 
     pub(crate) fn write(dir: &str, file: &str, text: impl AsRef<[u8]>) {
         std::fs::write(std::path::Path::new(dir).join(file), text).unwrap();
+    }
+
+    #[test]
+    fn says_what_git_says_when_it_stops_reading() {
+        let d = repo("stdin");
+        // More than fits in a pipe, for a git that ends at once.
+        let error = git_stdin(&d, &["hash-object", "--no-such-option"], &vec![b'x'; 1 << 20]).unwrap_err();
+        assert!(error.text().contains("no-such-option"), "{error}");
     }
 
     #[test]

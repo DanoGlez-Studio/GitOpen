@@ -974,6 +974,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let address = if options.contains(&"--shared") { source.clone() } else if cfg!(windows) { format!("file:///{}", source.replace('\\', "/")) } else { format!("file://{source}") };
         git(&source, &[&["clone", "-q"], options, &[&address, &d]].concat()).unwrap();
+        for (key, value) in [("user.name", "Ada"), ("user.email", "ada@example.com"), ("commit.gpgsign", "false")] {
+            git(&d, &["config", key, value]).unwrap();
+        }
         (d, ids)
     }
 
