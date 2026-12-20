@@ -13,11 +13,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use git2::Oid;
 use serde::{Deserialize, Serialize};
 
+use crate::commits;
 use crate::error::{Error, Result};
 use crate::git::open;
-use crate::history::CommitBrief;
+use crate::history::{self, CommitBrief};
 use crate::ops::{finish, git_command};
 
 /// Results handed over at once, at most. Git also waits when this many are unread.
@@ -155,7 +157,7 @@ impl Git {
 }
 
 /// The next commit, or `None` at the end. A commit with a field that is missing or
-/// makes no sense is still a commit: without a date that can be read, it has 0.
+/// makes no sense is still a commit.
 fn read_commit(out: &mut BufReader<ChildStdout>) -> Option<CommitBrief> {
     let mut field = || {
         let mut bytes = Vec::new();
@@ -164,7 +166,7 @@ fn read_commit(out: &mut BufReader<ChildStdout>) -> Option<CommitBrief> {
         (bytes.pop() == Some(0)).then(|| String::from_utf8_lossy(&bytes).into_owned())
     };
     let id = field()?;
-    Some(CommitBrief { short_id: id.chars().take(7).collect(), id, author: field()?, email: field()?, time: field()?.parse().unwrap_or(0), summary: field()? })
+    Some(CommitBrief { short_id: id.chars().take(7).collect(), id, author: field()?, email: field()?, time: field()?.parse().ok(), summary: field()? })
 }
 
 /// Pass on what git finds, and its error if it fails. Once nobody can ask for the
@@ -256,7 +258,23 @@ pub fn next(id: u64) -> Result<Found> {
     if done {
         locked(&SEARCHES).remove(&id);
     }
+    complete(&search.path, &mut commits);
     Ok(Found { commits, done })
+}
+
+/// Git gives up on the whole line of an author that isn't well written. What can be told
+/// from it is shown here too, as in the graph.
+fn complete(path: &str, commits: &mut [CommitBrief]) {
+    let mut unknown = commits.iter_mut().filter(|c| c.author.is_empty() || c.time.is_none()).peekable();
+    if unknown.peek().is_none() {
+        return;
+    }
+    let Ok(repo) = open(path) else { return };
+    for found in unknown {
+        if let Some(commit) = Oid::from_str(&found.id).ok().and_then(|id| commits::read(&repo, id).ok()) {
+            *found = history::brief(&commit);
+        }
+    }
 }
 
 pub fn cancel(id: u64) {
@@ -351,7 +369,7 @@ mod tests {
 
         let found = wait_for(start(&d, &Query { message: "docs".into(), ..q() }).unwrap()).unwrap().remove(0);
         assert_eq!((found.author.as_str(), found.email.as_str(), found.id.len(), found.short_id.len()), ("José Núñez", "jose@example.com", 40, 7));
-        assert_eq!(found.time.to_string(), git(&d, &["log", "-1", "--format=%ct", "main"]).unwrap());
+        assert_eq!(found.time.unwrap().to_string(), git(&d, &["log", "-1", "--format=%ct", "main"]).unwrap());
     }
 
     #[test]
@@ -439,7 +457,7 @@ mod tests {
             git(&d, &["update-ref", "refs/heads/main", &broken]).unwrap();
 
             let found = soon(move || wait_for(start(&d, &Query { author: "Ada".into(), ..Default::default() }).unwrap()).unwrap());
-            assert_eq!((found.len(), found[0].summary.as_str(), found[0].time), (6001, "broken ñ", 0), "{name}");
+            assert_eq!((found.len(), found[0].summary.as_str(), found[0].time), (6001, "broken ñ", None), "{name}");
             assert_eq!(found[6000].summary, "c0001");
         }
     }

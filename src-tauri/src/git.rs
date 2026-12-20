@@ -8,6 +8,7 @@ use std::path::Path;
 use git2::{BranchType, Delta, DiffOptions, Oid, Repository, Tree};
 use serde::Serialize;
 
+use crate::commits;
 use crate::error::{Error, Result};
 
 use crate::lfs;
@@ -20,7 +21,7 @@ fn err(e: git2::Error) -> Error {
 }
 
 pub(crate) fn open(path: &str) -> Result<Repository> {
-    Repository::open(path).map_err(|e| Error::new("notARepo").detail(e.message()))
+    Repository::open(path).map_err(|e| Error::from(e)).map_err(|e| if e.code.is_empty() { Error { code: "notARepo", ..e } } else { e })
 }
 
 #[derive(Serialize)]
@@ -114,15 +115,16 @@ pub struct CommitDetail {
     pub message: String,
     pub author: String,
     pub email: String,
-    pub author_time: i64,
+    /// Null if the commit has no date that can be read.
+    pub author_time: Option<i64>,
     pub committer: String,
-    pub commit_time: i64,
+    pub commit_time: Option<i64>,
     pub parents: Vec<String>,
     pub files: Vec<FileChange>,
 }
 
 fn branch_infos(repo: &Repository, kind: BranchType) -> Result<Vec<BranchInfo>> {
-    let mut out = Vec::new();
+    let (mut out, mut pending) = (Vec::new(), Vec::new());
     let config = repo.config().and_then(|mut c| c.snapshot()).map_err(err)?;
     for item in repo.branches(Some(kind)).map_err(err)? {
         let (branch, _) = item.map_err(err)?;
@@ -137,8 +139,10 @@ fn branch_infos(repo: &Repository, kind: BranchType) -> Result<Vec<BranchInfo>> 
             if let Ok(up) = branch.upstream() {
                 upstream = up.name().ok().flatten().map(str::to_string);
                 if let Some(up_target) = up.get().target() {
-                    if let Ok((a, b)) = repo.graph_ahead_behind(target, up_target) {
-                        (ahead, behind) = (a, b);
+                    match repo.graph_ahead_behind(target, up_target) {
+                        Ok(counts) => (ahead, behind) = counts,
+                        // Some commit in between that only git can read.
+                        Err(_) => pending.push(format!("refs/heads/{name}")),
                     }
                 }
             }
@@ -153,6 +157,14 @@ fn branch_infos(repo: &Repository, kind: BranchType) -> Result<Vec<BranchInfo>> 
             ahead,
             behind,
         });
+    }
+    if !pending.is_empty() {
+        let counts = commits::tracking(repo, &pending);
+        for branch in &mut out {
+            if let Some(counts) = counts.get(&format!("refs/heads/{}", branch.name)) {
+                (branch.ahead, branch.behind) = *counts;
+            }
+        }
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(out)
@@ -194,7 +206,7 @@ pub fn repo_info(path: &str) -> Result<RepoInfo> {
     } else {
         let mut opts = git2::StatusOptions::new();
         opts.include_untracked(true).recurse_untracked_dirs(true);
-        repo.statuses(Some(&mut opts)).map(|s| s.iter().filter(|e| e.status() != git2::Status::WT_MODIFIED || !lfs::only_looks_changed(&repo, e)).count()).unwrap_or(0)
+        commits::statuses(&repo, &mut opts).map(|s| s.iter().filter(|e| e.status() != git2::Status::WT_MODIFIED || !lfs::only_looks_changed(&repo, e)).count()).unwrap_or(0)
     };
 
     let remote_urls = remotes
@@ -294,22 +306,22 @@ pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Resul
 pub fn commit_detail(path: &str, id: &str) -> Result<CommitDetail> {
     let repo = open(path)?;
     let oid = Oid::from_str(id).map_err(err)?;
-    let commit = repo.find_commit(oid).map_err(err)?;
-    let tree = commit.tree().map_err(err)?;
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+    let commit = commits::read(&repo, oid)?;
+    let tree = commit.tree(&repo)?;
+    let parent_tree = commit.parent_tree(&repo)?;
     let files = changed_files(&repo, parent_tree.as_ref(), &tree)?;
 
     let author = commit.author();
     let committer = commit.committer();
     Ok(CommitDetail {
         id: oid.to_string(),
-        message: commit.message().unwrap_or("").to_string(),
-        author: author.name().unwrap_or("").to_string(),
-        email: author.email().unwrap_or("").to_string(),
-        author_time: author.when().seconds(),
-        committer: committer.name().unwrap_or("").to_string(),
-        commit_time: committer.when().seconds(),
-        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+        message: commit.message().to_string(),
+        author: author.name,
+        email: author.email,
+        author_time: author.time,
+        committer: committer.name,
+        commit_time: committer.time,
+        parents: commit.parents().iter().map(Oid::to_string).collect(),
         files,
     })
 }

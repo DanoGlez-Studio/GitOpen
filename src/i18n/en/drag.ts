@@ -27,6 +27,7 @@ export const drag: Same<typeof es> = {
   moveAsk: "Move {branch} to {sha}?",
   moveLeaves: { one: "{branch} will leave {n} commit out.", other: "{branch} will leave {n} commits out." },
   moveNowhere: { one: "{n} is in no other branch or tag. You can undo this, and find it in Activity.", other: "{n} are in no other branch or tag. You can undo this, and find them in Activity." },
+  moveNowhereFinal: { one: "{n} is in no other branch or tag. You can't undo this, but you can find it in Activity if you have been on that branch.", other: "{n} are in no other branch or tag. You can't undo this, but you can find them in Activity if you have been on that branch." },
   moveCurrent: "Your files become the ones of {sha}. Uncommitted changes are kept; if they clash, nothing is touched.",
   switchedBack: "You are back on {branch}, with your changes, because it couldn't be finished",
   stayed: "You are still on {branch}: going back failed",

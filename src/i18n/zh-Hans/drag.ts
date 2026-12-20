@@ -27,6 +27,7 @@ export const drag: Same<typeof es> = {
   moveAsk: "将 {branch} 移动到 {sha}？",
   moveLeaves: { other: "{branch} 将不再包含 {n} 个提交。" },
   moveNowhere: { other: "其中 {n} 个不在任何其他分支或标签中。此操作可以撤销，也可以在“活动”中找到它们。" },
+  moveNowhereFinal: { other: "其中 {n} 个不在任何其他分支或标签中。此操作无法撤销，但如果曾切换到该分支，可以在“活动”中找到它们。" },
   moveCurrent: "文件将变为 {sha} 中的版本。未提交的变更会保留；如有冲突，则不会做任何改动。",
   switchedBack: "操作未能完成，已带着你的变更切换回 {branch}",
   stayed: "仍在 {branch} 上：未能切换回去",

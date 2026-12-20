@@ -63,7 +63,13 @@ impl From<String> for Error {
 
 impl From<git2::Error> for Error {
     fn from(e: git2::Error) -> Self {
-        Self::new("").detail(e.message())
+        let code = match e.class() {
+            git2::ErrorClass::Odb | git2::ErrorClass::Zlib => crate::commits::DAMAGED,
+            // Such as SHA-256, or references kept in tables.
+            _ if ["unsupported extension", "unknown object format"].iter().any(|t| e.message().contains(t)) => "repoFormat",
+            _ => "",
+        };
+        Self::new(code).detail(e.message())
     }
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CommitBrief, fullDate, relativeTime, SearchQuery } from "../api";
+import { CommitBrief, fullDate, relativeTime, SearchQuery, UNKNOWN } from "../api";
 import { t } from "../i18n";
 import { canSearch, Search } from "../search";
 import { isCombo, isComposing } from "../commands/keys";
@@ -62,7 +62,7 @@ function Results({ search, selected, onOpen, onPick }: Omit<Props, "onClose">) {
       <Avatar name={c.author} email={c.email} size={26} />
       <span className="fh-main">
         <span className="fh-summary">{c.summary}</span>
-        <span className="fh-meta" title={fullDate(c.time)}>{c.author} · {relativeTime(c.time)}</span>
+        <span className="fh-meta" title={fullDate(c.time)}>{c.author || UNKNOWN} · {relativeTime(c.time)}</span>
       </span>
       <button
         className="link mono"

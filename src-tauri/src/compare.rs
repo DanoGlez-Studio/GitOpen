@@ -1,12 +1,13 @@
 //! What differs between two branches, tags or commits.
 
-use git2::{Commit, ErrorCode, Oid, Repository, Sort};
+use git2::{Oid, Repository, Sort};
 use serde::{Deserialize, Serialize};
 
+use crate::commits::{self, Commit, Hidden};
 use crate::error::Result;
 use crate::git::{self, FileChange};
 use crate::history::{self, CommitBrief};
-use crate::worktree::{err, open};
+use crate::worktree::open;
 
 const MAX_COMMITS: usize = 500;
 
@@ -46,23 +47,13 @@ pub struct Commits {
 }
 
 fn commit<'r>(repo: &'r Repository, rev: &str) -> Result<Commit<'r>> {
-    Ok(repo.revparse_single(rev).and_then(|o| o.peel_to_commit()).map_err(|_| "badCommit")?)
+    commits::read(repo, commits::find(repo, rev)?)
 }
 
 fn commits_between(repo: &Repository, from: Oid, to: Oid) -> Result<Commits> {
-    let mut walk = repo.revwalk().map_err(err)?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME).map_err(err)?;
-    walk.push(to).map_err(err)?;
-    walk.hide(from).map_err(err)?;
-    let mut out = Commits::default();
-    for id in walk {
-        if out.list.len() == MAX_COMMITS {
-            out.truncated = true;
-            break;
-        }
-        out.list.push(history::brief(&repo.find_commit(id.map_err(err)?).map_err(err)?));
-    }
-    Ok(out)
+    let ids = commits::walk(repo, &[to], Hidden { commits: &[from], ..Default::default() }, Sort::TOPOLOGICAL | Sort::TIME, MAX_COMMITS + 1)?;
+    let list = ids.iter().take(MAX_COMMITS).map(|id| Ok(history::brief(&commits::read(repo, *id)?))).collect::<Result<_>>()?;
+    Ok(Commits { list, truncated: ids.len() > MAX_COMMITS })
 }
 
 /// Two commits with the oldest first: the one the other descends from or, if they
@@ -71,10 +62,10 @@ fn commits_between(repo: &Repository, from: Oid, to: Oid) -> Result<Commits> {
 pub fn older_first(path: &str, a: &str, b: &str) -> Result<[String; 2]> {
     let repo = open(path)?;
     let (a, b) = (commit(&repo, a)?, commit(&repo, b)?);
-    let swap = if repo.graph_descendant_of(b.id(), a.id()).map_err(err)? {
+    let swap = if commits::descends(&repo, b.id(), a.id())? {
         false
     } else {
-        repo.graph_descendant_of(a.id(), b.id()).map_err(err)? || a.time().seconds() > b.time().seconds()
+        commits::descends(&repo, a.id(), b.id())? || a.time().zip(b.time()).is_some_and(|(a, b)| a > b)
     };
     let (a, b) = (a.id().to_string(), b.id().to_string());
     Ok(if swap { [b, a] } else { [a, b] })
@@ -83,15 +74,12 @@ pub fn older_first(path: &str, a: &str, b: &str) -> Result<[String; 2]> {
 pub fn compare(path: &str, from: &str, to: &str, mode: Mode) -> Result<Comparison> {
     let repo = open(path)?;
     let (from, to) = (commit(&repo, from)?, commit(&repo, to)?);
-    let ancestor = match repo.merge_base(from.id(), to.id()) {
-        Ok(id) => Some(id),
-        Err(e) if e.code() == ErrorCode::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
+    let ancestor = commits::merge_base(&repo, from.id(), to.id())?;
     let (mode, base) = match (mode, ancestor) {
-        (Mode::Contribution, Some(id)) => (Mode::Contribution, repo.find_commit(id).map_err(err)?),
-        _ => (Mode::Direct, from.clone()),
+        (Mode::Contribution, Some(id)) => (Mode::Contribution, id),
+        _ => (Mode::Direct, from.id()),
     };
+    let base = commits::read(&repo, base)?;
     let removed = if mode == Mode::Direct { commits_between(&repo, to.id(), from.id())? } else { Commits::default() };
     Ok(Comparison {
         mode,
@@ -101,7 +89,7 @@ pub fn compare(path: &str, from: &str, to: &str, mode: Mode) -> Result<Compariso
         base: base.id().to_string(),
         added: commits_between(&repo, from.id(), to.id())?,
         removed,
-        files: git::changed_files(&repo, Some(&base.tree().map_err(err)?), &to.tree().map_err(err)?)?,
+        files: git::changed_files(&repo, Some(&base.tree(&repo)?), &to.tree(&repo)?)?,
     })
 }
 

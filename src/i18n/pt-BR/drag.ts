@@ -27,6 +27,7 @@ export const drag: Same<typeof es> = {
   moveAsk: "Mover {branch} para {sha}?",
   moveLeaves: { one: "{branch} deixará {n} commit de fora.", other: "{branch} deixará {n} commits de fora." },
   moveNowhere: { one: "{n} não está em nenhum outro branch ou tag. Você pode desfazer isso e encontrá-lo em Atividade.", other: "{n} não estão em nenhum outro branch ou tag. Você pode desfazer isso e encontrá-los em Atividade." },
+  moveNowhereFinal: { one: "{n} não está em nenhum outro branch ou tag. Você não pode desfazer isso, mas pode encontrá-lo em Atividade se já tiver estado nesse branch.", other: "{n} não estão em nenhum outro branch ou tag. Você não pode desfazer isso, mas pode encontrá-los em Atividade se já tiver estado nesse branch." },
   moveCurrent: "Seus arquivos passam a ser os de {sha}. As alterações sem commit são mantidas; se atrapalharem, nada será alterado.",
   switchedBack: "Você voltou para {branch}, com suas alterações, porque não foi possível concluir",
   stayed: "Você continua em {branch}: não foi possível voltar",

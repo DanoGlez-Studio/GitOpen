@@ -5,6 +5,7 @@ use std::path::Path;
 use git2::{Delta, Diff, DiffOptions, FileMode, Oid, Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::commits;
 use crate::error::{Error, Result};
 use crate::lfs;
 use crate::ops;
@@ -103,7 +104,7 @@ pub fn read_status(path: &str) -> Result<(WorkingStatus, Vec<String>)> {
 
     let (mut staged, mut unstaged, mut conflicted) = (Vec::new(), Vec::new(), Vec::new());
     let mut same = Vec::new();
-    for e in repo.statuses(Some(&mut opts)).map_err(err)?.iter() {
+    for e in commits::statuses(&repo, &mut opts)?.iter() {
         let s = e.status();
         let path = e.path().unwrap_or("").to_string();
         if s.contains(Status::CONFLICTED) {
@@ -297,12 +298,12 @@ pub fn build_diff<'r>(
     opts: DiffOpts,
 ) -> Result<Diff<'r>> {
     if source.in_history() {
-        let find = |id: Option<&str>| repo.find_commit(Oid::from_str(id.ok_or("badCommit")?).map_err(err)?).map_err(err);
+        let find = |id: Option<&str>| commits::read(repo, Oid::from_str(id.ok_or("badCommit")?).map_err(err)?);
         let commit = find(commit)?;
-        let tree = commit.tree().map_err(err)?;
+        let tree = commit.tree(repo)?;
         let parent = match source {
-            DiffSource::Compare => Some(find(base)?.tree().map_err(err)?),
-            _ => commit.parent(0).ok().and_then(|p| p.tree().ok()),
+            DiffSource::Compare => Some(find(base)?.tree(repo)?),
+            _ => commit.parent_tree(repo)?,
         };
         // A rename has two paths: diff the whole commit and find the file in it.
         let mut d = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), Some(&mut diff_options(opts))).map_err(err)?;
@@ -314,7 +315,7 @@ pub fn build_diff<'r>(
         if source == DiffSource::Unstaged {
             return repo.diff_index_to_workdir(None, Some(o)).map_err(err);
         }
-        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let head = commits::head_tree(repo)?;
         repo.diff_tree_to_index(head.as_ref(), None, Some(o)).map_err(err)
     };
     let mut one = diff_options(opts);
@@ -350,7 +351,7 @@ pub fn delta_index(diff: &Diff, file: &str) -> Option<usize> {
 }
 
 pub fn in_conflict(repo: &Repository, file: &str) -> bool {
-    repo.status_file(Path::new(file)).is_ok_and(|s| s.contains(Status::CONFLICTED))
+    commits::status_file(repo, file).is_ok_and(|s| s.contains(Status::CONFLICTED))
 }
 
 /// Whether the file on disk is not the one of the last commit, so writing over it
@@ -362,7 +363,7 @@ pub fn file_changed(path: &str, file: &str) -> Result<bool> {
     if std::fs::symlink_metadata(workdir.join(file)).map_or(true, |m| m.is_dir()) {
         return Ok(false);
     }
-    Ok(repo.status_file(Path::new(file)).map_or(true, |s| !s.is_empty()))
+    Ok(commits::status_file(&repo, file).map_or(true, |s| !s.is_empty()))
 }
 
 /// The working copy of a conflicted file, with the conflict sections marked.
@@ -588,6 +589,6 @@ pub fn stash_list(path: &str) -> Result<Vec<StashEntry>> {
 /// The last commit's full message, to prefill "amend".
 pub fn head_message(path: &str) -> Result<String> {
     let repo = open(path)?;
-    let commit = repo.head().map_err(err)?.peel_to_commit().map_err(err)?;
-    Ok(commit.message().unwrap_or("").trim_end().to_string())
+    let commit = commits::head(&repo)?.ok_or("badCommit")?;
+    Ok(commit.message().trim_end().to_string())
 }

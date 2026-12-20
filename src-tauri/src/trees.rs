@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use git2::{FileMode, IndexEntryExtendedFlag, IndexEntryFlag, ObjectType, Oid, Repository, Sort, StatusOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::commits::{self, Hidden};
 use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
 use crate::lfs;
@@ -286,7 +287,8 @@ pub fn create(dir: &str, folder: &str, source: &Source) -> Result<Created> {
             sha
         }
     };
-    args.extend(["--", folder, start]);
+    let start = ops::start_at(start);
+    args.extend(["--", folder, &start]);
     let made = || read_all(&repo).map(|all| all.into_iter().find(|t| real(Path::new(&t.path)) == real(Path::new(folder)) && !t.missing));
     if let Err(e) = lfs::moving(dir, || git(dir, &args)) {
         // It is there: what failed is a hook, which runs last.
@@ -722,8 +724,8 @@ fn staged_files(repo: &Repository, tree: &Tree, seen: &mut Vec<String>) -> Resul
         return Ok(Vec::new());
     }
     let index = git2::Index::open(&file)?;
-    let commit = tree.head.as_deref().and_then(|h| Oid::from_str(h).ok()).and_then(|id| repo.find_commit(id).ok());
-    let from = commit.map(|c| c.tree()).transpose()?;
+    let commit = tree.head.as_deref().and_then(|h| Oid::from_str(h).ok()).and_then(|id| commits::read(repo, id).ok());
+    let from = commit.map(|c| c.tree(repo)).transpose()?;
     let diff = repo.diff_tree_to_index(from.as_ref(), Some(&index), None)?;
     let files: BTreeSet<String> = diff.deltas().flat_map(|d| worktree::delta_paths(&d)).collect();
     seen.extend(index.iter().map(|e| format!("{} {}", e.id, String::from_utf8_lossy(&e.path))));
@@ -800,7 +802,7 @@ fn ignored_files(repo: &Repository) -> Result<Vec<String>> {
     let mut opts = StatusOptions::new();
     // Also the ones in a new folder, which are told apart only by looking inside.
     opts.include_ignored(true).include_untracked(true).recurse_untracked_dirs(true).recurse_ignored_dirs(false);
-    let all = repo.statuses(Some(&mut opts))?;
+    let all = commits::statuses(repo, &mut opts)?;
     Ok(all.iter().filter(|e| e.status().is_ignored()).map(|e| String::from_utf8_lossy(e.path_bytes()).into_owned()).collect())
 }
 
@@ -845,7 +847,7 @@ fn own_refs(git_dir: &Path, out: &mut BTreeSet<Oid>) -> Result<()> {
 /// The commits that only the `gone` worktrees hold: the ones of their detached HEADs, and
 /// the ones that are just in what they remember.
 fn loose_commits(repo: &Repository, gone: &[&Tree], others: &[&Tree]) -> Result<(Commits, Commits)> {
-    let exists = |id: &Oid| repo.find_commit(*id).is_ok();
+    let exists = |id: &Oid| commits::exists(repo, *id);
     let head = |t: &&Tree| t.head.as_deref().and_then(|h| Oid::from_str(h).ok());
     let heads: BTreeSet<Oid> = gone.iter().filter_map(head).filter(exists).collect();
     let kept: BTreeSet<Oid> = others.iter().filter_map(head).filter(exists).collect();
@@ -853,15 +855,10 @@ fn loose_commits(repo: &Repository, gone: &[&Tree], others: &[&Tree]) -> Result<
         if from.is_empty() {
             return Ok(Commits::default());
         }
-        let mut walk = repo.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-        from.iter().try_for_each(|id| walk.push(*id))?;
-        hidden.iter().try_for_each(|id| walk.hide(*id))?;
-        for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
-            walk.hide_glob(glob)?;
-        }
-        let ids = walk.collect::<std::result::Result<Vec<_>, _>>()?;
-        let list = ids.iter().take(MAX_COMMITS).map(|id| Ok(history::brief(&repo.find_commit(*id)?))).collect::<Result<_>>()?;
+        let (from, hidden): (Vec<Oid>, Vec<Oid>) = (from.iter().copied().collect(), hidden.iter().copied().collect());
+        let held = Hidden { commits: &hidden, refs: &["refs/heads", "refs/remotes", "refs/tags"] };
+        let ids = commits::walk(repo, &from, held, Sort::TOPOLOGICAL | Sort::TIME, usize::MAX)?;
+        let list = ids.iter().take(MAX_COMMITS).map(|id| Ok(history::brief(&commits::read(repo, *id)?))).collect::<Result<_>>()?;
         Ok(Commits { total: ids.len(), list })
     };
     let commits = walk(&heads, &kept)?;
@@ -896,22 +893,20 @@ fn unpushed(git_dir: &Path, seen: &mut Vec<String>) -> Result<usize> {
     for r in repo.references()? {
         let r = r?;
         if !r.is_remote() {
-            from.extend(r.peel_to_commit().map(|c| c.id()).ok());
+            from.extend(commits::of_ref(&repo, &r).ok().flatten());
         }
     }
     from.extend(repo.head().ok().and_then(|h| h.target()));
     for log in ["HEAD", "refs/heads", "refs/stash"] {
         reflog_commits(&git_dir.join("logs").join(log), &mut from)?;
     }
-    from.retain(|id| repo.find_commit(*id).is_ok());
+    from.retain(|id| commits::exists(&repo, *id));
     seen.extend(from.iter().map(Oid::to_string));
     if from.is_empty() {
         return Ok(0);
     }
-    let mut walk = repo.revwalk()?;
-    from.iter().try_for_each(|id| walk.push(*id))?;
-    walk.hide_glob("refs/remotes")?;
-    Ok(walk.collect::<std::result::Result<Vec<_>, _>>()?.len())
+    let from: Vec<Oid> = from.into_iter().collect();
+    Ok(commits::walk(&repo, &from, Hidden { refs: &["refs/remotes"], ..Default::default() }, Sort::NONE, usize::MAX)?.len())
 }
 
 /// Remove a worktree and its folder. `seen` is the fingerprint of the `Loss` the user

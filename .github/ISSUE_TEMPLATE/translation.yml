@@ -1,0 +1,16 @@
+name: A translation
+description: A text that is wrong, sounds odd or doesn't fit.
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: What it says, and what it should say
+      description: And where you saw it, if you remember. You can also fix it yourself; CONTRIBUTING.md explains how.
+    validations:
+      required: true

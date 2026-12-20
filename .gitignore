@@ -26,3 +26,6 @@ dist-release
 
 # Delegated agent runs (local only)
 .delegation/
+
+# End-to-end tests
+e2e/results

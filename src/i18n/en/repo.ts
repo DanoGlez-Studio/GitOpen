@@ -115,6 +115,7 @@ export const repo: Same<typeof spanish> = {
   branchDeleted: "Branch {name} deleted",
   unmergedTitle: "The branch has unmerged commits",
   unmergedText: "{name} has commits that are in no other branch. You can undo this, and find them in Activity if you have been on that branch.",
+  unmergedFinal: "{name} has commits that are in no other branch. You can't undo this, but you can find them in Activity if you have been on that branch.",
   deleteAnyway: "Delete anyway",
   branchNotDeleted: "Couldn't delete {name}",
   checkoutRemote: "Check out as a local branch",
@@ -218,6 +219,7 @@ export const repo: Same<typeof spanish> = {
   conflictResolved: "Conflict resolved",
   returnAsk: "Go back to {sha}?",
   returnText: "{branch} will point to {commit}. Your uncommitted changes are kept; if they get in the way, nothing is touched. You can undo it.",
+  returnFinal: "{branch} will point to {commit}. Your uncommitted changes are kept; if they get in the way, nothing is touched. You can't undo it.",
   return: "Go back to this point",
   returned: "{branch} is back at {sha}",
   noCommits: "No commits yet",
@@ -233,5 +235,7 @@ export const repo: Same<typeof spanish> = {
   pushAndCreate: "Push and create",
   createWithout: "Create without them",
   notPushed: "not pushed",
+  broken: { one: "{n} branch or tag can't be shown", other: "{n} branches or tags can't be shown" },
+  brokenText: "The reference itself or its commit is missing or damaged: {names}",
   mergeReady: "No conflicts: commit to finish the merge.",
 };

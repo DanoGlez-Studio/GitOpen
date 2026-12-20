@@ -2,7 +2,10 @@
 
 Free and open-source visual Git client for macOS, Windows and Linux. See your history as a graph, browse branches and inspect every commit, in a small native app.
 
-> **Status:** early development. The core of a Git client works today; expect rough edges.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/graph-light.png">
+  <img src="docs/images/graph-dark.png" alt="GitOpen with the commit graph of a repository, its branches on the left and the uncommitted changes as a tree of folders on the right">
+</picture>
 
 ## Download
 
@@ -19,6 +22,10 @@ GitOpen uses the `git` installed on your computer, so install [Git](https://git-
 The Mac app is signed and notarized by Apple. The Windows installers are not signed yet: if SmartScreen warns about an unknown publisher, choose **More info** and then **Run anyway**.
 
 ## Features
+
+| Diffs with syntax colours | Everything from the keyboard |
+|---|---|
+| ![The diff of a file, with the changed words marked](docs/images/diff-dark.png) | ![The command palette, with actions and their shortcuts](docs/images/palette-dark.png) |
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. The whole history is there, however long, and loads as you scroll. Hide branches or show only some of them; each repository remembers its own.
 - **Search**: filter the commits on screen by message, author, SHA or branch, or search the whole history by message, author, dates, file and the text a commit adds or removes, also with regular expressions. Results show up as Git finds them, and one click takes you to a commit in the graph.
@@ -90,8 +97,11 @@ Checks, all at once with `scripts/check.sh`. On every pull request they also run
 ```bash
 pnpm build                     # type-checks and builds the interface
 pnpm test                      # tests for the interface
-cd src-tauri && cargo test     # tests for the Rust core
+(cd src-tauri && cargo test)   # tests for the Rust core
+pnpm e2e                       # whole journeys in a browser, checked with git
 ```
+
+`pnpm e2e` uses the Chrome of your computer, or the Chromium of Playwright if you have it; `GITOPEN_E2E_BROWSER=msedge` chooses another. It makes its own repositories, with a git configuration of its own. When one fails, it says how to see what happened step by step. The speed and the memory with a big repository are in [docs/performance.md](docs/performance.md).
 
 To use the interface in a normal browser, with its developer tools and real repositories, run these two and open `http://localhost:5299/?repo=/path/to/a/repository`:
 
@@ -108,9 +118,13 @@ Once, whoever maintains the project creates the key that signs the updates with 
 
 1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release.
+3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release. Then it installs the app on both, opens a repository and commits to it (`e2e/installed.mjs`). The draft is only good if the whole workflow passes.
 4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
 5. Write what is new and publish the draft. Installed apps find it from then on.
+
+## Contributing
+
+Bugs, ideas, translations and code are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). For a security problem, see [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -1,5 +1,25 @@
 # Contributing
 
+Thank you for helping. You can write in English or Spanish.
+
+- **Something doesn't work, or you have an idea:** [open an issue](https://github.com/DanoGlez-Studio/GitOpen/issues/new/choose). If you lost work, say so at the start.
+- **A security problem:** report it [in private](SECURITY.md).
+- **A translation:** see [below](#translations).
+
+## Change the code
+
+1. For anything bigger than a fix, open an issue first, so you don't work on something that can't go in.
+2. Set up your computer as the [README](README.md#development) says.
+3. Read [AGENTS.md](AGENTS.md): it says where each thing goes and the rules of the project, for people and for AI assistants alike. The main ones:
+   - GitOpen must not lose anyone's work. What deletes something says what, and what can be undone, is.
+   - What writes to a repository or uses the network runs the user's own `git`.
+   - It has to work on macOS, Windows and Linux, in every language, with the keyboard and in both themes.
+   - There is one visible button for each action in a view.
+4. Add a test that fails without your change.
+5. Run `scripts/check.sh`, and open a pull request against `main` that says what changes for the user and what you couldn't try.
+
+Never put tokens, personal paths or private repositories in the code, the tests or the screenshots.
+
 ## Translations
 
 The texts of the interface are in `src/i18n`: a folder for each language, with the same files, and the list of languages in `src/i18n/languages.ts`.

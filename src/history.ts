@@ -9,6 +9,8 @@ export interface History {
   commits: CommitRow[];
   /** How many there are, loaded or not. */
   total: number;
+  /** Branches and tags that can't be shown, by their full name. */
+  broken: string[];
   refs: string;
   filter: RefFilter;
   /**
@@ -44,7 +46,7 @@ async function nextPage(path: string, h: History): Promise<CommitLog> {
 export async function readHistory(path: string, filter: RefFilter, keep: string[] = []): Promise<History> {
   for (let tries = 1; ; tries++) {
     const page = await api.commitLog(path, filter);
-    let history = append({ commits: [], total: page.total, refs: page.refs, filter, index: new Map() }, page);
+    let history = append({ commits: [], total: page.total, broken: page.broken, refs: page.refs, filter, index: new Map() }, page);
     const missing = keep.filter((id) => !history.index.has(id));
     if (missing.length === 0 || history.commits.length >= history.total) return history;
     try {

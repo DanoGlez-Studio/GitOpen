@@ -1,6 +1,6 @@
 [package]
 name = "gitopen"
-version = "0.18.0"
+version = "0.19.0"
 description = "Free and open-source visual Git client"
 authors = ["DanoGlez Studio"]
 license = "MIT"
@@ -31,6 +31,8 @@ tauri-plugin-updater = "2"
 tauri-plugin-notification = "2"
 sha2 = "0.11"
 git2 = { version = "0.21.0", default-features = false }
+# The one git2 uses, for the little it doesn't cover (src/commits.rs).
+libgit2-sys = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

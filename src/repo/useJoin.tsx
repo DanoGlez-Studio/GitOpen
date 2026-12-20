@@ -58,11 +58,12 @@ export function useJoin(repo: Repo, remote: Remote, worktrees: WorktreeActions) 
     const sha = c.to.slice(0, 7);
     const loss = await api.movePreview(path, c.branch, c.to).catch(() => null);
     if (!loss || loss.leftOut > 0 || c.current) {
+      const back = !!loss?.nowhere && (await api.canUndo(path, { kind: "moveBranch", name: c.branch, to: c.to }).catch(() => false));
       const ok = await ui.confirm({
         title: t("drag.moveAsk", { branch: c.branch, sha }),
         message: (
           <>
-            {loss && loss.leftOut > 0 && <p>{t("drag.moveLeaves", { n: loss.leftOut, branch: c.branch })}{gap()}{loss.nowhere > 0 && t("drag.moveNowhere", { n: loss.nowhere })}</p>}
+            {loss && loss.leftOut > 0 && <p>{t("drag.moveLeaves", { n: loss.leftOut, branch: c.branch })}{gap()}{loss.nowhere > 0 && t(back ? "drag.moveNowhere" : "drag.moveNowhereFinal", { n: loss.nowhere })}</p>}
             {c.current && <p>{t("drag.moveCurrent", { sha })}</p>}
           </>
         ),

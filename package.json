@@ -1,7 +1,7 @@
 {
   "name": "gitopen",
   "private": true,
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Free and open-source visual Git client for macOS, Windows and Linux",
   "license": "MIT",
   "repository": {
@@ -13,6 +13,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
+    "e2e": "playwright test --config e2e/playwright.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "check-versions": "node scripts/check-versions.mjs"
@@ -32,6 +33,7 @@
     "shiki": "^4.6.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.60.0",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",

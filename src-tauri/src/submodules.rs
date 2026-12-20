@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use git2::{Delta, DiffDelta, DiffFile, FileMode, Index, Oid, Repository, Sort, StatusOptions};
 use serde::Serialize;
 
+use crate::commits::{self, Hidden};
 use crate::error::{Error, Result};
 use crate::history::{self, CommitBrief};
 use crate::lfs::{self, Left};
@@ -66,7 +67,8 @@ pub struct SubmoduleInfo {
 pub fn is_dirty(repo: &Repository) -> bool {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).include_ignored(false);
-    repo.statuses(Some(&mut opts)).map(|s| !s.is_empty()).unwrap_or(false)
+    // If there is no telling, what is in it must not be taken for disposable.
+    commits::statuses(repo, &mut opts).map(|s| !s.is_empty()).unwrap_or(!repo.is_bare())
 }
 
 pub fn head_id(repo: &Repository) -> Option<Oid> {
@@ -78,14 +80,10 @@ fn loose_commits(repo: &Repository) -> usize {
     if !repo.head_detached().unwrap_or(false) {
         return 0;
     }
-    let Ok(mut walk) = repo.revwalk() else { return 0 };
-    if walk.push_head().is_err() {
-        return 0;
-    }
-    for glob in ["refs/heads", "refs/remotes", "refs/tags"] {
-        let _ = walk.hide_glob(glob);
-    }
-    walk.take(MAX_COMMITS).count()
+    let Some(head) = head_id(repo) else { return 0 };
+    let held = Hidden { refs: &["refs/heads", "refs/remotes", "refs/tags"], ..Default::default() };
+    // If there is no telling, better to keep it.
+    commits::walk(repo, &[head], held, Sort::NONE, MAX_COMMITS).map_or(1, |ids| ids.len())
 }
 
 /// How to settle a submodule in conflict, until the app can do it by itself.
@@ -220,11 +218,8 @@ pub struct SubmoduleDiff {
 
 /// Commits reachable from `to` but not from `from`.
 fn commits_between(repo: &Repository, from: Oid, to: Oid) -> Option<Vec<CommitBrief>> {
-    let mut walk = repo.revwalk().ok()?;
-    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME).ok()?;
-    walk.push(to).ok()?;
-    walk.hide(from).ok()?;
-    walk.take(MAX_COMMITS).map(|id| Some(history::brief(&repo.find_commit(id.ok()?).ok()?))).collect()
+    let ids = commits::walk(repo, &[to], Hidden { commits: &[from], ..Default::default() }, Sort::TOPOLOGICAL | Sort::TIME, MAX_COMMITS).ok()?;
+    ids.into_iter().map(|id| Some(history::brief(&commits::read(repo, id).ok()?))).collect()
 }
 
 /// `change` with the commits behind it, read from the submodule at `path`.
@@ -298,7 +293,7 @@ fn download(dir: &str, root: &str, s: &SubmoduleInfo) -> Result<()> {
     let folder = Path::new(root).join(&s.path);
     if s.state != State::Missing {
         let recorded = s.recorded.as_deref().and_then(|id| Oid::from_str(id).ok());
-        if recorded.is_some_and(|id| Repository::open(&folder).is_ok_and(|r| r.find_commit(id).is_err())) {
+        if recorded.is_some_and(|id| Repository::open(&folder).is_ok_and(|r| !commits::exists(&r, id))) {
             fetch(&folder)?;
         }
         return progress::in_one_go(|| progress::git(root, &args)).map(drop);
@@ -519,7 +514,7 @@ fn is_disposable(folder: &Path) -> bool {
     let Ok(repo) = Repository::open(folder) else { return false };
     let mut opts = StatusOptions::new();
     opts.include_untracked(true).include_ignored(true);
-    let clean = repo.statuses(Some(&mut opts)).map(|s| s.is_empty()).unwrap_or(false);
+    let clean = commits::statuses(&repo, &mut opts).map(|s| s.is_empty()).unwrap_or(false);
     // Files marked assume-unchanged or skip-worktree may differ without git saying so.
     let nothing_hidden = repo.index().is_ok_and(|i| i.iter().all(|e| e.flags & 0x8000 == 0 && e.flags_extended & 0x4000 == 0));
     clean

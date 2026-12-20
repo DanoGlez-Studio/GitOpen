@@ -1,4 +1,4 @@
-import { CSSProperties, lazy, Suspense, useRef } from "react";
+import { CSSProperties, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, RepoInfo, Worktree } from "../api";
 import type { ActionId } from "../commands/list";
@@ -7,7 +7,7 @@ import { STATE_TEXT } from "../conflict";
 import { refName as nameOf } from "../compare";
 import { Dragging, Thing } from "../drag";
 import { ALL_BRANCHES, commitOf, isShown, refName } from "../history";
-import { t, tx } from "../i18n";
+import { listed, t, tx } from "../i18n";
 import { useLfs } from "../lfs";
 import { pushTarget, targetsFor } from "../pulls";
 import { useFiles } from "../repo/useFiles";
@@ -38,7 +38,7 @@ import { Sidebar, SidebarSkeleton } from "./Sidebar";
 import { restoreLabel, StashPanel } from "./StashPanel";
 import { Icon } from "./icons";
 import { Toolbar } from "./Toolbar";
-import { below, Button, EmptyState, ErrorState, Resizer, Skeleton, SkeletonLines, useMedia, useStored } from "./ui";
+import { below, Button, EmptyState, ErrorState, IconButton, Resizer, Skeleton, SkeletonLines, useMedia, useStored } from "./ui";
 import { PanelHandle, WorkingPanel } from "./WorkingPanel";
 import { useDrag } from "./useDrag";
 import { useWorktreeActions } from "./Worktrees";
@@ -82,8 +82,15 @@ export function RepoView({ path, onLoaded, onOpenRepo, onWorktrees, onWorktreesG
   const small = useMedia("(max-width: 1000px)");
   const [sideWidth, setSideWidth] = useStored(small ? "gitopen.sideWidth.small" : "gitopen.sideWidth", small ? 200 : 248);
   const [panelWidth, setPanelWidth] = useStored(small ? "gitopen.panelWidth.small" : "gitopen.panelWidth", small ? 280 : 352);
+  // Notices appear beside the panel: over it, they would cover the button to commit.
+  useEffect(() => {
+    document.documentElement.style.setProperty("--beside", `${panelWidth}px`);
+    return () => void document.documentElement.style.removeProperty("--beside");
+  }, [panelWidth]);
   const searchRef = useRef<HTMLInputElement>(null);
   const search = useSearch(path);
+  // The notice about branches that can't be shown, closed while they are the same ones.
+  const [brokenSeen, setBrokenSeen] = useState("");
 
   const panel = useRef<PanelHandle>(null);
   const { actions, abortFromBanner } = useRepoActions({ repo, view, nav, remote, files, refs, join, worktrees, addSubmodule, lfs, panel, searchRef, search });
@@ -230,6 +237,16 @@ export function RepoView({ path, onLoaded, onOpenRepo, onWorktrees, onWorktreesG
 
       {lfs.banner(actions)}
 
+      {log.broken.length > 0 && log.broken.join() !== brokenSeen && (
+        <div className="state-banner" role="status" title={log.broken.join("\n")}>
+          <Icon name="triangle-alert" />
+          <strong>{t("repo.broken", { n: log.broken.length })}</strong>
+          <span>{t("repo.brokenText", { names: listed(log.broken.slice(0, 3).map((ref) => ref.split("/").slice(2).join("/"))) + (log.broken.length > 3 ? "…" : "") })}</span>
+          <span className="spacer" />
+          <IconButton icon="x" label={t("app.close")} onClick={() => setBrokenSeen(log.broken.join())} />
+        </div>
+      )}
+
       <div className="repo-view" style={layout} onPointerDown={drag.onPointerDown}>
         {drag.ghost}
         <Sidebar
@@ -321,9 +338,10 @@ export function RepoView({ path, onLoaded, onOpenRepo, onWorktrees, onWorktreesG
               }}
               onBranchHere={(e) => newBranch(e.id, e.shortId)}
               onReturn={async (e) => {
+                const back = await api.canUndo(path, { kind: "reset", mode: "keep", sha: e.id }).catch(() => false);
                 const ok = await ui.confirm({
                   title: t("repo.returnAsk", { sha: e.shortId }),
-                  message: tx("repo.returnText", { branch: headName, commit: <code>{e.summary}</code> }),
+                  message: tx(back ? "repo.returnText" : "repo.returnFinal", { branch: headName, commit: <code>{e.summary}</code> }),
                   confirm: t("repo.return"),
                 });
                 if (ok) run(() => api.reset(path, e.id, "keep"), t("repo.returned", { branch: headName, sha: e.shortId }));

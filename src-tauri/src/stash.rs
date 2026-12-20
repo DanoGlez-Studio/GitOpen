@@ -3,18 +3,20 @@
 use git2::{Oid, Tree};
 use serde::Serialize;
 
+use crate::commits::{self, Commit};
 use crate::error::{Error, Result};
 use crate::git::{self, FileChange};
 use crate::ops;
 use crate::undo::{Action, recorded};
-use crate::worktree::{err, open, stash_list};
+use crate::worktree::{open, stash_list};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StashDetail {
     pub id: String,
     pub message: String,
-    pub time: i64,
+    /// Null if it has no date that can be read.
+    pub time: Option<i64>,
     /// The commit it was made on.
     pub base: Option<String>,
     pub files: Vec<StashFile>,
@@ -31,23 +33,23 @@ pub struct StashFile {
 
 pub fn detail(path: &str, id: &str) -> Result<StashDetail> {
     let repo = open(path)?;
-    let stash = repo.find_commit(Oid::from_str(id).map_err(|_| "badCommit")?).map_err(err)?;
-    let files_of = |from: Option<&Tree>, commit: &git2::Commit| -> Result<Vec<StashFile>> {
-        let files = git::changed_files(&repo, from, &commit.tree().map_err(err)?)?;
+    let stash = commits::read(&repo, Oid::from_str(id).map_err(|_| "badCommit")?)?;
+    let files_of = |from: Option<&Tree>, commit: &Commit| -> Result<Vec<StashFile>> {
+        let files = git::changed_files(&repo, from, &commit.tree(&repo)?)?;
         Ok(files.into_iter().map(|change| StashFile { change, commit: commit.id().to_string() }).collect())
     };
 
-    let base = stash.parent(0).ok();
-    let mut files = files_of(base.as_ref().and_then(|b| b.tree().ok()).as_ref(), &stash)?;
-    if let Ok(untracked) = stash.parent(2) {
-        files.extend(files_of(None, &untracked)?);
+    let parents = stash.parents();
+    let mut files = files_of(stash.parent_tree(&repo)?.as_ref(), &stash)?;
+    if let Some(untracked) = parents.get(2) {
+        files.extend(files_of(None, &commits::read(&repo, *untracked)?)?);
         files.sort_by(|a, b| a.change.path.cmp(&b.change.path));
     }
     Ok(StashDetail {
         id: stash.id().to_string(),
-        message: stash.message().unwrap_or("").trim_end().to_string(),
-        time: stash.time().seconds(),
-        base: base.map(|b| b.id().to_string()),
+        message: stash.message().trim_end().to_string(),
+        time: stash.time(),
+        base: parents.first().map(Oid::to_string),
         files,
     })
 }

@@ -1,0 +1,45 @@
+name: Something doesn't work
+description: An error, something that looks wrong, or that does what it shouldn't.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Spanish. For a security problem, [report it in private](https://github.com/DanoGlez-Studio/GitOpen/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got. If there was an error, paste its details, without private names or addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to see it again
+      placeholder: |
+        1. Open a repository with…
+        2. Click…
+  - type: dropdown
+    id: lost
+    attributes:
+      label: Did you lose any work?
+      options:
+        - "No"
+        - Yes, or I'm not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of GitOpen
+      description: At the end of Settings.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System, and version of Git
+      placeholder: Windows 11, git 2.54
+    validations:
+      required: true

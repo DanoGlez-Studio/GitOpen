@@ -11,9 +11,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use git2::{Oid, Repository};
+use git2::{Oid, Repository, Sort};
 use serde::Serialize;
 
+use crate::commits::{self, Hidden};
 use crate::error::Result;
 use crate::history::{self, CommitBrief};
 use crate::ops::{git, git_command, no_git};
@@ -78,21 +79,21 @@ pub struct Move {
 }
 
 fn tip(repo: &Repository, rev: &str) -> Result<Oid> {
-    Ok(repo.revparse_single(rev).and_then(|o| o.peel_to_commit()).map_err(|_| "badCommit")?.id())
+    commits::find(repo, rev)
 }
 
 /// Merge `from` into `into`.
 pub fn merge(dir: &str, from: &str, into: &str) -> Result<Preview> {
     let repo = open(dir)?;
     let (from, into) = (tip(&repo, from)?, tip(&repo, into)?);
-    let (own, new) = repo.graph_ahead_behind(into, from).map_err(err)?;
+    let (own, new) = commits::ahead_behind(&repo, into, from)?;
     if new == 0 {
         return Ok(Preview::of(Outcome::Nothing, 0));
     }
     if own == 0 {
         return Ok(Preview::of(Outcome::Forward, new));
     }
-    if repo.merge_base(into, from).is_err() {
+    if commits::merge_base(&repo, into, from)?.is_none() {
         return Ok(Preview::of(Outcome::Unrelated, new));
     }
     Ok(match Trial::new(dir, &repo).and_then(|trial| trial.merge(None, into, from)) {
@@ -107,7 +108,7 @@ pub fn merge(dir: &str, from: &str, into: &str) -> Result<Preview> {
 pub fn rebase(dir: &str, branch: &str, onto: &str) -> Result<Preview> {
     let repo = open(dir)?;
     let (branch, onto) = (tip(&repo, branch)?, tip(&repo, onto)?);
-    let (own, new) = repo.graph_ahead_behind(branch, onto).map_err(err)?;
+    let (own, new) = commits::ahead_behind(&repo, branch, onto)?;
     if own == 0 {
         return Ok(Preview::of(if new == 0 { Outcome::Nothing } else { Outcome::Forward }, 0));
     }
@@ -132,8 +133,8 @@ pub fn rebase(dir: &str, branch: &str, onto: &str) -> Result<Preview> {
     let unknown = || Preview::of(Outcome::Unknown, commits.len());
     let mut now = onto;
     for (i, id) in commits.iter().enumerate() {
-        let commit = repo.find_commit(*id).map_err(err)?;
-        let Ok(parent) = commit.parent_id(0) else { return Ok(unknown()) };
+        let commit = commits::read(&repo, *id)?;
+        let Some(parent) = commit.parents().first().copied() else { return Ok(unknown()) };
         match trial.merge(Some(parent), now, *id) {
             Some(Merged::Clean(tree)) => match trial.commit(&tree, now) {
                 Some(next) => now = next,
@@ -162,19 +163,20 @@ pub fn movement(dir: &str, name: &str, to: &str) -> Result<Move> {
     let repo = open(dir)?;
     let own = format!("refs/heads/{name}");
     let (from, to) = (tip(&repo, &own)?, tip(&repo, to)?);
-    let (left_out, gained) = repo.graph_ahead_behind(from, to).map_err(err)?;
+    let (left_out, gained) = commits::ahead_behind(&repo, from, to)?;
     if left_out == 0 {
         return Ok(Move { gained, left_out, nowhere: 0 });
     }
-    let mut walk = repo.revwalk().map_err(err)?;
-    walk.push(from).and_then(|_| walk.hide(to)).map_err(err)?;
+    let mut kept = vec![to];
     for other in repo.references().map_err(err)?.flatten() {
         let counts = other.name().is_ok_and(|n| n != own && ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().any(|start| n.starts_with(start)));
-        if let (true, Ok(commit)) = (counts, other.peel_to_commit()) {
-            walk.hide(commit.id()).map_err(err)?;
+        if counts {
+            // One that is damaged keeps nothing.
+            kept.extend(commits::of_ref(&repo, &other).ok().flatten());
         }
     }
-    Ok(Move { gained, left_out, nowhere: walk.count() })
+    let nowhere = commits::walk(&repo, &[from], Hidden { commits: &kept, ..Default::default() }, Sort::NONE, usize::MAX)?.len();
+    Ok(Move { gained, left_out, nowhere })
 }
 
 enum Merged {

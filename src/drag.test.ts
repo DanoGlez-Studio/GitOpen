@@ -13,6 +13,7 @@ const commits: [string, string[]][] = [["c5", ["c4", "c3"]], ["c4", ["c2"]], ["c
 const log: History = {
   commits: commits.map(([id, parents]) => ({ id, parents }) as unknown as CommitRow),
   total: commits.length,
+  broken: [],
   refs: "",
   filter: { only: [], hidden: [] },
   index: new Map(commits.map(([id], i) => [id, i])),
