@@ -3,8 +3,10 @@
 //
 //     node e2e/installed.mjs /usr/bin/gitopen
 //
-// It talks to the WebDriver of the system's WebView, as `tauri-driver` does:
-// WebKitWebDriver (the package webkit2gtk-driver) or Edge's. WEBDRIVER says where it is.
+// On Linux it talks to the WebDriver of the system's WebView, as `tauri-driver` does:
+// WebKitWebDriver, in the package webkit2gtk-driver; WEBDRIVER says where it is. On Windows,
+// to WebView2 itself, through its debugging port: Edge's driver hangs, without a word, when
+// it isn't of the same version. That needs the packages of the project installed.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +15,6 @@ import { join } from "node:path";
 const app = process.argv[2];
 if (!app || !existsSync(app)) throw new Error(`Usage: node e2e/installed.mjs <the installed app>${app ? `: there is no ${app}` : ""}`);
 const windows = process.platform === "win32";
-const driver = process.env.WEBDRIVER || (windows ? join(process.env.EDGEWEBDRIVER ?? "", "msedgedriver.exe") : "WebKitWebDriver");
 const WAIT = 60_000;
 
 const home = realpathSync.native(mkdtempSync(join(tmpdir(), "gitopen-installed-")));
@@ -42,40 +43,87 @@ async function until(what, attempt) {
 }
 
 const port = 4445;
-const server = spawn(driver, [`--port=${port}`, ...(windows ? [] : ["--host=127.0.0.1"])], { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "true" }, stdio: ["ignore", "ignore", "inherit"] });
-server.once("error", (e) => {
-  console.error(`Couldn't start ${driver}: ${e.message}`);
-  process.exit(1);
-});
 
-async function ask(method, path, body) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(WAIT) });
-  const { value } = await response.json();
-  if (value?.error) throw new Error(`${method} ${path}: ${value.error}: ${value.message}`);
-  return value;
+/** What the test does with the app: `find` waits for an element, and gives a way to use it. */
+async function throughWebDriver() {
+  const driver = process.env.WEBDRIVER || "WebKitWebDriver";
+  const server = spawn(driver, [`--port=${port}`, "--host=127.0.0.1"], { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "true" }, stdio: ["ignore", "ignore", "inherit"] });
+  server.once("error", (e) => {
+    console.error(`Couldn't start ${driver}: ${e.message}`);
+    process.exit(1);
+  });
+  const ask = async (method, path, body) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(WAIT) });
+    const { value } = await response.json();
+    if (value?.error) throw new Error(`${method} ${path}: ${value.error}: ${value.message}`);
+    return value;
+  };
+  let session;
+  const close = async () => {
+    if (session) await ask("DELETE", session).catch(() => {});
+    server.kill();
+  };
+  try {
+    await until("the WebDriver", () => ask("GET", "/status"));
+    const { sessionId } = await ask("POST", "/session", { capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary: app, args: [repo] } } } });
+    session = `/session/${sessionId}`;
+  } catch (e) {
+    await close();
+    throw e;
+  }
+  const find = async (xpath) => {
+    const id = await until(xpath, async () => Object.values(await ask("POST", `${session}/element`, { using: "xpath", value: xpath }))[0]);
+    const element = `${session}/element/${id}`;
+    return { type: (text) => ask("POST", `${element}/value`, { text }), click: () => ask("POST", `${element}/click`, {}) };
+  };
+  return { find, close };
 }
 
-let session;
-try {
-  await until("the WebDriver", () => ask("GET", "/status"));
-  const options = { binary: app, args: [repo] };
-  const alwaysMatch = windows ? { browserName: "webview2", "ms:edgeChromium": true, "ms:edgeOptions": options } : { "webkitgtk:browserOptions": options };
-  const { sessionId } = await ask("POST", "/session", { capabilities: { alwaysMatch } });
-  session = `/session/${sessionId}`;
-  const find = (xpath) =>
-    until(xpath, async () => Object.values(await ask("POST", `${session}/element`, { using: "xpath", value: xpath }))[0]);
+async function throughWebView2() {
+  const { chromium } = await import("@playwright/test");
+  const debugging = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: join(home, "webview") };
+  const running = spawn(app, [repo], { env: { ...env, ...debugging }, stdio: "inherit" });
+  let ended = false;
+  running.once("exit", (code) => {
+    ended = true;
+    console.log(`The app ended with ${code}`);
+  });
+  let browser;
+  const close = async () => {
+    await browser?.close().catch(() => {});
+    if (!ended) running.kill();
+  };
+  try {
+    browser = await until("the WebView of the app", () => {
+      if (ended) throw new Error("The app isn't running");
+      return chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5_000 });
+    });
+    const page = await until("its page", () => browser.contexts().flatMap((c) => c.pages())[0]);
+    const find = async (xpath) => {
+      const element = page.locator(`xpath=${xpath}`).first();
+      await element.waitFor({ timeout: WAIT });
+      return { type: (text) => element.pressSequentially(text), click: () => element.click() };
+    };
+    return { find, close };
+  } catch (e) {
+    await close();
+    throw e;
+  }
+}
 
-  await find("//*[@role='option'][contains(., 'First commit')]");
+let ui;
+try {
+  ui = windows ? await throughWebView2() : await throughWebDriver();
+  await ui.find("//*[@role='option'][contains(., 'First commit')]");
   console.log("It opens, and shows the history.");
-  await ask("POST", `${session}/element/${await find("//form//input[@type='text' or not(@type)]")}/value`, { text: "From the installed app" });
-  await ask("POST", `${session}/element/${await find("//form//button[@type='submit'][not(@disabled)]")}/click`, {});
+  await (await ui.find("//form//input[@type='text' or not(@type)]")).type("From the installed app");
+  await (await ui.find("//form//button[@type='submit'][not(@disabled)]")).click();
   await until("the commit", () => git("-C", repo, "log", "-1", "--format=%s by %an") === "From the installed app by Ada");
   if (git("-C", repo, "show", "HEAD:second.txt") !== "second" || git("-C", repo, "status", "--porcelain")) throw new Error("The commit doesn't have what it should");
-  await find("//*[@role='option'][contains(., 'From the installed app')]");
+  await ui.find("//*[@role='option'][contains(., 'From the installed app')]");
   console.log("It commits.");
 } finally {
-  if (session) await ask("DELETE", session).catch(() => {});
-  server.kill();
+  await ui?.close();
   try {
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   } catch (e) {
