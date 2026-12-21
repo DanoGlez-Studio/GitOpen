@@ -7,6 +7,8 @@
 // WebKitWebDriver, in the package webkit2gtk-driver; WEBDRIVER says where it is. On Windows,
 // to WebView2 itself, through its debugging port: Edge's driver hangs, without a word, when
 // it isn't of the same version. That needs the packages of the project installed.
+// WebView2 takes that port from the environment, but if the app runs as an administrator,
+// only from a policy of the system: see .github/workflows/installed.yml.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

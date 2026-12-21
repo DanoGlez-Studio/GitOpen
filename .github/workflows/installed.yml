@@ -67,4 +67,8 @@ jobs:
         shell: pwsh
         run: |
           Start-Process -Wait (Get-Item installer/*-setup.exe).FullName -ArgumentList /S
+          # The runner is an administrator, and for them WebView2 only takes the debugging port from here.
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name gitopen.exe -Value '--remote-debugging-port=4445' -Force | Out-Null
           node e2e/installed.mjs "$env:LOCALAPPDATA\GitOpen\gitopen.exe"
