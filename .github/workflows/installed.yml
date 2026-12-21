@@ -1,0 +1,74 @@
+name: Installed app
+
+# Installs GitOpen on Windows and Linux, opens a repository with it and commits. The
+# Release workflow does it with each new draft; by hand, with any tag that has installers;
+# and when the test changes, with the latest release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A tag with installers, such as v0.19.0. Its release can be a draft.
+        type: string
+        required: true
+  pull_request:
+    paths: [e2e/installed.mjs, .github/workflows/installed.yml]
+
+# Only to read: drafts can't be seen with less.
+permissions:
+  contents: write
+
+jobs:
+  try:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            installer: "*_x64-setup.exe"
+          - name: Linux
+            os: ubuntu-22.04
+            installer: "*_amd64.deb"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download the installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          INSTALLER: ${{ matrix.installer }}
+        run: gh release download $TAG -D installer -p "$INSTALLER"
+      - name: Install and try it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./installer/*.deb webkit2gtk-driver xvfb
+          xvfb-run -a node e2e/installed.mjs /usr/bin/gitopen
+      - name: Install and try it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process -Wait (Get-Item installer/*-setup.exe).FullName -ArgumentList /S
+          # The runner is an administrator, and for them WebView2 only takes the debugging port from here.
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name gitopen.exe -Value '--remote-debugging-port=4445' -Force | Out-Null
+          node e2e/installed.mjs "$env:LOCALAPPDATA\GitOpen\gitopen.exe"
