@@ -10,6 +10,8 @@ export const inspect: Same<typeof spanish> = {
   unstageFolder: "取消暂存整个文件夹",
   discardFolder: "丢弃文件夹中的变更",
   discardFolderMenu: "丢弃文件夹中的变更…",
+  closeFolders: "折叠所有文件夹",
+  openFolders: "展开所有文件夹",
 
   // Images
   before: "变更前",

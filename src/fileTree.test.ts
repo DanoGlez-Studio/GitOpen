@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileTree, treeRows } from "./fileTree";
+import { fileTree, MANY_FILES, rowsInView, startsClosed, treeRows } from "./fileTree";
 
 const files = (...paths: string[]) => paths.map((path) => ({ path }));
 const none = new Set<string>();
@@ -58,5 +58,44 @@ describe("fileTree", () => {
     const rows = treeRows(fileTree(list), none);
     expect(performance.now() - started).toBeLessThan(1500);
     expect(rows.filter(({ node }) => "file" in node)).toHaveLength(20_000);
+  });
+
+  it("takes a rule instead of the closed folders", () => {
+    const list = files("a/b/1", "a/2", "c/3");
+    const flipped = new Set(["a"]);
+    // Everything closed but what was opened.
+    expect(treeRows(fileTree(list), (f) => !flipped.has(f)).map(({ node }) => "folder" in node && node.folder)).toEqual(["a", "a/b", false, "c"]);
+  });
+});
+
+describe("startsClosed", () => {
+  it("does what was chosen, whatever the number of files", () => {
+    expect([startsClosed("open", 9999), startsClosed("closed", 1)]).toEqual([false, true]);
+  });
+
+  it("closes the folders of a long list, and only opens them again when it is short", () => {
+    expect(startsClosed("auto", 3)).toBe(false);
+    expect(startsClosed("auto", MANY_FILES)).toBe(false);
+    expect(startsClosed("auto", MANY_FILES + 1)).toBe(true);
+    // A few files were staged: it stays as it was.
+    expect(startsClosed("auto", MANY_FILES - 5, true)).toBe(true);
+    expect(startsClosed("auto", MANY_FILES - 5, false)).toBe(false);
+    expect(startsClosed("auto", 50, true)).toBe(false);
+  });
+});
+
+describe("rowsInView", () => {
+  it("gives the rows in view and some around them", () => {
+    // The list starts 40 px below the top of a view of 300 px, with rows of 30.
+    expect(rowsInView(40, 300, 30, 1000, 5)).toEqual([0, 14]);
+    // Scrolled 3000 px: rows 100 to 110 are in view.
+    expect(rowsInView(-3000, 300, 30, 1000, 5)).toEqual([95, 115]);
+  });
+
+  it("stays inside the list, also when it is out of view", () => {
+    expect(rowsInView(-3000, 300, 30, 104, 5)).toEqual([95, 104]);
+    expect(rowsInView(-90_000, 300, 30, 100, 5)).toEqual([100, 100]);
+    expect(rowsInView(5000, 300, 30, 100, 5)).toEqual([0, 0]);
+    expect(rowsInView(0, 300, 30, 0, 5)).toEqual([0, 0]);
   });
 });

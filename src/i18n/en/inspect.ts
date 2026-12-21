@@ -10,6 +10,8 @@ export const inspect: Same<typeof spanish> = {
   unstageFolder: "Unstage the whole folder",
   discardFolder: "Discard the changes in the folder",
   discardFolderMenu: "Discard the changes in the folder…",
+  closeFolders: "Close all the folders",
+  openFolders: "Open all the folders",
 
   // Images
   before: "Before",

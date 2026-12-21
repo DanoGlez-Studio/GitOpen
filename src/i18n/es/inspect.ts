@@ -7,6 +7,8 @@ export const inspect = {
   unstageFolder: "Quitar toda la carpeta de preparados",
   discardFolder: "Descartar los cambios de la carpeta",
   discardFolderMenu: "Descartar los cambios de la carpeta…",
+  closeFolders: "Plegar todas las carpetas",
+  openFolders: "Desplegar todas las carpetas",
 
   // Images
   before: "Antes",

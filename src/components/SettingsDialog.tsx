@@ -9,6 +9,8 @@ import { NOTIFICATIONS } from "../notify";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
+import { MANY_FILES } from "../fileTree";
+import { FOLDER_START } from "./FileRows";
 import { AUTO_UPDATE } from "./UpdateNotice";
 
 export type Theme = "system" | "dark" | "light";
@@ -142,6 +144,7 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
   const [notify, setNotify] = useStored<boolean>(...NOTIFICATIONS);
+  const [folders, setFolders] = useStored(...FOLDER_START);
   const chosen = useLanguageChoice();
 
   return (
@@ -160,6 +163,11 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
             </select>
             <Icon name="chevron-down" size={12} />
           </span>
+        </section>
+        <section className="settings-section">
+          <h4>{t("app.folders")}</h4>
+          <Segmented label={t("app.folders")} value={folders} onChange={setFolders} options={[["auto", t("app.foldersAuto")], ["open", t("app.foldersOpen")], ["closed", t("app.foldersClosed")]]} />
+          <span className="hint">{t("app.foldersHint", { n: MANY_FILES })}</span>
         </section>
         <section className="settings-section">
           <h4>{t("app.defaultPull")}</h4>
