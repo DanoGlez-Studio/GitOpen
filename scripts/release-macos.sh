@@ -62,18 +62,27 @@ fi
 
 echo "--- Upload"
 repo="$(git remote get-url origin)"
-# The draft and its latest.json come from the workflow: both build at the same time.
-until gh release download "$tag" -p latest.json -D "$work" --clobber -R "$repo" 2> /dev/null &&
-  jq -e '.platforms | has("windows-x86_64") and has("linux-x86_64")' "$work/latest.json" > /dev/null; do
+# The draft and the installers of Windows and Linux come from the workflow, which builds
+# at the same time as this. Each one is there once it has all come, with its signature.
+others_are_there() {
+  local names ending
+  names="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' 2> /dev/null)" || return 1
+  for ending in 'x64-setup\.exe' 'x64_en-US\.msi' 'amd64\.AppImage' 'amd64\.deb' 'x86_64\.rpm'; do
+    grep -qE "$ending\$" <<< "$names" && grep -qE "$ending\.sig\$" <<< "$names" || return 1
+  done
+}
+until others_are_there; do
   echo "Waiting for Windows and Linux…"
   sleep 30
 done
 gh release upload "$tag" "$dmg" "$update" "$update.sig" --clobber -R "$repo"
-gh release download "$tag" -p latest.json -D "$work" --clobber -R "$repo"
-url="https://github.com/DanoGlez-Studio/GitOpen/releases/download/$tag/$(basename "$update")"
-jq --arg url "$url" --rawfile sig "$update.sig" \
-  '.platforms += (["darwin-aarch64", "darwin-x86_64", "darwin-aarch64-app", "darwin-x86_64-app"] | map({(.): {signature: $sig, url: $url}}) | add)' \
-  "$work/latest.json" > "$work/new.json"
-mv "$work/new.json" "$work/latest.json"
-gh release upload "$tag" "$work/latest.json" --clobber -R "$repo"
-echo "GitOpen $version for macOS is in the $tag draft."
+
+# What installed apps read is made here, once, from every signature in the draft. The
+# builds write one too, each adding its part, and one can lose the other's.
+mkdir "$work/draft"
+gh release download "$tag" -D "$work/draft" -R "$repo"
+node scripts/update-manifest.mjs "$work/draft" "$tag"
+echo "--- The whole draft, as installed apps will get it"
+node scripts/verify-updates.mjs --whole "$work/draft"
+gh release upload "$tag" "$work/draft/latest.json" --clobber -R "$repo"
+echo "GitOpen $version is whole in the $tag draft: macOS, Windows and Linux. Write what is new and publish it."

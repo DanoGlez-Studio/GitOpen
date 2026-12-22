@@ -4,7 +4,8 @@ name: Release
 # installers to a draft release. The tag must match the version in the code.
 #
 # The Mac app is built, signed and notarized on the maintainer's computer, where
-# the certificate is: scripts/release-macos.sh adds it to the same draft.
+# the certificate is: scripts/release-macos.sh adds it to the same draft, and then
+# writes what installed apps read (latest.json) from every signature in it.
 
 on:
   push:
@@ -16,11 +17,34 @@ permissions:
 
 jobs:
   check:
-    name: Check the version
+    name: Check the version and make the draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: node scripts/check-versions.mjs ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      # Each build looks for the draft of the tag and makes one if it finds none. Two that
+      # look at the same moment make one each, with half the installers in each: it
+      # happened with v1.0.0. So there is one before they start.
+      - name: One draft for both builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          tag="${TAG:-v$(node -p "require('./package.json').version")}"
+          if found="$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1)"; then
+            if [[ $found != true ]]; then
+              echo "::error::$tag is already published: its installers can't be replaced"
+              exit 1
+            fi
+            echo "The draft of $tag is already there."
+          elif [[ $found == *"release not found"* ]]; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "GitOpen $tag" --notes "The installers are being added."
+          else
+            # Not knowing is not the same as there being none: another draft would be the same problem again.
+            echo "::error::Couldn't look for the release of $tag: $found"
+            exit 1
+          fi
 
   build:
     name: Build (${{ matrix.name }})
@@ -103,8 +127,7 @@ jobs:
           for pattern in 'x64-setup\.exe' 'x64_en-US\.msi' 'amd64\.AppImage' 'amd64\.deb' 'x86_64\.rpm'; do
             grep -qE "$pattern\$" files.txt && grep -qE "$pattern\.sig\$" files.txt || { echo "::error::Missing $pattern or its signature"; exit 1; }
           done
-          gh release download "$TAG" -p latest.json
-          jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("windows-x86_64") and has("linux-x86_64")) and all(.platforms[]; .signature != "" and (.url | test("/download/" + "v" + $v + "/")))' latest.json
-          # Signed with the key that installed apps trust, not just signed.
+          # Signed with the key that installed apps trust, not just signed. What installed apps
+          # read (latest.json) is only whole once the Mac is in: scripts/release-macos.sh checks that.
           mkdir files && gh release download "$TAG" -D files
           node scripts/verify-updates.mjs files

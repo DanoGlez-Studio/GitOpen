@@ -43,6 +43,6 @@ The steps are in the README, under "Releasing". In short:
 
 1. The version is set with `scripts/set-version.mjs` and merged into `main`.
 2. A tag `v<version>` on `main` makes GitHub build the installers for Windows and Linux into a draft. They can't be built anywhere else.
-3. `scripts/release-macos.sh <version>` builds the Mac app here, signs and notarizes it, and adds it to the draft.
-4. What installed apps will download is checked here, with `scripts/verify-updates.mjs`: an update with a wrong signature leaves them unable to update.
-5. The draft gets what is new, written for whoever uses the app and not for whoever programs it, and is published when it has every installer. It doesn't wait for the trial of the installed app.
+3. `scripts/release-macos.sh <version>` builds the Mac app here, signs and notarizes it, and adds it to the draft. It also writes what installed apps read to find the version, from every signature in the draft, and checks all of it here: an update with a wrong signature, or without one of the systems, leaves people unable to update. Publish only if it ends well.
+4. The draft gets what is new, written for whoever uses the app and not for whoever programs it, and is published. It doesn't wait for the trial of the installed app.
+5. A release that is published is never built again: its installers and their signatures stay as they are. What needs fixing goes in the next version.
