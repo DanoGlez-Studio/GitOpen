@@ -74,9 +74,57 @@ describe("updates", () => {
     expect(update.install).toHaveBeenCalledOnce();
   });
 
-  it("knows when a day has passed and how much is downloaded", async () => {
+  it("looks on start, every hour and on coming back to the window after one", async () => {
+    // Before there is a window: what it imports must not take this for a browser.
     const u = await import("./updates");
-    expect([u.dueForCheck(0, 1e13), u.dueForCheck(1000, 2000)]).toEqual([true, false]);
+    vi.useFakeTimers({ now: 1e12 });
+    const window = new EventTarget();
+    vi.stubGlobal("window", window);
+    try {
+      let wanted = true;
+      check.mockResolvedValue(null);
+      const stop = u.watchForUpdates(() => wanted);
+      expect(check).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(59 * 60_000);
+      // Looked at again before the hour: nothing to ask yet.
+      window.dispatchEvent(new Event("focus"));
+      expect(check).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check).toHaveBeenCalledTimes(2);
+      // The computer slept through two hours: the first look at the window asks.
+      vi.setSystemTime(Date.now() + 2 * 3_600_000);
+      window.dispatchEvent(new Event("focus"));
+      expect(check).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Without a connection it isn't asked again at every look, but an hour later.
+      check.mockRejectedValue("offline");
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(check).toHaveBeenCalledTimes(4);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(check).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(check).toHaveBeenCalledTimes(5);
+
+      // Turned off in Settings, and then closed.
+      wanted = false;
+      await vi.advanceTimersByTimeAsync(3 * 3_600_000);
+      expect(check).toHaveBeenCalledTimes(5);
+      wanted = true;
+      stop();
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(3 * 3_600_000);
+      expect(check).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("knows when an hour has passed and how much is downloaded", async () => {
+    const u = await import("./updates");
+    expect([u.dueForCheck(0, 1e13), u.dueForCheck(1000, 2000), u.dueForCheck(0, 3_600_000), u.dueForCheck(1, 3_600_000)]).toEqual([true, false, true, false]);
     expect([u.percentOf(50, 200), u.percentOf(300, 200), u.percentOf(5, undefined)]).toEqual([25, 100, null]);
   });
 });

@@ -53,7 +53,7 @@ export const app: Same<typeof spanish> = {
   checkFailed: "无法检查更新",
   checkConnection: "请检查网络连接后重试。",
   checkForUpdates: "检查更新",
-  autoUpdate: "启动时检查新版本，之后每天检查一次",
+  autoUpdate: "启动时检查新版本，之后每小时检查一次",
   appearance: "外观",
   system: "跟随系统",
   light: "浅色",

@@ -53,7 +53,7 @@ export const app: Same<typeof spanish> = {
   checkFailed: "Não foi possível procurar atualizações",
   checkConnection: "Verifique sua conexão e tente novamente.",
   checkForUpdates: "Procurar atualizações",
-  autoUpdate: "Procurar novas versões ao iniciar e uma vez por dia",
+  autoUpdate: "Procurar novas versões ao iniciar e a cada hora",
   appearance: "Aparência",
   system: "Sistema",
   light: "Claro",

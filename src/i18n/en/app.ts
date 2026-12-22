@@ -53,7 +53,7 @@ export const app: Same<typeof spanish> = {
   checkFailed: "Couldn't check for updates",
   checkConnection: "Check your connection and try again.",
   checkForUpdates: "Check for updates",
-  autoUpdate: "Look for new versions on start and once a day",
+  autoUpdate: "Look for new versions on start and every hour",
   appearance: "Appearance",
   system: "System",
   light: "Light",

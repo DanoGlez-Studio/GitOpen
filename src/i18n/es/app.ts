@@ -50,7 +50,7 @@ export const app = {
   checkFailed: "No se ha podido buscar actualizaciones",
   checkConnection: "Comprueba la conexión y vuelve a intentarlo.",
   checkForUpdates: "Buscar actualizaciones",
-  autoUpdate: "Buscar versiones nuevas al abrir y una vez al día",
+  autoUpdate: "Buscar versiones nuevas al abrir y cada hora",
   appearance: "Apariencia",
   system: "Sistema",
   light: "Claro",
