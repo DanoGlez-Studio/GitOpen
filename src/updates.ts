@@ -1,5 +1,6 @@
 // Updates of the app itself: look for a new version, download it and restart into it.
-// Nothing is downloaded or restarted without the user asking for it.
+// While the app looks by itself it downloads what it finds too, so that only the restart
+// is left. Nothing restarts without the user asking for it.
 
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -68,9 +69,15 @@ export function checkForUpdate(): Promise<boolean> {
 export const dueForCheck = (last: number, now: number) => now - last >= EVERY;
 
 /**
+ * Download the version that was found, if it isn't already, and say nothing if it can't
+ * be: it stays on offer, to be asked for by hand, which does say what went wrong.
+ */
+export const downloadQuietly = (): Promise<void> => downloadUpdate().catch(() => {});
+
+/**
  * Check now and every hour, while `wanted`: when the hour is up, or as soon as the
- * window is looked at again after it. Without a connection it says nothing and tries
- * again an hour later.
+ * window is looked at again after it. A version that is found is downloaded at once.
+ * Without a connection it says nothing and tries again an hour later.
  */
 export function watchForUpdates(wanted: () => boolean): () => void {
   let tried = 0;
@@ -78,7 +85,8 @@ export function watchForUpdates(wanted: () => boolean): () => void {
     const now = Date.now();
     if (!wanted() || !dueForCheck(Math.max(lastCheck, tried), now)) return;
     tried = now;
-    checkForUpdate().catch(() => {});
+    // Turned off while it was looking: it is offered, and no more.
+    checkForUpdate().then((found) => (found && wanted() ? downloadQuietly() : undefined), () => {});
   };
   look();
   // A timer of the whole hour would not count the time the computer sleeps.

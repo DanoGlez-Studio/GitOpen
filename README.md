@@ -51,7 +51,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 - **Keyboard**: stage, commit, switch branches and push without the mouse. `?` lists the shortcuts; change them in Settings, which warns you about repeated ones. Shift+F10 opens the menu of whatever has the focus.
 - **Menu bar** on macOS, with the same actions and shortcuts. On Windows and Linux, the palette lists them all.
 - **Repositories**: open, clone or create them; tabs remember what you had open. Also opens from the terminal: `gitopen ~/code/project`.
-- **Updates**: GitOpen looks for new versions, shows what they bring, and installs them when you say so. Every update is signed, and one with another signature is refused.
+- **Updates**: GitOpen looks for new versions every hour, downloads them in the background and shows what they bring. It installs one only when you say so, with a restart; in Settings you can have it not look by itself. Every update is signed, and one with another signature is refused.
 - **Settings**: light, dark or system theme, default pull mode, background fetch, notifications, keyboard shortcuts, and your Git name and email per repository or globally.
 - **Errors you can act on**: common Git failures (diverged branches, missing credentials, changes in the way, rejected pushes) come with a plain explanation before Git's own message.
 

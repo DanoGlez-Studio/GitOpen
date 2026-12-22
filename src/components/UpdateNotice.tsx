@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { downloadUpdate, openDownloads, openReleaseNotes, restartIntoUpdate, useUpdate, watchForUpdates } from "../updates";
 import { below, Button, readStored, useUI } from "./ui";
 
-/** Whether to look for updates without being asked. */
+/** Whether to look for updates, and download them, without being asked. */
 export const AUTO_UPDATE: [key: string, initial: boolean] = ["gitopen.autoUpdate", true];
 
 /** The steps of an update, with a way out if one fails. */
@@ -35,7 +35,20 @@ export function UpdateButton() {
     return <Button small className="update-btn" loading>{update.percent === null ? t("app.downloading") : t("app.downloadingPercent", { percent: update.percent })}</Button>;
   if (update.step === "installing") return <Button small className="update-btn" loading>{t("app.restarting")}</Button>;
   if (update.step === "ready")
-    return <Button small className="update-btn" variant="primary" icon="rotate-cw" onClick={restart} title={t("app.restartTitle", { version: update.version })}>{t("app.restart")}</Button>;
+    return (
+      <Button
+        small
+        className="update-btn"
+        variant="primary"
+        icon="rotate-cw"
+        onClick={restart}
+        // It may have come by itself: what it brings is one more click away, not in the way.
+        onContextMenu={(e) => ui.menu(e, [{ label: t("app.whatsNew"), icon: "external-link", onClick: () => openReleaseNotes(update.version) }])}
+        title={t("app.restartTitle", { version: update.version })}
+      >
+        {t("app.restart")}
+      </Button>
+    );
   return (
     <Button
       small

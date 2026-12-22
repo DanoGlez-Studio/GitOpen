@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
-import { checkForUpdate, currentVersion, useUpdate } from "../updates";
+import { checkForUpdate, currentVersion, downloadQuietly, openReleaseNotes, useUpdate } from "../updates";
 import { LangChoice, setLanguage, t, useLanguageChoice } from "../i18n";
 import { languages } from "../i18n/languages";
 import { remotePage, Service } from "../forge";
@@ -122,6 +122,8 @@ function Updates() {
     setLooking(true);
     try {
       if (!(await checkForUpdate())) ui.toast(t("app.upToDate"), "success");
+      // As when the app finds it by itself.
+      else if (auto) downloadQuietly();
     } catch (e) {
       ui.toast(t("app.checkFailed"), "error", { text: t("app.checkConnection"), detail: splitError(String(e)).detail ?? String(e) });
     } finally {
@@ -133,8 +135,9 @@ function Updates() {
     <>
       <div className="version-row">
         <span>GitOpen <span className="mono">{version}</span></span>
-        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <span className="muted">{t("app.updateInTitleBar")}</span>}
+        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <Button small icon="external-link" onClick={() => openReleaseNotes(update.version)}>{t("app.whatsNewIn", { version: update.version })}</Button>}
       </div>
+      {update.step !== "none" && <span className="hint">{t("app.updateInTitleBar")}</span>}
       <Checkbox checked={auto} onChange={setAuto}>{t("app.autoUpdate")}</Checkbox>
     </>
   );

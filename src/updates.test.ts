@@ -122,6 +122,74 @@ describe("updates", () => {
     }
   });
 
+  it("downloads by itself what it finds by itself, and leaves the restart to be asked for", async () => {
+    const u = await import("./updates");
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      const update = found();
+      check.mockResolvedValue(update);
+      const stop = u.watchForUpdates(() => true);
+      await vi.waitFor(() => expect(update.download).toHaveBeenCalledOnce());
+      // Until it has all come.
+      await new Promise((done) => setTimeout(done));
+      stop();
+      expect(update.install).not.toHaveBeenCalled();
+      expect(relaunch).not.toHaveBeenCalled();
+      // Asking again for what is already here does nothing.
+      await u.downloadQuietly();
+      expect(update.download).toHaveBeenCalledOnce();
+      await u.restartIntoUpdate();
+      expect([update.install.mock.calls.length, relaunch.mock.calls.length]).toEqual([1, 1]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps on offer what it couldn't download by itself, without a word", async () => {
+    const u = await import("./updates");
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      const update = found({ download: vi.fn().mockRejectedValueOnce("offline").mockResolvedValueOnce(undefined) });
+      check.mockResolvedValue(update);
+      const stop = u.watchForUpdates(() => true);
+      await vi.waitFor(() => expect(update.download).toHaveBeenCalledOnce());
+      stop();
+      // Nothing to install yet; asked for by hand, it comes.
+      await u.restartIntoUpdate();
+      expect(update.install).not.toHaveBeenCalled();
+      await u.downloadUpdate();
+      await u.restartIntoUpdate();
+      expect(update.install).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("doesn't look or download while it isn't wanted, nor download what was found meanwhile", async () => {
+    const u = await import("./updates");
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      const update = found();
+      check.mockResolvedValue(update);
+      u.watchForUpdates(() => false)();
+      expect(check).not.toHaveBeenCalled();
+
+      // Turned off in Settings while the answer was on its way.
+      let wanted = true;
+      let answer!: (u: unknown) => void;
+      check.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const stop = u.watchForUpdates(() => wanted);
+      wanted = false;
+      answer(update);
+      await u.checkForUpdate();
+      await Promise.resolve();
+      stop();
+      expect(update.download).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("knows when an hour has passed and how much is downloaded", async () => {
     const u = await import("./updates");
     expect([u.dueForCheck(0, 1e13), u.dueForCheck(1000, 2000), u.dueForCheck(0, 3_600_000), u.dueForCheck(1, 3_600_000)]).toEqual([true, false, true, false]);
