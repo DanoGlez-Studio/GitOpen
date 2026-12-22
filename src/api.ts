@@ -126,6 +126,8 @@ export interface FileChange {
   lfs: boolean;
   additions: number;
   deletions: number;
+  /** Its lines weren't counted: the list had too much to read, and this is one of its biggest files. */
+  uncounted: boolean;
 }
 
 export interface CommitDetail {
@@ -723,6 +725,8 @@ export const api = {
 
   stage: (path: string, files: string[]) => call("stage", { path, files }),
   stageAll: (path: string) => call("stage_all", { path }),
+  /** Add a rule to `.gitignore` for a new file, its folder or every file of its kind; gives back the rule. */
+  ignore: (path: string, file: string, what: "file" | "folder" | "kind") => call<string>("ignore_path", { path, file, what }),
   unstage: (path: string, files: string[]) => call("unstage", { path, files }),
   unstageAll: (path: string) => call("unstage_all", { path }),
   discard: (path: string, files: string[]) => call("discard", { path, files }),

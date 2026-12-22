@@ -1,5 +1,6 @@
 // Updates of the app itself: look for a new version, download it and restart into it.
-// Nothing is downloaded or restarted without the user asking for it.
+// While the app looks by itself it downloads what it finds too, so that only the restart
+// is left. Nothing restarts without the user asking for it.
 
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -17,7 +18,8 @@ export type UpdateState =
   | { step: "ready"; version: string }
   | { step: "installing"; version: string };
 
-const DAY = 24 * 60 * 60 * 1000;
+/** How long a version can be out before an app that stays open offers it. */
+const EVERY = 60 * 60 * 1000;
 const RELEASES = "https://github.com/DanoGlez-Studio/GitOpen/releases";
 
 let state: UpdateState = { step: "none" };
@@ -64,17 +66,37 @@ export function checkForUpdate(): Promise<boolean> {
   return checking;
 }
 
-export const dueForCheck = (last: number, now: number) => now - last >= DAY;
+export const dueForCheck = (last: number, now: number) => now - last >= EVERY;
 
-/** Check now and once a day, while `wanted`. Without a connection it says nothing and tries again later. */
+/**
+ * Download the version that was found, if it isn't already, and say nothing if it can't
+ * be: it stays on offer, to be asked for by hand, which does say what went wrong.
+ */
+export const downloadQuietly = (): Promise<void> => downloadUpdate().catch(() => {});
+
+/**
+ * Check now and every hour, while `wanted`: when the hour is up, or as soon as the
+ * window is looked at again after it. A version that is found is downloaded at once.
+ * Without a connection it says nothing and tries again an hour later.
+ */
 export function watchForUpdates(wanted: () => boolean): () => void {
+  let tried = 0;
   const look = () => {
-    if (wanted() && dueForCheck(lastCheck, Date.now())) checkForUpdate().catch(() => {});
+    const now = Date.now();
+    if (!wanted() || !dueForCheck(Math.max(lastCheck, tried), now)) return;
+    tried = now;
+    // Turned off while it was looking: it is offered, and no more.
+    checkForUpdate().then((found) => (found && wanted() ? downloadQuietly() : undefined), () => {});
   };
   look();
-  // A timer of a whole day would not count the time the computer sleeps.
-  const timer = setInterval(look, 60 * 60 * 1000);
-  return () => clearInterval(timer);
+  // A timer of the whole hour would not count the time the computer sleeps.
+  const timer = setInterval(look, 5 * 60 * 1000);
+  // Coming back to the app is when a new version is wanted, not some minutes later.
+  window.addEventListener("focus", look);
+  return () => {
+    clearInterval(timer);
+    window.removeEventListener("focus", look);
+  };
 }
 
 export function percentOf(done: number, total: number | undefined): number | null {

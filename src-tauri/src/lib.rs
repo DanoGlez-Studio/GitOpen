@@ -7,6 +7,7 @@ mod forge;
 mod git;
 mod graph;
 mod history;
+mod ignore;
 mod images;
 mod lfs;
 mod locks;
@@ -167,6 +168,11 @@ fn stage(path: String, files: Vec<String>) -> Result<()> {
 #[tauri::command(async)]
 fn stage_all(path: String) -> Result<()> {
     ops::stage_all(&path)
+}
+
+#[tauri::command(async)]
+fn ignore_path(path: String, file: String, what: ignore::What) -> Result<String> {
+    ignore::ignore(&path, &file, what)
 }
 
 #[tauri::command(async)]
@@ -635,6 +641,7 @@ pub fn with_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Bu
         head_message,
         stage,
         stage_all,
+        ignore_path,
         unstage,
         unstage_all,
         discard,

@@ -32,7 +32,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.17.0 | Git LFS | Medio | Hecha, sale en la 0.15.0 |
 | 0.18.0 | Chino, portugués y japonés | Medio | Hecha |
 | 0.19.0 | Todo lo de la 1.0 que no depende de usarla: commits mal escritos, pruebas del recorrido completo, rendimiento y documentación | Medio | Hecha |
-| 1.0.0 | Estabilizar | Medio | Falta usar la app instalada en Windows y Linux |
+| 1.0.0 | Estabilizar, listas de miles de archivos cambiados, ignorar archivos y actualizaciones que se descargan solas | Medio | Hecha. La app instalada se prueba sola en Windows y Linux en cada publicación (`installed.yml`); lo añadido al final solo se ha probado contra el núcleo, en navegador |
 
 Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube el último número: `0.4.1`.
 
@@ -71,7 +71,7 @@ Repositorio sin commits, HEAD separado, sin remotos, merge o rebase a medias, ru
 6. El estado de la versión está actualizado en el índice de este documento.
 
 ### Publicar
-1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando la CI pase en Windows y Linux, y `scripts/check.sh` en el Mac. El Mac no se compila ni se comprueba en GitHub.
+1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando `scripts/check.sh` pase en el Mac. Desde la 1.0 no se espera a la CI de Windows y Linux, que sigue corriendo: las reglas vigentes están en `RULES.md`.
 2. `git tag v0.X.0` sobre `main` y `git push origin v0.X.0`. Se pueden juntar varias versiones terminadas en un solo build, con el número de la última.
 3. El workflow Release crea un borrador con Windows y Linux, y `scripts/release-macos.sh` le añade el Mac firmado y notarizado. Escribe las novedades para usuarios, no para programadores.
 4. Comprueba las descargas y publica el borrador: el usuario ha pedido que cada build salga sin esperar su visto bueno.
@@ -549,7 +549,7 @@ Va después de la última función para traducir una sola vez, con los textos ya
 
 ## 1.0.0: estable
 
-Sin funciones nuevas. Se publica cuando:
+Sin funciones nuevas, salvo dos que pidió quien la usa con miles de archivos sin seguimiento. Una: las carpetas de una lista larga empiezan plegadas (ajuste «Carpetas en las listas de archivos») y solo se dibujan las filas a la vista (`src/components/FileRows.tsx`, reglas en `src/fileTree.ts`). Dos: «Ignorar» en el menú de un archivo nuevo o de una carpeta de archivos nuevos, que escribe la regla en el `.gitignore` de la raíz (`src-tauri/src/ignore.rs`; no pasa por `git` porque ningún comando suyo lo escribe). Y un arreglo que salió al probarlo con 2.300 archivos de 1 MB: la lista de archivos de un commit así tardaba 10 s, y ahora cuenta líneas solo hasta 64 MB leídos (`COUNTED_BYTES` en `src-tauri/src/git.rs`, medidas en `docs/performance.md`). También: cada carpeta dice cuántos de sus archivos son nuevos, modificados y borrados, y la app busca versión nueva cada hora y al volver a su ventana, no una vez al día, y la descarga sola para que solo quede reiniciar (`src/updates.ts`; el usuario lo pidió el 22 de diciembre: antes nada se descargaba sin pedirlo). Se publica cuando:
 - No queda ningún fallo conocido que pierda datos.
 - Las acciones principales se han probado en los tres sistemas con la app instalada, no solo en desarrollo.
 - Un commit que libgit2 no sabe leer (fecha o correo mal escritos) no impide abrir el historial ni hace desaparecer su rama.

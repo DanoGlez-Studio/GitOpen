@@ -106,6 +106,8 @@ pub struct FileChange {
     pub submodule: bool,
     /// It is in Git LFS. Its lines are those of the pointer, so they aren't counted.
     pub lfs: bool,
+    /// Its lines weren't counted: the list had too much to read (see `COUNTED_BYTES`).
+    pub uncounted: bool,
 }
 
 #[derive(Serialize)]
@@ -263,15 +265,31 @@ fn status_name(d: Delta) -> &'static str {
     }
 }
 
+/// Counting the lines of a change means reading both of its sides whole, and libgit2
+/// checks everything it reads against its name. A list with more than this to read
+/// counts its smallest files, up to here, and leaves the rest without numbers: a commit
+/// that adds thousands of big files is listed at once, not after reading gigabytes.
+const COUNTED_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The files that change from one tree to another, with their renames.
 pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Result<Vec<FileChange>> {
+    changed_files_reading(repo, from, to, COUNTED_BYTES)
+}
+
+/// Like `changed_files`, reading at most `budget` bytes to count lines.
+fn changed_files_reading(repo: &Repository, from: Option<&Tree>, to: &Tree, budget: u64) -> Result<Vec<FileChange>> {
     let mut opts = DiffOptions::new();
     let mut diff = repo
         .diff_tree_to_tree(from, Some(to), Some(&mut opts))
         .map_err(err)?;
     diff.find_similar(None).map_err(err)?;
+    let odb = repo.odb().map_err(err)?;
+    // What an object says about itself before its content: cheap to ask.
+    let size = |id: Oid| if id.is_zero() { 0 } else { odb.read_header(id).map_or(0, |(size, _)| size as u64) };
 
     let mut files = Vec::new();
+    // How much there is to read for each file whose lines can be counted, and which one it is.
+    let mut to_count = Vec::new();
     for (i, delta) in diff.deltas().enumerate() {
         let new_path = delta.new_file().path().map(Path::to_string_lossy);
         let old_path = delta.old_file().path().map(Path::to_string_lossy);
@@ -279,26 +297,38 @@ pub fn changed_files(repo: &Repository, from: Option<&Tree>, to: &Tree) -> Resul
         let renamed = matches!(delta.status(), Delta::Renamed | Delta::Copied);
 
         let submodule = submodules::change(repo, &delta, false).is_some();
-        let (mut additions, mut deletions) = (0, 0);
         let lfs = !submodule && lfs::in_delta(repo, &delta);
         // A submodule's patch is a made-up line with its commit: not worth counting.
         if !submodule && !lfs {
-            if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
-                if let Ok((_, a, d)) = patch.line_stats() {
-                    (additions, deletions) = (a, d);
-                }
-            }
+            to_count.push((size(delta.old_file().id()) + size(delta.new_file().id()), i));
         }
 
         files.push(FileChange {
             path,
             old_path: if renamed { old_path.map(|p| p.into_owned()) } else { None },
             status: status_name(delta.status()),
-            additions,
-            deletions,
+            additions: 0,
+            deletions: 0,
             submodule,
             lfs,
+            uncounted: false,
         });
+    }
+
+    // The smallest first: text is small, and what is left out is what costs most.
+    to_count.sort_unstable();
+    let mut left = budget;
+    for (bytes, i) in to_count {
+        if bytes > left {
+            files[i].uncounted = true;
+            continue;
+        }
+        left -= bytes;
+        if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
+            if let Ok((_, additions, deletions)) = patch.line_stats() {
+                (files[i].additions, files[i].deletions) = (additions, deletions);
+            }
+        }
     }
     Ok(files)
 }
@@ -413,5 +443,39 @@ mod tests {
         assert_eq!((two.commits.len(), two.total), (2, 5));
         assert!(repo_info(std::env::temp_dir().to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn counts_the_lines_of_the_smallest_files_when_there_is_too_much_to_read() {
+        let d = crate::ops::tests::repo("counted");
+        let lines = |n: usize| "line\n".repeat(n);
+        let save = |files: &[(&str, String)], message: &str| {
+            for (file, text) in files {
+                crate::ops::tests::write(&d, file, text);
+            }
+            ops::git(&d, &["add", "-A"]).unwrap();
+            ops::git(&d, &["commit", "-q", "-m", message]).unwrap();
+        };
+        save(&[("grows.txt", lines(100))], "first");
+        save(&[("big.txt", lines(1000)), ("grows.txt", lines(150)), ("mid.txt", lines(40)), ("small.txt", lines(2))], "second");
+
+        let repo = open(&d).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let (from, to) = (head.parent(0).unwrap().tree().unwrap(), head.tree().unwrap());
+        let list = |budget: u64| {
+            let files = changed_files_reading(&repo, Some(&from), &to, budget).unwrap();
+            files.into_iter().map(|f| (f.path, f.additions, f.uncounted)).collect::<Vec<_>>()
+        };
+        let row = |path: &str, additions: usize, uncounted: bool| (path.to_string(), additions, uncounted);
+        assert_eq!(list(u64::MAX), [row("big.txt", 1000, false), row("grows.txt", 50, false), row("mid.txt", 40, false), row("small.txt", 2, false)]);
+        assert!(changed_files(&repo, Some(&from), &to).unwrap().iter().all(|f| !f.uncounted));
+
+        // Room for the two smallest, of 10 and 200 bytes. The others are 5,000, and 500 with the 750 it becomes.
+        assert_eq!(list(300), [row("big.txt", 0, true), row("grows.txt", 0, true), row("mid.txt", 40, false), row("small.txt", 2, false)]);
+        // Both sides of a change are read: after the other two, 1,300 bytes are not enough for it.
+        assert_eq!(list(1300)[1], row("grows.txt", 0, true));
+        assert_eq!(list(1500), [row("big.txt", 0, true), row("grows.txt", 50, false), row("mid.txt", 40, false), row("small.txt", 2, false)]);
+        // With nothing to read, the list is still whole.
+        assert_eq!(list(0).iter().map(|f| f.2).collect::<Vec<_>>(), [true; 4]);
     }
 }

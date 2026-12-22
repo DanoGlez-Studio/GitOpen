@@ -152,6 +152,7 @@ code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; overflow-wr
 .hint.bad { color: var(--bad); }
 .add { color: var(--ok); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .del { color: var(--bad); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.chg { color: var(--warn); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .icon { flex: none; display: block; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .logo { flex: none; display: block; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -806,9 +807,10 @@ body.dragging .commit-row:hover::before, body.dragging .side-item:hover::before 
 .img-overlay input[type="range"]:focus-visible ~ .img-divider::after { box-shadow: 0 0 0 4px var(--accsoft), 0 0 0 1px var(--bg); background: var(--acc); }
 .panel-head > .icon-btn { margin: -3px -2px 0 0; }
 .files-head > .icon-btn { margin: -4px -2px -4px 0; }
+.files-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--mut); }
 .folder-row { color: var(--tx2); }
 .folder-sign { flex: none; width: 16px; display: flex; justify-content: center; color: var(--mut); }
-.folder-count { flex: none; font-size: 11px; color: var(--mut); font-variant-numeric: tabular-nums; }
+.folder-count { flex: none; display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
 .panel-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .side-item[aria-current="true"] { background: var(--sel); }
 .side-item.current { background: none; }

@@ -10,6 +10,9 @@ export const inspect: Same<typeof spanish> = {
   unstageFolder: "Remover a pasta inteira do stage",
   discardFolder: "Descartar as alterações da pasta",
   discardFolderMenu: "Descartar as alterações da pasta…",
+  closeFolders: "Fechar todas as pastas",
+  openFolders: "Abrir todas as pastas",
+  folderHolds: "Novos: {added} · Modificados: {changed} · Excluídos: {deleted}",
 
   // Images
   before: "Antes",

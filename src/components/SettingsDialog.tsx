@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, PullMode } from "../api";
-import { checkForUpdate, currentVersion, useUpdate } from "../updates";
+import { checkForUpdate, currentVersion, downloadQuietly, openReleaseNotes, useUpdate } from "../updates";
 import { LangChoice, setLanguage, t, useLanguageChoice } from "../i18n";
 import { languages } from "../i18n/languages";
 import { remotePage, Service } from "../forge";
@@ -9,6 +9,8 @@ import { NOTIFICATIONS } from "../notify";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { Icon } from "./icons";
 import { Button, Checkbox, FieldRow, Modal, Segmented, SkeletonLines, splitError, useStored, useUI } from "./ui";
+import { MANY_FILES } from "../fileTree";
+import { FOLDER_START } from "./FileRows";
 import { AUTO_UPDATE } from "./UpdateNotice";
 
 export type Theme = "system" | "dark" | "light";
@@ -120,6 +122,8 @@ function Updates() {
     setLooking(true);
     try {
       if (!(await checkForUpdate())) ui.toast(t("app.upToDate"), "success");
+      // As when the app finds it by itself.
+      else if (auto) downloadQuietly();
     } catch (e) {
       ui.toast(t("app.checkFailed"), "error", { text: t("app.checkConnection"), detail: splitError(String(e)).detail ?? String(e) });
     } finally {
@@ -131,8 +135,9 @@ function Updates() {
     <>
       <div className="version-row">
         <span>GitOpen <span className="mono">{version}</span></span>
-        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <span className="muted">{t("app.updateInTitleBar")}</span>}
+        {update.step === "none" ? <Button small icon="refresh-cw" loading={looking} onClick={look}>{t("app.checkForUpdates")}</Button> : <Button small icon="external-link" onClick={() => openReleaseNotes(update.version)}>{t("app.whatsNewIn", { version: update.version })}</Button>}
       </div>
+      {update.step !== "none" && <span className="hint">{t("app.updateInTitleBar")}</span>}
       <Checkbox checked={auto} onChange={setAuto}>{t("app.autoUpdate")}</Checkbox>
     </>
   );
@@ -142,6 +147,7 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
   const [pullMode, setPullMode] = useStored<PullMode>("gitopen.pullMode", "ff");
   const [autoFetch, setAutoFetch] = useStored<number>("gitopen.autoFetchMinutes", 10);
   const [notify, setNotify] = useStored<boolean>(...NOTIFICATIONS);
+  const [folders, setFolders] = useStored(...FOLDER_START);
   const chosen = useLanguageChoice();
 
   return (
@@ -160,6 +166,11 @@ export function SettingsDialog({ repoPath, theme, onTheme, onClose }: { repoPath
             </select>
             <Icon name="chevron-down" size={12} />
           </span>
+        </section>
+        <section className="settings-section">
+          <h4>{t("app.folders")}</h4>
+          <Segmented label={t("app.folders")} value={folders} onChange={setFolders} options={[["auto", t("app.foldersAuto")], ["open", t("app.foldersOpen")], ["closed", t("app.foldersClosed")]]} />
+          <span className="hint">{t("app.foldersHint", { n: MANY_FILES })}</span>
         </section>
         <section className="settings-section">
           <h4>{t("app.defaultPull")}</h4>

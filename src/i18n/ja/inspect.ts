@@ -10,6 +10,9 @@ export const inspect: Same<typeof spanish> = {
   unstageFolder: "フォルダー全体をステージ解除",
   discardFolder: "フォルダー内の変更を破棄",
   discardFolderMenu: "フォルダー内の変更を破棄…",
+  closeFolders: "すべてのフォルダーを閉じる",
+  openFolders: "すべてのフォルダーを開く",
+  folderHolds: "新規: {added} · 変更: {changed} · 削除: {deleted}",
 
   // Images
   before: "変更前",
