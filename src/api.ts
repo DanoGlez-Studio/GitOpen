@@ -126,6 +126,8 @@ export interface FileChange {
   lfs: boolean;
   additions: number;
   deletions: number;
+  /** Its lines weren't counted: the list had too much to read, and this is one of its biggest files. */
+  uncounted: boolean;
 }
 
 export interface CommitDetail {

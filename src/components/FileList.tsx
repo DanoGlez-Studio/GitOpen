@@ -36,6 +36,7 @@ export function FileList<F extends FileChange>({ files, note, isActive, onOpen, 
         {t("panels.files", { n: files.length })}
         <span className="add">+{number(adds)}</span>
         <span className="del">−{number(dels)}</span>
+        {files.some((f) => f.uncounted) && <span className="files-note" title={t("panels.uncountedHint")}>{t("panels.uncounted")}</span>}
         {note}
         <span className="spacer" />
         <FileViewSwitch />

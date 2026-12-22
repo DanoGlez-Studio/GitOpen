@@ -113,6 +113,8 @@ export const panels: Same<typeof spanish> = {
   ignoreFolder: "このフォルダーを無視",
   ignoreKind: "{kind} のファイルをすべて無視",
   ignored: ".gitignore に追加しました",
+  uncounted: "大きなファイルを除く",
+  uncountedHint: "大きなファイルの行数は数えていません。数えるにはファイル全体を読み込む必要があります。",
   conflicted: "競合 · {n}",
   conflictResolved: "競合を解決しました",
   markResolved: "解決済みにする",

@@ -113,6 +113,8 @@ export const panels: Same<typeof spanish> = {
   ignoreFolder: "忽略此文件夹",
   ignoreKind: "忽略所有 {kind} 文件",
   ignored: "已添加到 .gitignore",
+  uncounted: "不含较大的文件",
+  uncountedHint: "未统计较大文件的行数：统计需要读取整个文件。",
   conflicted: "有冲突 · {n}",
   conflictResolved: "冲突已解决",
   markResolved: "标记为已解决",

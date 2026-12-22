@@ -549,7 +549,7 @@ Va después de la última función para traducir una sola vez, con los textos ya
 
 ## 1.0.0: estable
 
-Sin funciones nuevas, salvo dos que pidió quien la usa con miles de archivos sin seguimiento. Una: las carpetas de una lista larga empiezan plegadas (ajuste «Carpetas en las listas de archivos») y solo se dibujan las filas a la vista (`src/components/FileRows.tsx`, reglas en `src/fileTree.ts`). Dos: «Ignorar» en el menú de un archivo nuevo o de una carpeta de archivos nuevos, que escribe la regla en el `.gitignore` de la raíz (`src-tauri/src/ignore.rs`; no pasa por `git` porque ningún comando suyo lo escribe). Se publica cuando:
+Sin funciones nuevas, salvo dos que pidió quien la usa con miles de archivos sin seguimiento. Una: las carpetas de una lista larga empiezan plegadas (ajuste «Carpetas en las listas de archivos») y solo se dibujan las filas a la vista (`src/components/FileRows.tsx`, reglas en `src/fileTree.ts`). Dos: «Ignorar» en el menú de un archivo nuevo o de una carpeta de archivos nuevos, que escribe la regla en el `.gitignore` de la raíz (`src-tauri/src/ignore.rs`; no pasa por `git` porque ningún comando suyo lo escribe). Y un arreglo que salió al probarlo con 2.300 archivos de 1 MB: la lista de archivos de un commit así tardaba 10 s, y ahora cuenta líneas solo hasta 64 MB leídos (`COUNTED_BYTES` en `src-tauri/src/git.rs`, medidas en `docs/performance.md`). Se publica cuando:
 - No queda ningún fallo conocido que pierda datos.
 - Las acciones principales se han probado en los tres sistemas con la app instalada, no solo en desarrollo.
 - Un commit que libgit2 no sabe leer (fecha o correo mal escritos) no impide abrir el historial ni hace desaparecer su rama.

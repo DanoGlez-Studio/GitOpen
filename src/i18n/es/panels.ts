@@ -110,6 +110,8 @@ export const panels = {
   ignoreFolder: "Ignorar esta carpeta",
   ignoreKind: "Ignorar todos los archivos {kind}",
   ignored: "Añadido a .gitignore",
+  uncounted: "sin los más grandes",
+  uncountedHint: "No se han contado las líneas de los archivos más grandes: habría que leerlos enteros.",
   conflicted: "En conflicto · {n}",
   conflictResolved: "Conflicto resuelto",
   markResolved: "Marcar como resuelto",

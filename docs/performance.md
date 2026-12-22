@@ -33,6 +33,20 @@ GitOpen 0.18.0 on 19 December 2026, on a Mac with an Apple M5 (10 cores, 24 GB) 
 
 Nothing here takes more than a second to show the first commits. Putting the commits in order needs all of them, so opening, and refreshing when a branch has moved, grow with the size of the history.
 
+## Thousands of big files
+
+GitOpen 1.0.0 on 22 December 2026, on the same Mac, in Chromium against the core built for release. The repository gets 2,300 new files of 0.2 to 3 MB, a few of 20 MB: 2.4 GB that don't compress.
+
+| | |
+|---|---|
+| Reading what has changed, which is done every three seconds | 0.02 s, with the 2,300 files new and once they are committed |
+| The list of changes, with its folders closed | 6 rows drawn; about 40 with a folder of 5,700 files open, and 6 ms to open it |
+| Staging them all and committing | about 90 s, all of it in `git add`, which stores each file. There is no progress for it yet, only that it is working |
+| The files of that commit, on selecting it | 0.21 s. It was 8.5 to 12.5 s: see `COUNTED_BYTES` in `src-tauri/src/git.rs` |
+| Git itself for the same list (`git show --numstat`) | 0.68 s |
+
+Lines are counted for the smallest files of a list, up to 64 MB read; the rest go without numbers and the list says so. Reading them all was what took the time, because libgit2 checks every object it reads against its name.
+
 ## What these numbers are not
 
 - The interface was measured in Chromium, without a window, against the core built for release. The app uses the WebView of the system and doesn't go through HTTP, so its times are near these but not the same.

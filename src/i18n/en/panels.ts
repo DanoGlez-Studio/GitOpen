@@ -113,6 +113,8 @@ export const panels: Same<typeof spanish> = {
   ignoreFolder: "Ignore this folder",
   ignoreKind: "Ignore all {kind} files",
   ignored: "Added to .gitignore",
+  uncounted: "without the biggest",
+  uncountedHint: "The lines of the biggest files were not counted: they would have to be read whole.",
   conflicted: "Conflicted · {n}",
   conflictResolved: "Conflict resolved",
   markResolved: "Mark as resolved",
