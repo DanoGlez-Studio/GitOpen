@@ -265,60 +265,60 @@ export function FileRows<F extends Changed>({ files, label, isActive, onOpen, on
   );
 
   function drawRow(i: number) {
-        const row = rows[i];
-        const { node, depth } = row;
-        const stop = { on: i === stopAt, onFocus: () => setFocused(keyOf(row)) };
-        const place = tree ? { depth, onArrow: onArrow(i) } : undefined;
-        if ("file" in node) {
-          const f = node.file;
-          return (
-            <FileRow
-              // A stash can have the same path twice: deleted, and new but untracked.
-              key={`${f.status} ${f.path}`}
-              e={f}
-              note={note?.(f)}
-              active={isActive(f)}
-              arriving={arriving}
-              folding={folding}
-              onOpen={() => onOpen(f)}
-              onMenu={(e) => onMenu(e, f)}
-              detail={detail?.(f)}
-              actions={actions?.(f)}
-              place={place}
-              stop={stop}
-              row={i}
-            />
-          );
-        }
-        const open = isOpen(node.folder);
-        const buttons = folderActions?.(node.files);
-        return (
-          <li
-            key={`/${node.folder}`}
-            className="file-row folder-row"
-            style={indent(place)}
-            tabIndex={stop.on ? 0 : -1}
-            onFocus={stop.onFocus}
-            data-path={`${node.folder}/`}
-            data-row={i}
-            role="treeitem"
-            aria-level={depth + 1}
-            aria-expanded={open}
-            title={node.folder}
-            onClick={() => toggle(node.folder)}
-            onKeyDown={(e) => {
-              if (e.target !== e.currentTarget || isCombo(e)) return;
-              if (e.key === "Enter") toggle(node.folder);
-              else place?.onArrow(e);
-            }}
-            onContextMenu={(e) => ui.menu(e, [...(folderMenu?.(node.files, node.folder) ?? []), { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(node.folder) }, ...allFolders])}
-          >
-            <span className="folder-sign"><Icon name="chevron-down" size={12} className={open ? "chevron" : "chevron closed"} /></span>
-            <span className="file-name">{node.name}</span>
-            <FolderCounts kinds={node.kinds} />
-            <span className="spacer" />
-            {buttons && <span className="file-actions" onClick={(e) => e.stopPropagation()}>{buttons}</span>}
-          </li>
-        );
+    const row = rows[i];
+    const { node, depth } = row;
+    const stop = { on: i === stopAt, onFocus: () => setFocused(keyOf(row)) };
+    const place = tree ? { depth, onArrow: onArrow(i) } : undefined;
+    if ("file" in node) {
+      const f = node.file;
+      return (
+        <FileRow
+          // A stash can have the same path twice: deleted, and new but untracked.
+          key={`${f.status} ${f.path}`}
+          e={f}
+          note={note?.(f)}
+          active={isActive(f)}
+          arriving={arriving}
+          folding={folding}
+          onOpen={() => onOpen(f)}
+          onMenu={(e) => onMenu(e, f)}
+          detail={detail?.(f)}
+          actions={actions?.(f)}
+          place={place}
+          stop={stop}
+          row={i}
+        />
+      );
+    }
+    const open = isOpen(node.folder);
+    const buttons = folderActions?.(node.files);
+    return (
+      <li
+        key={`/${node.folder}`}
+        className="file-row folder-row"
+        style={indent(place)}
+        tabIndex={stop.on ? 0 : -1}
+        onFocus={stop.onFocus}
+        data-path={`${node.folder}/`}
+        data-row={i}
+        role="treeitem"
+        aria-level={depth + 1}
+        aria-expanded={open}
+        title={node.folder}
+        onClick={() => toggle(node.folder)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || isCombo(e)) return;
+          if (e.key === "Enter") toggle(node.folder);
+          else place?.onArrow(e);
+        }}
+        onContextMenu={(e) => ui.menu(e, [...(folderMenu?.(node.files, node.folder) ?? []), { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(node.folder) }, ...allFolders])}
+      >
+        <span className="folder-sign"><Icon name="chevron-down" size={12} className={open ? "chevron" : "chevron closed"} /></span>
+        <span className="file-name">{node.name}</span>
+        <FolderCounts kinds={node.kinds} />
+        <span className="spacer" />
+        {buttons && <span className="file-actions" onClick={(e) => e.stopPropagation()}>{buttons}</span>}
+      </li>
+    );
   }
 }
