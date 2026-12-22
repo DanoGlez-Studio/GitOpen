@@ -1,5 +1,5 @@
 import { KeyboardEvent, MouseEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fileTree, FolderStart, rowsInView, startsClosed, TreeRow, treeRows } from "../fileTree";
+import { fileTree, FolderStart, Kinds, rowsInView, startsClosed, TreeRow, treeRows } from "../fileTree";
 import { number, t } from "../i18n";
 import { isCombo } from "../commands/keys";
 import { Icon } from "./icons";
@@ -38,6 +38,18 @@ interface Place {
 interface Stop {
   on: boolean;
   onFocus: () => void;
+}
+
+/** What a folder holds: new files, changed ones and deleted ones, each only if there are any. */
+function FolderCounts({ kinds }: { kinds: Kinds }) {
+  const [added, changed, deleted] = [number(kinds.added), number(kinds.changed), number(kinds.deleted)];
+  return (
+    <span className="folder-count" title={t("inspect.folderHolds", { added, changed, deleted })}>
+      {kinds.added > 0 && <span className="add">+{added}</span>}
+      {kinds.changed > 0 && <span className="chg">~{changed}</span>}
+      {kinds.deleted > 0 && <span className="del">−{deleted}</span>}
+    </span>
+  );
 }
 
 const indent = (place?: Place) => (place ? { paddingLeft: 14 + place.depth * 14 } : undefined);
@@ -303,7 +315,7 @@ export function FileRows<F extends Changed>({ files, label, isActive, onOpen, on
           >
             <span className="folder-sign"><Icon name="chevron-down" size={12} className={open ? "chevron" : "chevron closed"} /></span>
             <span className="file-name">{node.name}</span>
-            <span className="folder-count" title={t("panels.files", { n: node.files.length })}>{number(node.files.length)}</span>
+            <FolderCounts kinds={node.kinds} />
             <span className="spacer" />
             {buttons && <span className="file-actions" onClick={(e) => e.stopPropagation()}>{buttons}</span>}
           </li>

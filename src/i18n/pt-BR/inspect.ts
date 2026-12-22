@@ -12,6 +12,7 @@ export const inspect: Same<typeof spanish> = {
   discardFolderMenu: "Descartar as alterações da pasta…",
   closeFolders: "Fechar todas as pastas",
   openFolders: "Abrir todas as pastas",
+  folderHolds: "Novos: {added} · Modificados: {changed} · Excluídos: {deleted}",
 
   // Images
   before: "Antes",

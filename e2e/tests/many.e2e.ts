@@ -1,5 +1,7 @@
 // A folder with hundreds of new files, as when a project is added to a repository
 // for the first time: the lists stay light, and everything is still within reach.
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { expect, fileList, openRepo, test } from "./fixtures";
 
 test("shows hundreds of changed files without drawing them all", async ({ page, repo }) => {
@@ -64,4 +66,30 @@ test("shows hundreds of changed files without drawing them all", async ({ page, 
     await expect(fileList(page, "Staged").getByRole("treeitem")).toHaveCount(1);
     await expect(unstaged.getByRole("treeitem")).toHaveCount(3);
   });
+});
+
+test("says what each folder holds: new, changed and deleted files", async ({ page, repo }) => {
+  repo.commit("Docs", { "docs/a.md": "a\n", "docs/b.md": "b\n", "docs/old/c.md": "c\n" });
+  repo.write("docs/a.md", "a\nmore\n");
+  rmSync(join(repo.path, "docs/b.md"));
+  rmSync(join(repo.path, "docs/old/c.md"));
+  repo.write("docs/new 1.md", "one\n");
+  repo.write("docs/new 2.md", "two\n");
+  repo.write("docs/new 3.md", "three\n");
+  repo.write("assets/logo.bin", "x\n");
+  await openRepo(page, repo);
+  const unstaged = fileList(page, "Unstaged");
+  await page.getByRole("button", { name: "Show as folders" }).click();
+  const folder = (name: string) => unstaged.getByRole("treeitem", { name, exact: false }).first();
+
+  // Only what there is: a folder of new files says nothing about the rest.
+  await expect(folder("assets")).toHaveText("assets+1");
+  await expect(folder("docs")).toHaveText("docs+3~1−2");
+  await expect(folder("old")).toHaveText("old−1");
+  await expect(folder("docs").getByTitle("New: 3 · Changed: 1 · Deleted: 2")).toBeVisible();
+
+  // Closed, which is when it is needed most.
+  await folder("docs").click();
+  await expect(folder("docs")).toHaveAttribute("aria-expanded", "false");
+  await expect(folder("docs")).toHaveText("docs+3~1−2");
 });

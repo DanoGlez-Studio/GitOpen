@@ -1,3 +1,16 @@
+/** How many files are new, how many are gone, and how many changed in any other way. */
+export interface Kinds {
+  added: number;
+  changed: number;
+  deleted: number;
+}
+
+/** Which of the three a file's status is. A renamed or conflicted file is a changed one. */
+export function kindOf(status: string | undefined): keyof Kinds {
+  if (status === "added" || status === "untracked" || status === "copied") return "added";
+  return status === "deleted" ? "deleted" : "changed";
+}
+
 export interface FolderNode<F> {
   /** From the root, without a slash at the end. */
   folder: string;
@@ -5,6 +18,8 @@ export interface FolderNode<F> {
   name: string;
   /** Every file inside, at any depth. */
   files: F[];
+  /** What happened to those files, to say it while the folder is closed. */
+  kinds: Kinds;
   children: TreeNode<F>[];
 }
 export type TreeNode<F> = FolderNode<F> | { file: F };
@@ -24,7 +39,7 @@ interface Folder<F> {
 }
 
 /** The folders of some changed files. A renamed file goes where it is now. */
-export function fileTree<F extends { path: string }>(files: F[]): TreeNode<F>[] {
+export function fileTree<F extends { path: string; status?: string }>(files: F[]): TreeNode<F>[] {
   const empty = (): Folder<F> => ({ folders: new Map(), files: [] });
   const root = empty();
   for (const file of files) {
@@ -47,7 +62,12 @@ export function fileTree<F extends { path: string }>(files: F[]): TreeNode<F>[] 
           [name, found] = [`${name}/${next}`, only];
         }
         const children = build(found, `${prefix}${name}/`);
-        return { folder: prefix + name, name, files: children.flatMap((c) => ("file" in c ? [c.file] : c.files)), children };
+        const kinds: Kinds = { added: 0, changed: 0, deleted: 0 };
+        for (const c of children) {
+          if ("file" in c) kinds[kindOf(c.file.status)]++;
+          else (Object.keys(kinds) as (keyof Kinds)[]).forEach((k) => (kinds[k] += c.kinds[k]));
+        }
+        return { folder: prefix + name, name, files: children.flatMap((c) => ("file" in c ? [c.file] : c.files)), kinds, children };
       }),
     ...folder.files.sort((a, b) => compare(baseName(a.path), baseName(b.path))).map((file) => ({ file })),
   ];

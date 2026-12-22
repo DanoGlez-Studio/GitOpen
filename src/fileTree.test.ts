@@ -60,6 +60,15 @@ describe("fileTree", () => {
     expect(rows.filter(({ node }) => "file" in node)).toHaveLength(20_000);
   });
 
+  it("says what happened to the files of each folder, with those of the folders inside", () => {
+    const changed = (path: string, status: string) => ({ path, status });
+    const list = [changed("a/new.txt", "untracked"), changed("a/staged.txt", "added"), changed("a/copy.txt", "copied"), changed("a/b/gone.txt", "deleted"), changed("a/b/edited.txt", "modified"), changed("a/b/moved.txt", "renamed"), changed("a/b/fight.txt", "conflicted"), changed("c/kind.txt", "typechange")];
+    const kinds = Object.fromEntries(treeRows(fileTree(list), none).flatMap(({ node }) => ("folder" in node ? [[node.folder, node.kinds]] : [])));
+    expect(kinds).toEqual({ a: { added: 3, changed: 3, deleted: 1 }, "a/b": { added: 0, changed: 3, deleted: 1 }, c: { added: 0, changed: 1, deleted: 0 } });
+    // The three add up to the files of the folder.
+    for (const { node } of treeRows(fileTree(list), none)) if ("folder" in node) expect(node.kinds.added + node.kinds.changed + node.kinds.deleted).toBe(node.files.length);
+  });
+
   it("takes a rule instead of the closed folders", () => {
     const list = files("a/b/1", "a/2", "c/3");
     const flipped = new Set(["a"]);

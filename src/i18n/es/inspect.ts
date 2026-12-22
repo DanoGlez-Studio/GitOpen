@@ -9,6 +9,7 @@ export const inspect = {
   discardFolderMenu: "Descartar los cambios de la carpeta…",
   closeFolders: "Plegar todas las carpetas",
   openFolders: "Desplegar todas las carpetas",
+  folderHolds: "Nuevos: {added} · Modificados: {changed} · Borrados: {deleted}",
 
   // Images
   before: "Antes",
