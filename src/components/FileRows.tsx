@@ -108,7 +108,8 @@ interface Props<F extends Changed> {
   actions?: (file: F) => ReactNode;
   /** The same for everything inside a folder. */
   folderActions?: (files: F[]) => ReactNode;
-  folderMenu?: (files: F[]) => MenuEntry[];
+  /** With the folder itself, from the top and without a slash at the end. */
+  folderMenu?: (files: F[], folder: string) => MenuEntry[];
   arriving?: RefObject<boolean>;
 }
 
@@ -298,7 +299,7 @@ export function FileRows<F extends Changed>({ files, label, isActive, onOpen, on
               if (e.key === "Enter") toggle(node.folder);
               else place?.onArrow(e);
             }}
-            onContextMenu={(e) => ui.menu(e, [...(folderMenu?.(node.files) ?? []), { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(node.folder) }, ...allFolders])}
+            onContextMenu={(e) => ui.menu(e, [...(folderMenu?.(node.files, node.folder) ?? []), { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(node.folder) }, ...allFolders])}
           >
             <span className="folder-sign"><Icon name="chevron-down" size={12} className={open ? "chevron" : "chevron closed"} /></span>
             <span className="file-name">{node.name}</span>

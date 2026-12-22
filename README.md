@@ -29,7 +29,7 @@ The Mac app is signed and notarized by Apple. The Windows installers are not sig
 
 - **Commit graph**: every branch, remote branch and tag in one view, with merges drawn as lanes and your uncommitted changes on top. The whole history is there, however long, and loads as you scroll. Hide branches or show only some of them; each repository remembers its own.
 - **Search**: filter the commits on screen by message, author, SHA or branch, or search the whole history by message, author, dates, file and the text a commit adds or removes, also with regular expressions. Results show up as Git finds them, and one click takes you to a commit in the graph.
-- **Stage and commit**: stage, unstage or discard whole files, single hunks or just the lines you choose, with the mouse or the keyboard; commit or amend. If nothing is staged, one click stages everything and commits.
+- **Stage and commit**: stage, unstage or discard whole files, single hunks or just the lines you choose, with the mouse or the keyboard; commit or amend. If nothing is staged, one click stages everything and commits. A new file that shouldn't go in, its whole folder or every file of its kind is ignored from its menu, which writes the rule in `.gitignore`.
 - **Diffs**: syntax colours for more than 50 languages, the changed words of each line, one column or side by side, and the unchanged lines around a block when you ask for them. Ignore whitespace, wrap long lines and jump from change to change. For working changes, staged changes and any commit's files; conflicted files show each side in its own colour. Changed files are listed flat or as a tree of folders. A list of thousands stays quick: its folders start closed (or as you choose in Settings), and only the rows in view are drawn.
 - **Images**: the old and new version of a PNG, JPEG, GIF, WebP, SVG, ICO, BMP or AVIF, with their size, side by side or overlaid with a slider.
 - **Compare**: the commits and files that differ between two branches, tags or commits, from where they split or as they are now. From the menu of a branch or tag, or with ⌘/Ctrl+click on a second commit.
@@ -70,6 +70,7 @@ GitOpen is a [Tauri 2](https://tauri.app) app: a Rust core and a React + TypeScr
 | Git reads | `src-tauri/src/git.rs`, `worktree.rs`, `history.rs` | History, branches, status, diffs, blame and file history through `git2` (libgit2) |
 | History and search | `src-tauri/src/log.rs`, `search.rs` | The history in pages, and searching all of it with your own `git` |
 | Git writes | `src-tauri/src/ops.rs` | Staging, commits, branches, sync, stash, rebase… through your own `git` |
+| Ignoring files | `src-tauri/src/ignore.rs` | The rules written in `.gitignore`, a file that no git command writes |
 | Pull requests | `src-tauri/src/forge.rs` | GitHub and GitLab, through your own `gh` and `glab` |
 | Submodules | `src-tauri/src/submodules.rs` | Their state and operations, and keeping them in step when the repository moves to another commit |
 | Git LFS | `src-tauri/src/lfs.rs` | Reading pointers, and your own `git-lfs` for the rest |
@@ -77,7 +78,7 @@ GitOpen is a [Tauri 2](https://tauri.app) app: a Rust core and a React + TypeScr
 | Graph layout | `src-tauri/src/graph.rs` | Works out the lanes and lines of each row; the interface only draws them |
 | Commands | `src-tauri/src/lib.rs` | What the interface calls with `invoke` |
 | Actions | `src/commands/` | The one list of actions behind the toolbar, menus, palette and shortcuts |
-| Interface | `src/` | React; the commit list only renders the rows on screen |
+| Interface | `src/` | React; the commit list and the long lists of files only render the rows on screen |
 
 Anything that changes a repository or talks to a remote (commit, push, pull, rebase) runs your own `git`, so your credentials, SSH keys and hooks keep working as they do in the terminal, with the same `PATH` even when you open GitOpen from the Dock or a launcher. GitOpen never asks for passwords: if Git needs one, set up a credential helper or an SSH key as you would for the terminal.
 

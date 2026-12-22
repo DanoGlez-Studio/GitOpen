@@ -4,11 +4,11 @@ import { hover, resolve, States } from "../commands/registry";
 import { stageable, whyNoCommit } from "../commit";
 import { conflictChoices } from "../conflict";
 import { number, t } from "../i18n";
-import { trackingFor } from "../lfs";
+import { patternFor, trackingFor } from "../lfs";
 import { DiffTarget } from "./DiffView";
 import { FileRow, FileRows, FileViewSwitch } from "./FileRows";
 import { LargeChoice, LargeFilesDialog, noteHooks } from "./Lfs";
-import { Button, Checkbox, IconButton, moveFocus, Pill, useUI } from "./ui";
+import { Button, Checkbox, IconButton, MenuEntry, moveFocus, Pill, useUI } from "./ui";
 
 /** What the actions of the repository ask of the panel. */
 export interface PanelHandle {
@@ -98,6 +98,19 @@ export function WorkingPanel({ handle, actions, amend, onAmend: setAmend, repo, 
     }
   };
 
+  const ignore = (file: string, what: "file" | "folder" | "kind") => run(() => api.ignore(repo, file, what), t("panels.ignored"));
+  /** Git only ignores what it doesn't follow yet: a new file, or another repository inside this one, which is a folder. */
+  const ignoreMenu = (entry: StatusEntry, staged: boolean): MenuEntry[] => {
+    if (staged || entry.status !== "untracked") return [];
+    if (entry.submodule) return ["-", { label: t("panels.ignoreFolder"), onClick: () => ignore(entry.path, "folder") }];
+    const kind = patternFor(entry.path);
+    return [
+      "-",
+      { label: t("panels.ignoreFile"), onClick: () => ignore(entry.path, "file") },
+      ...(kind ? [{ label: t("panels.ignoreKind", { kind }), onClick: () => ignore(entry.path, "kind") }] : []),
+    ];
+  };
+
   const fileMenu = (e: React.MouseEvent, entry: StatusEntry, staged: boolean) =>
     ui.menu(e, [
       staged
@@ -109,6 +122,7 @@ export function WorkingPanel({ handle, actions, amend, onAmend: setAmend, repo, 
       { label: t("panels.blame"), disabled: !!entry.submodule || entry.status === "untracked" || entry.status === "added", onClick: () => onFileView(entry.path, "blame") },
       ...(entry.submodule || entry.status === "deleted" || lfs.includes(entry.path) ? [] : [{ label: t("lfs.trackMenu"), icon: "cloud" as const, onClick: () => onTrack(entry, staged) }]),
       { label: t("panels.copyPath"), icon: "copy", onClick: () => navigator.clipboard.writeText(entry.path) },
+      ...ignoreMenu(entry, staged),
       ...(staged || entry.submodule?.foreign ? [] : ["-" as const, { label: t("panels.discardMenu"), icon: "undo-2" as const, danger: true, onClick: () => onDiscard([entry]) }]),
     ]);
 
@@ -266,8 +280,10 @@ export function WorkingPanel({ handle, actions, amend, onAmend: setAmend, repo, 
               onMenu={(ev, e) => fileMenu(ev, e, false)}
               actions={(e) => unstagedActions([e], t("panels.discard"), t("panels.stage"))}
               folderActions={(inside) => unstagedActions(inside, t("inspect.discardFolder"), t("inspect.stageFolder"))}
-              folderMenu={(inside) => [
+              folderMenu={(inside, folder) => [
                 { label: t("inspect.stageFolder"), icon: "plus", disabled: !inside.some((e) => canStage(e.submodule)), onClick: () => stage(inside) },
+                // With a file that git already follows inside, the rule would only hide the new ones.
+                ...(inside.every((e) => e.status === "untracked") ? [{ label: t("panels.ignoreFolder"), onClick: () => ignore(folder, "folder") }] : []),
                 { label: t("inspect.discardFolderMenu"), icon: "undo-2", danger: true, disabled: inside.every((e) => e.submodule?.foreign), onClick: () => discard(inside) },
                 "-",
               ]}
