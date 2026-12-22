@@ -10,7 +10,7 @@ GitOpen is a Tauri 2 desktop app: a Rust core in `src-tauri/` and a React + Type
 scripts/check.sh   # or: pnpm build && pnpm test && (cd src-tauri && cargo test) && pnpm e2e
 ```
 
-Also read the files in `.claude/rules/`, if there are any: they apply to every agent.
+Read [RULES.md](RULES.md) too: how to test, what done means, and how changes are merged and published. It applies to every agent, and so do the files in `.claude/rules/`, if there are any.
 
 ## How the code is split
 
@@ -44,4 +44,4 @@ Also read the files in `.claude/rules/`, if there are any: they apply to every a
 
 ## Releases
 
-The steps are in the README. The version lives in four files: change it with `scripts/set-version.mjs`. The Mac is never built or checked on GitHub, only on the maintainer's computer. `main` is protected: changes go through a pull request, merged with squash.
+The steps are in the README. The version lives in four files: change it with `scripts/set-version.mjs`. The Mac is never built or checked on GitHub, only on the maintainer's computer, and that check is the one a merge or a release waits for ([RULES.md](RULES.md)). `main` is protected: changes go through a pull request, merged with squash.

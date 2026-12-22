@@ -21,6 +21,8 @@ GitOpen uses the `git` installed on your computer, so install [Git](https://git-
 
 The Mac app is signed and notarized by Apple. The Windows installers are not signed yet: if SmartScreen warns about an unknown publisher, choose **More info** and then **Run anyway**.
 
+Each version is tested on macOS before it is published. For Windows and Linux, see [where it was last tested](#where-it-was-last-tested).
+
 ## Features
 
 | Diffs with syntax colours | Everything from the keyboard |
@@ -113,15 +115,28 @@ pnpm vite --config e2e/vite.config.ts
 
 Add `&platform=Win32` to see the shortcuts of Windows, or `&bridge=<port>` if the first one listens on another port. `&lang=ja` changes the language, also to one that isn't ready yet, and `&lang=pseudo` shows longer texts, to find those that don't fit.
 
+### Where it was last tested
+
+Changes are tested on the maintainer's computer with `scripts/check.sh`, and a release waits for nothing else ([RULES.md](RULES.md)). GitHub runs the same tests on Windows and Linux afterwards, without anyone waiting for them, so what is published may not have been tried there.
+
+| System | Last tested | What |
+|---|---|---|
+| macOS 26.7.3, Apple M5 | 22 December 2026 | GitOpen 1.0.0, all of `scripts/check.sh` |
+| Windows, on GitHub's runner | 22 December 2026 | The same tests, on 1.0.0 before its last changes to how updates arrive. The installed app: 0.19.0, on 21 December 2026 |
+| Linux (Ubuntu 24.04), on GitHub's runner | 22 December 2026 | As on Windows |
+
+If something fails on your system, [tell us](https://github.com/DanoGlez-Studio/GitOpen/issues/new/choose).
+
 ### Releasing
 
 Once, whoever maintains the project creates the key that signs the updates with `scripts/new-updater-key.sh`, puts its public half in `src-tauri/tauri.conf.json` and keeps a copy of the private one. If that key is lost, installed apps can't update themselves any more.
 
 1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release. Then it installs the app on both, opens a repository and commits to it (`e2e/installed.mjs`). The draft is only good if the whole workflow passes.
+3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release. Afterwards it installs the app on both, opens a repository and commits to it (`e2e/installed.mjs`): the release doesn't wait for that.
 4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
-5. Write what is new and publish the draft. Installed apps find it from then on.
+5. Check what installed apps will download with `node scripts/verify-updates.mjs <folder with the files of the draft>`, write what is new and publish the draft. Installed apps find it from then on.
+6. Update "Where it was last tested", above.
 
 ## Contributing
 

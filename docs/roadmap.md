@@ -71,7 +71,7 @@ Repositorio sin commits, HEAD separado, sin remotos, merge o rebase a medias, ru
 6. El estado de la versión está actualizado en el índice de este documento.
 
 ### Publicar
-1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando la CI pase en Windows y Linux, y `scripts/check.sh` en el Mac. El Mac no se compila ni se comprueba en GitHub.
+1. Abre un pull request hacia `main`, con commits sin coautor de IA. Se fusiona con squash cuando `scripts/check.sh` pase en el Mac. Desde la 1.0 no se espera a la CI de Windows y Linux, que sigue corriendo: las reglas vigentes están en `RULES.md`.
 2. `git tag v0.X.0` sobre `main` y `git push origin v0.X.0`. Se pueden juntar varias versiones terminadas en un solo build, con el número de la última.
 3. El workflow Release crea un borrador con Windows y Linux, y `scripts/release-macos.sh` le añade el Mac firmado y notarizado. Escribe las novedades para usuarios, no para programadores.
 4. Comprueba las descargas y publica el borrador: el usuario ha pedido que cada build salga sin esperar su visto bueno.
