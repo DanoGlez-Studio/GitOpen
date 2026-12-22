@@ -122,8 +122,8 @@ Changes are tested on the maintainer's computer with `scripts/check.sh`, and a r
 | System | Last tested | What |
 |---|---|---|
 | macOS 26.7.3, Apple M5 | 22 December 2026 | GitOpen 1.0.0, all of `scripts/check.sh` |
-| Windows, on GitHub's runner | 22 December 2026 | The same tests, on 1.0.0 before its last changes to how updates arrive. The installed app: 0.19.0, on 21 December 2026 |
-| Linux (Ubuntu 24.04), on GitHub's runner | 22 December 2026 | As on Windows |
+| Windows, on GitHub's runner | 22 December 2026 | GitOpen 1.0.0: the same tests, and the installed app, which opened a repository and committed to it |
+| Linux (Ubuntu 24.04), on GitHub's runner | 22 December 2026 | GitOpen 1.0.0: the same tests. The installed app: 0.19.0, on 21 December 2026 |
 
 If something fails on your system, [tell us](https://github.com/DanoGlez-Studio/GitOpen/issues/new/choose).
 
@@ -133,9 +133,9 @@ Once, whoever maintains the project creates the key that signs the updates with 
 
 1. Set the new version everywhere with `node scripts/set-version.mjs 0.3.0`, and merge that change into `main`.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. The [Release workflow](.github/workflows/release.yml) builds for Windows and Linux and attaches the installers to a draft release. Afterwards it installs the app on both, opens a repository and commits to it (`e2e/installed.mjs`): the release doesn't wait for that.
-4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft.
-5. Check what installed apps will download with `node scripts/verify-updates.mjs <folder with the files of the draft>`, write what is new and publish the draft. Installed apps find it from then on.
+3. The [Release workflow](.github/workflows/release.yml) makes one draft release, builds for Windows and Linux and attaches the installers to it. Afterwards it installs the app on both, opens a repository and commits to it (`e2e/installed.mjs`): the release doesn't wait for that.
+4. At the same time, on the Mac with the Apple certificate, run `scripts/release-macos.sh 0.3.0`: it builds, signs and notarizes the app and adds it to the draft. Then it writes what installed apps read to find the version (`latest.json`) from every signature in the draft, and checks all of it: it ends well only if the draft is whole.
+5. Write what is new and publish the draft. Installed apps find it from then on.
 6. Update "Where it was last tested", above.
 
 ## Contributing
