@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { expect, fileList, openRepo, test } from "./fixtures";
 
 test("shows hundreds of changed files without drawing them all", async ({ page, repo }) => {
+  // Git stores 300 new files at the end: on a Windows runner, with its antivirus, that alone has taken over 15 s.
+  test.slow();
   for (const area of ["area 1", "area 2", "area 3"]) for (let i = 1; i <= 300; i++) repo.write(`${area}/stream/file ${i}.bin`, `${area} ${i}\n`);
   repo.write("zz last.txt", "Last\n");
   await openRepo(page, repo);
@@ -60,7 +62,7 @@ test("shows hundreds of changed files without drawing them all", async ({ page, 
     const folder = unstaged.getByRole("treeitem").filter({ hasText: "area 1/stream" });
     await folder.hover();
     await folder.getByRole("button", { name: "Stage the whole folder" }).click();
-    await expect(page.getByText("Staged · 300")).toBeVisible();
+    await expect(page.getByText("Staged · 300")).toBeVisible({ timeout: 90_000 });
     await expect.poll(() => repo.git("diff", "--cached", "--name-only").split("\n").length).toBe(300);
     // The list it went to starts closed too.
     await expect(fileList(page, "Staged").getByRole("treeitem")).toHaveCount(1);

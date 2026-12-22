@@ -32,7 +32,7 @@ Antes de programar, dime en pocas líneas qué hará cada subchat y qué decisio
 | 0.17.0 | Git LFS | Medio | Hecha, sale en la 0.15.0 |
 | 0.18.0 | Chino, portugués y japonés | Medio | Hecha |
 | 0.19.0 | Todo lo de la 1.0 que no depende de usarla: commits mal escritos, pruebas del recorrido completo, rendimiento y documentación | Medio | Hecha |
-| 1.0.0 | Estabilizar, listas de miles de archivos cambiados e ignorar archivos | Medio | Hecha la parte de código. Falta usar la app instalada en Windows y Linux |
+| 1.0.0 | Estabilizar, listas de miles de archivos cambiados, ignorar archivos y actualizaciones que se descargan solas | Medio | Hecha. La app instalada se prueba sola en Windows y Linux en cada publicación (`installed.yml`); lo añadido al final solo se ha probado contra el núcleo, en navegador |
 
 Después de la 0.9 viene la **0.10**, no la 1.0. Un arreglo entre versiones sube el último número: `0.4.1`.
 
